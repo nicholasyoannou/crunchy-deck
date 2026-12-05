@@ -8,6 +8,7 @@
   let status = $state('idle')
 
   onMount(async () => {
+    await window.cr?.cdm.ready()
     shaka.polyfill.installAll()
     if (!shaka.Player.isBrowserSupported()) {
       status = 'browser unsupported'

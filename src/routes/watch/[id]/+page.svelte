@@ -352,6 +352,7 @@
       errorMsg = 'Preload bridge unavailable.'
       return
     }
+    await window.cr.cdm.ready() // the Widevine component check now runs in the background after launch
     shaka.polyfill.installAll()
     if (!shaka.Player.isBrowserSupported()) {
       status = 'error'

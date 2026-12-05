@@ -135,15 +135,24 @@ export function accountId(): string {
 
 export async function status() {
   if (!state) {
-    const p = loadPersisted()
-    if (!p) return { authenticated: false }
+    if (!inflight && !loadPersisted()) return { authenticated: false }
     try {
-      await refresh(p.refresh_token)
+      // Through ensureFresh so it joins the boot-time prewarm instead of racing it: CR rotates refresh
+      // tokens, so two parallel refreshes with the same token would invalidate each other.
+      await ensureFresh()
     } catch {
       return { authenticated: false }
     }
   }
   return { authenticated: true, account_id: state!.account_id, country: state!.country }
+}
+
+/** Kick off the saved-session refresh at boot so it overlaps window/renderer startup. */
+export function prewarmAuth() {
+  if (state || !loadPersisted()) return
+  ensureFresh().catch(() => {
+    /* status() reports it; refresh() already dropped a revoked session */
+  })
 }
 
 export function logout() {

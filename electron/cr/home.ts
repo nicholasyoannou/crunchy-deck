@@ -52,6 +52,10 @@ export async function loadHome(locale = 'en-US') {
   const token = await accessToken()
   const id = accountId()
 
+  // The hero tree doesn't depend on the feed, so start it now instead of after profile -> feed.
+  const heroTree: Promise<any> = crFetch(`https://www.crunchyroll.com/f/v1/home?locale=${locale}`, { bearer: token })
+  heroTree.catch(() => {}) // handled below; avoids an unhandled rejection if the feed throws first
+
   let audio = 'ja-JP'
   try {
     const profile: any = await crFetch(`${CR.API}/accounts/v1/me/profile`, { bearer: token })
@@ -81,7 +85,7 @@ export async function loadHome(locale = 'en-US') {
   // Hero: prefer the LIVE curated carousel from /f/v1/home (HeroMediaCard, includes logos).
   let heroCards: any[] = []
   try {
-    const tree: any = await crFetch(`https://www.crunchyroll.com/f/v1/home?locale=${locale}`, { bearer: token })
+    const tree: any = await heroTree
     heroCards = extractHeroCards(tree)
   } catch {
     /* fall back below */

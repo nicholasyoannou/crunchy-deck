@@ -11,6 +11,7 @@ import { registerIpc } from './ipc.js'
 import { initUpdater } from './updater.js'
 import { killTreeAndExit } from './lifecycle.js'
 import { CR } from './cr/client.js'
+import { prewarmAuth } from './cr/auth.js'
 import { rewriteRendererRequestHeaders } from './cr/requestHeaders.js'
 
 const isDev = !!process.env.ELECTRON_RENDERER_URL
@@ -291,15 +292,20 @@ app.whenReady().then(async () => {
       console.log('[gpu-features]', JSON.stringify(app.getGPUFeatureStatus()))
     })
     .catch((err) => console.log('[gpu] info error', String(err)))
-  // CastLabs recommends waiting for Electron's component updater before creating a playback window.
-  // Continue after a rejected update (for example, offline) so a CDM update failure never hides the UI.
-  try {
-    await components.whenReady()
-    console.log('[cdm] components ready:', components.status())
-  } catch (err) {
-    console.error('[cdm] init error:', err)
-  }
-  boot('components-ready')
+  // Start refreshing the saved session NOW, in parallel with the rest of boot, so the renderer's first
+  // auth:status call finds a fresh token instead of starting a network round trip of its own.
+  prewarmAuth()
+  // CastLabs recommends waiting for the component updater before PLAYBACK. Awaiting it here (before the
+  // window exists) made every launch wait on a network round trip to Google's component update service —
+  // seconds on a good connection, minutes on a first run that has to download the CDM. Instead the window
+  // is created immediately and only the player waits on this promise (cdm:ready IPC). It never rejects, so
+  // a CDM update failure (for example, offline) still lets playback try with whatever CDM is installed.
+  const cdmReady = components
+    .whenReady()
+    .then(() => console.log('[cdm] components ready:', components.status()))
+    .catch((err) => console.error('[cdm] init error:', err))
+    .then(() => boot('components-ready'))
+  ipcMain.handle('cdm:ready', () => cdmReady.then(() => true))
   installMediaHeaderRules()
   registerIpc()
   const url = isDev
