@@ -35,6 +35,9 @@ app.commandLine.appendSwitch('enable-logging', 'file')
 // which is a materially different compositor path from Desktop Mode and can produce a black window or
 // renderer exit. Keep Gaming Mode on the mature XWayland path and retain the gamescope-only sandbox
 // workaround; Desktop Mode keeps Electron's automatic platform selection and normal sandbox.
+// NOTE: appendSwitch('no-sandbox') here is too late for Chromium's zygote processes (and so for every
+// renderer). The packaged AppImage's launcher adds the real --no-sandbox flag under gamescope (see
+// scripts/after-pack.cjs); this switch only covers processes started after this point.
 if (onGamescope) {
   app.commandLine.appendSwitch('no-sandbox')
   app.commandLine.appendSwitch('ozone-platform', 'x11')

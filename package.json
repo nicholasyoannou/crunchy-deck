@@ -67,7 +67,7 @@
       "dist-electron/**",
       "build/**"
     ],
-    "afterPack": "scripts/vmp-sign.cjs",
+    "afterPack": "scripts/after-pack.cjs",
     "win": {
       "target": "dir"
     },
