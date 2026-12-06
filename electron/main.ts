@@ -33,15 +33,10 @@ app.commandLine.appendSwitch('enable-logging', 'file')
 
 // Steam Gaming Mode is an XWayland client inside gamescope. Electron 38+ may auto-select native Wayland,
 // which is a materially different compositor path from Desktop Mode and can produce a black window or
-// renderer exit. Keep Gaming Mode on the mature XWayland path and retain the gamescope-only sandbox
-// workaround; Desktop Mode keeps Electron's automatic platform selection and normal sandbox.
-// NOTE: appendSwitch('no-sandbox') here is too late for Chromium's zygote processes (and so for every
-// renderer). The packaged AppImage's launcher adds the real --no-sandbox flag under gamescope (see
-// scripts/after-pack.cjs); this switch only covers processes started after this point.
-if (onGamescope) {
-  app.commandLine.appendSwitch('no-sandbox')
-  app.commandLine.appendSwitch('ozone-platform', 'x11')
-}
+// renderer exit. Keep Gaming Mode on the mature XWayland path; Desktop Mode keeps Electron's automatic
+// platform selection. No 'no-sandbox' switch here: set this late it reaches the main process but not
+// Chromium's already-running sandboxed zygotes, and that half-sandboxed state left the window black.
+if (onGamescope) app.commandLine.appendSwitch('ozone-platform', 'x11')
 
 // Keep the normal accelerated compositor under gamescope. Disabling it changes video/compositing behavior
 // and has caused black windows on Deck-class systems. CR_NO_GPU remains an explicit recovery switch, while
