@@ -9,7 +9,6 @@ import { readFileSync, existsSync, appendFileSync } from 'node:fs'
 dns.setDefaultResultOrder('ipv4first')
 import { registerIpc } from './ipc.js'
 import { initUpdater } from './updater.js'
-import { killTreeAndExit } from './lifecycle.js'
 import { CR } from './cr/client.js'
 import { rewriteRendererRequestHeaders } from './cr/requestHeaders.js'
 
@@ -120,11 +119,6 @@ const MIME: Record<string, string> = {
 
 // Fixed loopback port for the bundled SPA so the origin (and its localStorage) is stable across launches.
 const STABLE_PORT = 43547
-// The static server, kept module-level so quit can close its listening socket before process.exit —
-// an open loopback socket/FD can keep Steam's reaper thinking the process is still alive (Big Picture
-// "abort game" loop).
-let staticServer: import('node:http').Server | null = null
-
 function serveStatic(dir: string): Promise<number> {
   const server = http.createServer((req, res) => {
     let pathname = '/'
@@ -145,7 +139,6 @@ function serveStatic(dir: string): Promise<number> {
       res.end('not found')
     }
   })
-  staticServer = server // closed on quit (see doQuit) so the loopback socket is released before exit
   // Listen on a STABLE port so the page origin (http://127.0.0.1:PORT) is the same every launch.
   // localStorage / IndexedDB are scoped to the exact origin, so a random port (listen 0) silently wiped
   // every persisted setting (e.g. the skip interval) on each restart. Fall back to a random port only if
@@ -317,27 +310,13 @@ app.whenReady().then(async () => {
   app.exit(1)
 })
 
-// Every quit path funnels through doQuit. Crucially that includes SIGTERM — how Steam's "Exit game" /
-// overlay-close stops us; without this handler Electron runs its slow graceful shutdown (multi-second
-// under gamescope). Before the hard kill we CLOSE the static server: an open loopback listening socket
-// can keep Steam's reaper treating the process as still alive (Big Picture "abort game" loop), so we
-// release it first. removeAllListeners stops any stray IPC from re-triggering mid-teardown.
-function doQuit(reason: string) {
-  try {
-    staticServer?.close()
-  } catch {
-    /* ignore */
-  }
-  try {
-    ipcMain.removeAllListeners()
-  } catch {
-    /* ignore */
-  }
-  killTreeAndExit(reason)
-}
-ipcMain.on('app:quit', () => doQuit('ipc'))
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') doQuit('window-all-closed')
+// Plain graceful quit. On the Deck (Gaming Mode, launched from Steam, including mid-playback) it exits in
+// ~0.1s with every child process gone, and Steam sees the game end within ~0.5s. SIGTERM from Steam's
+// "Exit game" takes this same path through Electron's own signal handler.
+ipcMain.on('app:quit', () => {
+  console.log('[quit] ipc')
+  app.quit()
 })
-process.on('SIGTERM', () => doQuit('sigterm'))
-process.on('SIGINT', () => doQuit('sigint'))
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
