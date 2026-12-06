@@ -4,7 +4,6 @@ import { BrowserWindow, ipcMain, app } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { readFileSync, writeFileSync, copyFileSync, renameSync, chmodSync, existsSync } from 'node:fs'
 import path from 'node:path'
-import { killTreeAndExit } from './lifecycle.js'
 
 // Self-update for the packaged AppImage (Steam Deck). Stable = full GitHub releases; Dev = prereleases.
 // We persist the channel + last-checked + last-updated so Settings can show + control all of it.
@@ -100,8 +99,8 @@ export function initUpdater(window: BrowserWindow) {
   ipcMain.handle('update:install', () => {
     // Apply the update WITHOUT self-relaunching. isForceRunAfter spawned a fresh Electron window which,
     // under gamescope, crashed the whole compositor (black screen, hard lock). Instead atomically swap
-    // the AppImage in place, then SIGKILL the tree and exit — the user relaunches via Steam (the only
-    // safe launch path on the Deck).
+    // the AppImage in place, then quit — the user relaunches via Steam (the only safe launch path on the
+    // Deck).
     const target = process.env.APPIMAGE
     try {
       if (target && downloadedFile && existsSync(downloadedFile)) {
@@ -110,7 +109,8 @@ export function initUpdater(window: BrowserWindow) {
         chmodSync(tmp, 0o755)
         renameSync(tmp, target) // atomic swap; the running process keeps the old inode (no ETXTBSY)
         console.log('[update] swapped AppImage in place; exiting for Steam relaunch')
-        killTreeAndExit()
+        autoUpdater.autoInstallOnAppQuit = false // already installed above; don't install again on quit
+        app.quit()
         return
       }
       console.error('[update] no downloaded file to swap; falling back')
