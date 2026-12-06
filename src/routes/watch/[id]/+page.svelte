@@ -341,6 +341,7 @@
   // Progress sync: push the playhead (seconds) to CR periodically + on pause/exit, like the official
   // apps, so Continue Watching / resume points stay current across devices.
   let syncTimer: ReturnType<typeof setInterval> | null = null
+  let destroyed = false
   function syncProgress() {
     if (s && video && video.currentTime > 1) window.cr.player.setPlayhead(s.contentId, video.currentTime)
   }
@@ -352,7 +353,8 @@
       errorMsg = 'Preload bridge unavailable.'
       return
     }
-    await window.cr.cdm.ready() // the Widevine component check now runs in the background after launch
+    await window.cr.cdm.ready() // the Widevine component check runs in the background after launch
+    if (destroyed) return // left the page while waiting: don't build a player nobody will destroy
     shaka.polyfill.installAll()
     if (!shaka.Player.isBrowserSupported()) {
       status = 'error'
@@ -478,6 +480,7 @@
   })
 
   onDestroy(() => {
+    destroyed = true
     if (overlayTimer) clearTimeout(overlayTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)

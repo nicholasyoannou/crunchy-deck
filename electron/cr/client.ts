@@ -92,8 +92,6 @@ export function isCdnUrl(url: string): boolean {
   }
 }
 
-const REQUEST_TIMEOUT_MS = 20_000
-
 export async function crFetch<T = any>(url: string, opts: FetchOpts = {}): Promise<T> {
   let body: string | undefined
   let contentType: string | undefined
@@ -109,13 +107,12 @@ export async function crFetch<T = any>(url: string, opts: FetchOpts = {}): Promi
   }
 
   const headers = crHeaders({ authorization, contentType, extra: opts.headers })
-  // Bounded: Node fetch has no overall timeout, so a stalled connection (Gaming Mode network still coming
-  // up, flaky Wi-Fi) used to hang the launch spinner indefinitely instead of failing and recovering.
+  // Node's fetch has no overall timeout: without one, a stalled connection hangs the launch spinner forever.
   const res = await fetch(url, {
     method: opts.method ?? (body ? 'POST' : 'GET'),
     headers,
     body,
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    signal: AbortSignal.timeout(20_000)
   })
   const text = await res.text()
   if (!res.ok) throw new CrError(res.status, text.slice(0, 500))

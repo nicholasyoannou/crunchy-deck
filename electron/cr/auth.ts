@@ -1,7 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import path from 'node:path'
-import { crFetch, CR } from './client.js'
+import { crFetch, CR, CrError } from './client.js'
 
 interface Persisted {
   refresh_token: string
@@ -57,8 +57,9 @@ async function refresh(refresh_token: string) {
     })
     adoptToken(json)
   } catch (e) {
-    // refresh token revoked / signed out elsewhere -> drop the local session so we re-prompt login
-    logout()
+    // refresh token revoked / signed out elsewhere -> drop the local session so we re-prompt login. Only on a
+    // rejected token (same test as ipc.ts wrap): a network error or timeout must not wipe the saved session.
+    if (e instanceof CrError && (e.status === 401 || /invalid_grant|unauthorized/i.test(e.message))) logout()
     throw e
   }
 }
@@ -135,24 +136,15 @@ export function accountId(): string {
 
 export async function status() {
   if (!state) {
-    if (!inflight && !loadPersisted()) return { authenticated: false }
+    const p = loadPersisted()
+    if (!p) return { authenticated: false }
     try {
-      // Through ensureFresh so it joins the boot-time prewarm instead of racing it: CR rotates refresh
-      // tokens, so two parallel refreshes with the same token would invalidate each other.
-      await ensureFresh()
+      await refresh(p.refresh_token)
     } catch {
       return { authenticated: false }
     }
   }
   return { authenticated: true, account_id: state!.account_id, country: state!.country }
-}
-
-/** Kick off the saved-session refresh at boot so it overlaps window/renderer startup. */
-export function prewarmAuth() {
-  if (state || !loadPersisted()) return
-  ensureFresh().catch(() => {
-    /* status() reports it; refresh() already dropped a revoked session */
-  })
 }
 
 export function logout() {

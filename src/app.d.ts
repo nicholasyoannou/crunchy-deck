@@ -7,7 +7,7 @@ interface CrBridge {
   steam: boolean // launched through Steam (Steam OSK available) vs bare (use in-app keyboard)
   log(m: string): void
   cdm: {
-    ready(): Promise<boolean> // resolves once the Widevine CDM component check has settled (installed, updated or failed)
+    ready(): Promise<boolean> // settles once the Widevine component check is done (even if it failed)
   }
   quit(): void // force-exit the app (full teardown; graceful quit hangs under gamescope)
   setLocale(locale: string): void // content-metadata locale for subsequent api:* calls (follows the display-language pref)
