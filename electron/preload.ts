@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('cr', {
   steam: launchedViaSteam,
   log: (m: string) => ipcRenderer.send('cr:log', m),
   quit: () => ipcRenderer.send('app:quit'),
+  cdm: {
+    ready: () => ipcRenderer.invoke('cdm:ready')
+  },
   setLocale: (l: string) => {
     if (l) appLocale = l
   },

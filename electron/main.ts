@@ -282,15 +282,15 @@ app.whenReady().then(async () => {
       console.log('[gpu-features]', JSON.stringify(app.getGPUFeatureStatus()))
     })
     .catch((err) => console.log('[gpu] info error', String(err)))
-  // CastLabs recommends waiting for Electron's component updater before creating a playback window.
-  // Continue after a rejected update (for example, offline) so a CDM update failure never hides the UI.
-  try {
-    await components.whenReady()
-    console.log('[cdm] components ready:', components.status())
-  } catch (err) {
-    console.error('[cdm] init error:', err)
-  }
-  boot('components-ready')
+  // CastLabs recommends waiting for the component updater before PLAYBACK, not before the window: a first run
+  // that has to download the CDM can take minutes. Only the player awaits this (cdm:ready IPC). It never
+  // rejects, so a failed update (for example, offline) still lets playback try the installed CDM.
+  const cdmReady = components
+    .whenReady()
+    .then(() => console.log('[cdm] components ready:', components.status()))
+    .catch((err) => console.error('[cdm] init error:', err))
+    .then(() => boot('components-ready'))
+  ipcMain.handle('cdm:ready', () => cdmReady.then(() => true))
   installMediaHeaderRules()
   registerIpc()
   const url = isDev

@@ -107,7 +107,13 @@ export async function crFetch<T = any>(url: string, opts: FetchOpts = {}): Promi
   }
 
   const headers = crHeaders({ authorization, contentType, extra: opts.headers })
-  const res = await fetch(url, { method: opts.method ?? (body ? 'POST' : 'GET'), headers, body })
+  // Node's fetch has no overall timeout: without one, a stalled connection hangs the launch spinner forever.
+  const res = await fetch(url, {
+    method: opts.method ?? (body ? 'POST' : 'GET'),
+    headers,
+    body,
+    signal: AbortSignal.timeout(20_000)
+  })
   const text = await res.text()
   if (!res.ok) throw new CrError(res.status, text.slice(0, 500))
   return (text ? JSON.parse(text) : undefined) as T

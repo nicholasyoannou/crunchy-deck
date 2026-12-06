@@ -1,7 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import path from 'node:path'
-import { crFetch, CR } from './client.js'
+import { crFetch, CR, CrError } from './client.js'
 
 interface Persisted {
   refresh_token: string
@@ -57,8 +57,9 @@ async function refresh(refresh_token: string) {
     })
     adoptToken(json)
   } catch (e) {
-    // refresh token revoked / signed out elsewhere -> drop the local session so we re-prompt login
-    logout()
+    // refresh token revoked / signed out elsewhere -> drop the local session so we re-prompt login. Only on a
+    // rejected token (same test as ipc.ts wrap): a network error or timeout must not wipe the saved session.
+    if (e instanceof CrError && (e.status === 401 || /invalid_grant|unauthorized/i.test(e.message))) logout()
     throw e
   }
 }
