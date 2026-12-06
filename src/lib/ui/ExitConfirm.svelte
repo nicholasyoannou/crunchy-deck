@@ -3,8 +3,7 @@
 
   function quit() {
     closeExit()
-    // Direct IPC -> app.exit(0) in main: a full, immediate teardown. window.close() (graceful) can
-    // hang under gamescope and leave a lingering instance that blocks Steam's next launch.
+    // IPC -> app.quit() in main, which closes every window and exits.
     if (window.cr?.quit) window.cr.quit()
     else window.close()
   }
