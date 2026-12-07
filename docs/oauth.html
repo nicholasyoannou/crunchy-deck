@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Crunchy Deck: linking</title>
+</head>
+<body style="margin: 0; padding: 2rem; background: #0a0a0a; color: #eee; font: 18px system-ui, sans-serif">
+  <p id="msg">Linking your account to Crunchy Deck…</p>
+  <script>
+    // AniList and MyAnimeList redirect here after you log in on your phone. AniList puts its token in the
+    // fragment and MyAnimeList its code in the query; both carry the state the Deck sent: "<lan-ip>:<port>~<nonce>".
+    // Forward everything to that Deck, but only to a private-network address, so this page can't be used to
+    // send anyone elsewhere. (The in-app login window never loads this page; it reads the redirect itself.)
+    var params = new URLSearchParams(location.search.slice(1) + '&' + location.hash.slice(1))
+    var deck = (params.get('state') || '').split('~')[0]
+    if (/^(10|192\.168|172\.(1[6-9]|2\d|3[01]))(\.\d{1,3}){2,3}:\d{2,5}$/.test(deck)) {
+      location.replace('http://' + deck + '/oauth?' + params.toString())
+    } else {
+      document.getElementById('msg').textContent =
+        'This page finishes linking from Crunchy Deck. Start again from Settings › Tracking on your Deck.'
+    }
+  </script>
+</body>
+</html>
