@@ -1,0 +1,31 @@
+name: Release
+
+# Pushing a vX.Y.Z (or vX.Y.Z-dev.N) tag builds the Linux AppImage and attaches it, with latest-linux.yml,
+# to a DRAFT release. Publishing stays manual: smoke-test on the Deck, then publish it (--latest for stable,
+# --prerelease for dev).
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 10.27.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:web
+      - run: pnpm build:electron
+      # The tag is the version, so dev tags work without editing package.json.
+      - run: pnpm exec electron-builder --linux --publish always -c.extraMetadata.version="${GITHUB_REF_NAME#v}"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
