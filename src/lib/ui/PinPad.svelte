@@ -12,7 +12,8 @@
     error = '',
     resetKey = 0,
     oncomplete,
-    oncancel
+    oncancel,
+    onforgot
   }: {
     title: string
     subtitle?: string
@@ -23,6 +24,7 @@
     resetKey?: number
     oncomplete: (pin: string) => void
     oncancel?: () => void
+    onforgot?: () => void
   } = $props()
 
   let digits = $state('')
@@ -191,19 +193,34 @@
     </button>
   </div>
 
-  {#if oncancel}
-    <div class="mt-3">
-      <button
-        id="pin-cancel"
-        type="button"
-        data-focusable
-        data-focus-self
-        disabled={busy}
-        onclick={oncancel}
-        class="rounded-lg bg-surface-2 px-5 py-2 text-xs font-bold text-white/80 outline-none transition select:ring-2 select:ring-brand disabled:opacity-50"
-      >
-        Cancel
-      </button>
+  {#if oncancel || onforgot}
+    <div class="mt-3 flex items-center justify-center gap-2.5">
+      {#if onforgot}
+        <button
+          id="pin-forgot"
+          type="button"
+          data-focusable
+          data-focus-self
+          disabled={busy}
+          onclick={onforgot}
+          class="rounded-lg bg-surface-2 px-4 py-2 text-xs font-bold text-brand outline-none transition select:ring-2 select:ring-brand disabled:opacity-50"
+        >
+          Forgot PIN?
+        </button>
+      {/if}
+      {#if oncancel}
+        <button
+          id="pin-cancel"
+          type="button"
+          data-focusable
+          data-focus-self
+          disabled={busy}
+          onclick={oncancel}
+          class="rounded-lg bg-surface-2 px-5 py-2 text-xs font-bold text-white/80 outline-none transition select:ring-2 select:ring-brand disabled:opacity-50"
+        >
+          Cancel
+        </button>
+      {/if}
     </div>
   {/if}
 </div>
