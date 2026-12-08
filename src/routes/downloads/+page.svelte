@@ -3,6 +3,7 @@
   import { goto } from '$app/navigation'
   import ButtonGlyph from '$lib/ui/ButtonGlyph.svelte'
   import { openEpisodeOptions } from '$lib/ui/episodeOptions'
+  import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import {
     downloads,
     downloadSeriesKey,
@@ -159,7 +160,11 @@
                 <div class="rounded-card bg-surface-1 p-4 text-sm">
                   <div class="flex items-start justify-between gap-3">
                     <div class="min-w-0">
-                      <div class="truncate font-bold text-white">{itemLabel(item)}</div>
+                      <div class="truncate font-bold text-white">
+                        {$spoilerFree
+                          ? `${item.seriesTitle}${item.episodeNumber != null ? ` · S${item.seasonNumber ?? 1} E${item.episodeNumber}` : ''}`
+                          : itemLabel(item)}
+                      </div>
                       <div class="truncate text-xs text-white/45">
                         {#if item.state === 'downloading' && item.stage !== 'mux'}
                           {stageLabel(item)} · {fmtProgress(item)}{item.height ? ` · ${item.height}p` : ''}
@@ -237,7 +242,9 @@
                     <div class="mt-2 line-clamp-1 text-xs font-bold text-white/50">
                       {top.seriesTitle}{top.episodeNumber != null ? ` · S${top.seasonNumber ?? 1} E${top.episodeNumber}` : ''}
                     </div>
-                    <div class="line-clamp-1 text-sm font-bold">{top.title}</div>
+                    {#if !shouldHideEpisodeDetails(ep, $spoilerFree)}
+                      <div class="line-clamp-1 text-sm font-bold">{top.title}</div>
+                    {/if}
                     <div class="text-xs text-white/45">{[top.height ? `${top.height}p` : '', g.bytes ? fmtBytes(g.bytes) : ''].filter(Boolean).join(' · ')}</div>
                   </button>
                 {:else}

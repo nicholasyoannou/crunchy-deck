@@ -3,9 +3,10 @@
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
   import { goto } from '$app/navigation'
-  import { downloads, refreshDownloads } from '$lib/downloads/store'
+  import { downloads, refreshDownloads, episodeFromDownload } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
 
   const downloadId = $derived($page.params.id ?? '')
@@ -614,6 +615,7 @@
 
   <!-- next saved episode — floating, appears in the last 20s -->
   {#if showNext && nextItem}
+    {@const hideNextTitle = shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
     <button
       id="pl-next"
       data-focusable
@@ -633,7 +635,11 @@
         <div class="min-w-0">
           <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
           <div class="line-clamp-1 text-sm font-bold text-white">
-            {#if nextItem.episodeNumber}E{nextItem.episodeNumber} · {/if}{nextItem.title}
+            {#if hideNextTitle}
+              {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
+            {:else}
+              {#if nextItem.episodeNumber}E{nextItem.episodeNumber} · {/if}{nextItem.title}
+            {/if}
           </div>
         </div>
       {/if}

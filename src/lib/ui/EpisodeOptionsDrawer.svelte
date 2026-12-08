@@ -21,6 +21,7 @@
   } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import { spoilerFree, shouldHideEpisodeDetails, episodeFallbackTitle } from '$lib/playback/spoilerFree'
   import { mapEpisodes } from '$lib/api/map'
   import { openTrailerOverlay } from './trailerOverlay'
   import ButtonGlyph from './ButtonGlyph.svelte'
@@ -348,7 +349,9 @@
           {#if epHeading}
             <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">{epHeading}</div>
           {/if}
-          <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{ep.title || 'Episode'}</div>
+          <div class="line-clamp-2 text-xl font-bold leading-snug text-white">
+            {shouldHideEpisodeDetails(ep, $spoilerFree) ? episodeFallbackTitle(ep) : ep.title || 'Episode'}
+          </div>
         {:else if info}
           <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">{info.eyebrow}</div>
           <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{info.title}</div>

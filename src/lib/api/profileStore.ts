@@ -3,7 +3,7 @@ import { writable, get } from 'svelte/store'
 // The currently-selected Crunchyroll profile, surfaced in the sidebar footer. Preloaded on boot,
 // updated immediately on profile switch/edit, and cached in localStorage + browser Image cache so
 // opening the side menu displays the avatar on frame 0 with zero delay.
-export type CurrentProfile = { name: string; avatar?: string }
+export type CurrentProfile = { id?: string; name: string; avatar?: string }
 
 const STORAGE_KEY = 'cr.currentProfile'
 export const DEFAULT_AVATAR = '0001-cr-white-orange.png'
@@ -39,7 +39,11 @@ function readCachedProfile(): CurrentProfile | null {
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<CurrentProfile>
     if (typeof parsed?.name === 'string' && parsed.name.trim()) {
-      return { name: parsed.name, avatar: typeof parsed.avatar === 'string' ? parsed.avatar : undefined }
+      return {
+        id: typeof parsed.id === 'string' && parsed.id ? parsed.id : undefined,
+        name: parsed.name,
+        avatar: typeof parsed.avatar === 'string' ? parsed.avatar : undefined
+      }
     }
   } catch {
     /* ignore */
@@ -65,13 +69,17 @@ if (initialProfile) preloadAvatar(initialProfile.avatar)
 export const currentProfile = writable<CurrentProfile | null>(initialProfile)
 let inFlight = false
 
-export function setCurrentProfile(p: { profile_name?: string; username?: string; name?: string; avatar?: string } | null): void {
+export function setCurrentProfile(
+  p: { profile_id?: string; id?: string; profile_name?: string; username?: string; name?: string; avatar?: string } | null
+): void {
   if (!p) {
     currentProfile.set(null)
     writeCachedProfile(null)
     return
   }
+  const id = (p.profile_id || p.id || '').trim() || undefined
   const next: CurrentProfile = {
+    id,
     name: (p.profile_name || p.name || p.username || 'Profile').trim() || 'Profile',
     avatar: typeof p.avatar === 'string' ? p.avatar : undefined
   }

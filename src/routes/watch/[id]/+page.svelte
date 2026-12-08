@@ -8,6 +8,7 @@
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { resolveQualityHeight } from '$lib/playback/quality'
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { spoilerFree } from '$lib/playback/spoilerFree'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
   import shaka from 'shaka-player/dist/shaka-player.compiled.js'
 
@@ -900,12 +901,16 @@
         </div>
       {:else}
         {#if next.thumbnail}<img src={next.thumbnail} alt="" class="h-12 w-20 rounded object-cover" />{/if}
-        <div class="min-w-0">
-          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-          <div class="line-clamp-1 text-sm font-bold text-white">
-            {#if next.episodeNumber}E{next.episodeNumber} · {/if}{next.title}
+          <div class="min-w-0">
+            <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
+            <div class="line-clamp-1 text-sm font-bold text-white">
+              {#if $spoilerFree}
+                {#if next.episodeNumber}Episode {next.episodeNumber}{:else}Play next{/if}
+              {:else}
+                {#if next.episodeNumber}E{next.episodeNumber} · {/if}{next.title}
+              {/if}
+            </div>
           </div>
-        </div>
       {/if}
     </button>
   {/if}
