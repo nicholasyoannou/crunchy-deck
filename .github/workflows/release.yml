@@ -33,6 +33,10 @@ jobs:
         env:
           CR_CACHE_HELPER_REPO: ${{ secrets.CR_CACHE_HELPER_REPO }}
           CR_CACHE_HELPER_TOKEN: ${{ secrets.CR_CACHE_HELPER_TOKEN }}
+      # Settings › About lists contributors from GitHub, refreshed at each release (keeps the committed list on error).
+      - run: node scripts/gen-contributors.mjs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - run: pnpm build:web
       - run: pnpm build:electron
         env:

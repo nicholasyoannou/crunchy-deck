@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte'
+  import { fly } from 'svelte/transition'
   import { goto } from '$app/navigation'
   import { page } from '$app/stores'
   import { clearHome, prefetchHome } from '$lib/api/homeStore'
@@ -28,33 +29,56 @@
     SUBTITLE_NONE
   } from '$lib/data/languages'
   import Icon from '$lib/ui/Icon.svelte'
+  import CONTRIBUTORS from '$lib/data/contributors.generated'
   import TrackerIcon from '$lib/ui/TrackerIcon.svelte'
   import QRCode from 'qrcode'
   import { downloads, downloadsUnlocked, fmtBytes, QUALITY_OPTIONS as DL_QUALITY } from '$lib/downloads/store'
 
   // Settings is a list of categories; each opens as its own history entry (?s=…), so B returns to the
   // list through the normal back path.
+  // `points` preview what's inside a category beside the list while its row is focused.
   const SECTIONS = [
-    { id: 'account', label: 'Account', icon: 'user' },
-    { id: 'languages', label: 'Languages', icon: 'language' },
-    { id: 'content', label: 'Content restrictions', icon: 'shield-lock' },
-    { id: 'playback', label: 'Playback', icon: 'player-play' },
-    { id: 'downloads', label: 'Downloads', icon: 'download' },
-    { id: 'controls', label: 'Controls', icon: 'device-gamepad-2' },
-    { id: 'tracking', label: 'Tracking', icon: 'list-check' },
-    { id: 'updates', label: 'Updates', icon: 'refresh' }
+    { id: 'account', label: 'Account', icon: 'user', points: ['Membership and region', 'Account ID', 'Switch or add profiles', 'Log out'] },
+    { id: 'languages', label: 'Languages', icon: 'language', points: ['Display language', 'Audio language', 'Subtitle language'] },
+    { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Show or hide 17+ titles'] },
+    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style'] },
+    { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
+    { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back button', 'Skip forward button'] },
+    { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList', 'MyAnimeList', 'Link from your phone with a QR code'] },
+    { id: 'updates', label: 'Updates', icon: 'refresh', points: ['Current version', 'Stable or Dev channel', 'Check for updates'] },
+    { id: 'about', label: 'About', icon: 'info-circle', points: ['What Crunchy Deck is', 'Contributors', 'Projects it builds on', 'Credits'] }
+  ]
+  let preview = $state<{ id: string; points: string[]; top: number } | null>(null)
+  const showPreview = (cat: (typeof SECTIONS)[number], e: Event) =>
+    (preview = { id: cat.id, points: cat.points, top: (e.currentTarget as HTMLElement).offsetTop })
+
+  // About lists contributors as the release build pulled them from GitHub (most first); past 10, "Show all".
+  const CONTRIB_SHOWN = 10
+  let allContributors = $state(false)
+  function showAllContributors() {
+    allContributors = true
+    requestAnimationFrame(() => document.getElementById(`about-contrib-${CONTRIBUTORS[CONTRIB_SHOWN].login}`)?.focus())
+  }
+  const BASED_ON = [
+    { name: 'Crunchyroll for TIZEN', by: 'jhassan8', url: 'https://github.com/jhassan8/crunchyroll-tizen' },
+    { name: 'crunchyroll-linux', by: 'aarron-lee', url: 'https://github.com/aarron-lee/crunchyroll-linux' }
   ]
   // Downloads stays hidden in Settings until the user has triggered their first download.
   const sections = $derived(SECTIONS.filter((x) => x.id !== 'downloads' || downloadsUnlocked($downloads)))
   const section = $derived(sections.find((x) => x.id === $page.url.searchParams.get('s')) ?? null)
   // Entering a category focuses its first control; leaving it focuses that category's row again.
   let prevSection = ''
+  let scroller: HTMLElement | undefined = $state()
   $effect(() => {
     if (phase !== 'ready') return
     const id = section?.id ?? ''
     const sel = !id && prevSection ? `#set-cat-${prevSection}` : '#settings-body [data-focusable]'
     prevSection = id
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(sel)?.focus())
+    requestAnimationFrame(() => {
+      // A category opens at its top: the list's scroll position would otherwise carry over (one shared scroller).
+      if (id) scroller?.scrollTo({ top: 0 })
+      document.querySelector<HTMLElement>(sel)?.focus({ preventScroll: !!id })
+    })
   })
 
   // --- downloads (moved here from the Downloads page) ---
@@ -416,27 +440,49 @@
   })
 </script>
 
-<div class="h-screen overflow-y-auto px-10 py-8">
+<div bind:this={scroller} class="h-screen overflow-y-auto px-10 py-8">
   <h1 class="mb-6 flex items-center gap-2.5 text-2xl font-black">
     <span>Settings</span>{#if section}<span class="text-white/35"><Icon name="chevron-right" size={20} /></span><span>{section.label}</span>{/if}
   </h1>
   {#if phase === 'error'}
     <p class="text-sm text-white/50">{error}</p>
   {:else if phase === 'ready'}
-    <div id="settings-body" class="max-w-md space-y-6">
+    <div id="settings-body" class="space-y-6 {section ? 'max-w-md' : ''}">
       {#if !section}
-        <div class="divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
-          {#each sections as cat}
-            <button
-              id={`set-cat-${cat.id}`}
-              data-focusable
-              data-focus-self
-              onclick={() => goto(`/settings?s=${cat.id}`)}
-              class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
-              <span class="flex items-center gap-3 text-white/80"><Icon name={cat.icon} />{cat.label}</span>
-              <span class="text-white/55"><Icon name="chevron-right" size={16} /></span>
-            </button>
-          {/each}
+        <div class="relative flex items-start gap-8">
+          <div class="w-full max-w-md shrink-0 divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
+            {#each sections as cat}
+              <button
+                id={`set-cat-${cat.id}`}
+                data-focusable
+                data-focus-self
+                onclick={() => goto(`/settings?s=${cat.id}`)}
+                onfocus={(e) => showPreview(cat, e)}
+                onmouseenter={(e) => showPreview(cat, e)}
+                class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
+                <span class="flex items-center gap-3 text-white/80"><Icon name={cat.icon} />{cat.label}</span>
+                <span class="text-white/55"><Icon name="chevron-right" size={16} /></span>
+              </button>
+            {/each}
+          </div>
+          <!-- What's inside the focused category, level with its row. -->
+          {#if preview}
+            <aside
+              aria-hidden="true"
+              class="min-w-0 max-w-xs flex-1 pt-1 transition-transform duration-200 ease-out"
+              style="transform:translateY({preview.top}px)"
+            >
+              {#key preview.id}
+                <ul class="space-y-2 border-l-2 border-brand/70 pl-4">
+                  {#each preview.points as point, i}
+                    <li in:fly={{ x: 14, duration: 220, delay: i * 45 }} class="flex items-center gap-2.5 text-sm font-semibold text-white/60">
+                      <span class="h-1 w-1 shrink-0 rounded-full bg-white/45"></span>{point}
+                    </li>
+                  {/each}
+                </ul>
+              {/key}
+            </aside>
+          {/if}
         </div>
       {:else if section.id === 'account'}
       <section>
@@ -1014,6 +1060,73 @@
           {#if checkMsg}<p class="mt-2 text-center text-xs text-white/60">{checkMsg}</p>{/if}
           {#if upd && !upd.packaged}<p class="mt-2 text-center text-xs text-white/35">Updates only apply to the packaged AppImage build.</p>{/if}
         </div>
+      </section>
+      {:else if section.id === 'about'}
+      <section class="space-y-4 text-sm">
+        <div class="rounded-card bg-surface-1 p-4">
+          <div class="mb-2 flex items-baseline justify-between">
+            <span class="text-lg font-black">Crunchy Deck</span>
+            <span class="font-mono text-white/55">{upd?.currentVersion ?? window.cr.version}</span>
+          </div>
+          <!-- About text: edit freely. -->
+          <p class="text-white/70">
+            Crunchy Deck is an unofficial Crunchyroll app for the Steam Deck, built to be used with a controller. It isn't
+            made, endorsed or supported by Crunchyroll.
+          </p>
+        </div>
+
+        <div>
+          <h2 class="mb-2 px-1 text-xs font-bold uppercase tracking-wide text-white/40">Contributors</h2>
+          <div class="divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
+            {#each allContributors ? CONTRIBUTORS : CONTRIBUTORS.slice(0, CONTRIB_SHOWN) as c}
+              <button
+                id={`about-contrib-${c.login}`}
+                data-focusable
+                data-focus-self
+                onclick={() => window.cr.openExternal(`https://github.com/${c.login}`)}
+                class="block w-full px-4 py-3 text-left outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+              >
+                <span class="block font-bold text-white/85">
+                  {c.name}{#if c.name !== c.login}<span class="ml-1.5 font-semibold text-white/40">@{c.login}</span>{/if}
+                </span>
+                <span class="block text-xs text-white/45">{c.contributions} {c.contributions === 1 ? 'contribution' : 'contributions'}</span>
+              </button>
+            {/each}
+            {#if !allContributors && CONTRIBUTORS.length > CONTRIB_SHOWN}
+              <button
+                id="about-contrib-more"
+                data-focusable
+                data-focus-self
+                onclick={showAllContributors}
+                class="block w-full px-4 py-3 text-left text-sm font-bold text-white/70 outline-none transition select:bg-surface-2 select:text-white select:shadow-[inset_0_0_0_1.5px_#F47521] last:rounded-b-card"
+                >Show all {CONTRIBUTORS.length} contributors</button
+              >
+            {/if}
+          </div>
+        </div>
+
+        <div>
+          <h2 class="mb-2 px-1 text-xs font-bold uppercase tracking-wide text-white/40">Based on</h2>
+          <div class="divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
+            {#each BASED_ON as p}
+              <button
+                id={`about-base-${p.by}`}
+                data-focusable
+                data-focus-self
+                onclick={() => window.cr.openExternal(p.url)}
+                class="block w-full px-4 py-3 text-left outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+              >
+                <span class="block font-bold text-white/85">{p.name}</span>
+                <span class="block text-xs text-white/45">by {p.by} · {p.url.replace('https://', '')}</span>
+              </button>
+            {/each}
+          </div>
+        </div>
+
+        <p class="px-1 text-xs text-white/40">
+          Crunchyroll is a trademark of Crunchyroll, LLC, a Sony Group Corporation company. All shows, artwork and video
+          belong to Crunchyroll, Sony and their licensors. Crunchy Deck isn't affiliated with Crunchyroll or Sony.
+        </p>
       </section>
       {/if}
     </div>
