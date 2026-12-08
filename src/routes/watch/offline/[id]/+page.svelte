@@ -2,8 +2,10 @@
   import { onMount, onDestroy } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
+  import { goto } from '$app/navigation'
   import { downloads, refreshDownloads } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
+  import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
 
   const downloadId = $derived($page.params.id ?? '')
@@ -27,6 +29,48 @@
   let overlayTimer: ReturnType<typeof setTimeout> | null = null
   let syncTimer: ReturnType<typeof setInterval> | null = null
   let resumed = false
+  let ready = $state(false)
+  let loadedId = ''
+  let nextStyle = $state<NextEpStyle>('full')
+  let nextShown = false
+
+  // Completed saved episodes belonging to the same series, ordered for next/previous navigation.
+  const seriesItems = $derived.by(() => {
+    const curItem = item
+    if (!curItem) return [] as DownloadItem[]
+    return $downloads.items
+      .filter((x) => {
+        if (x.state !== 'done') return false
+        if (curItem.seriesId && x.seriesId) return x.seriesId === curItem.seriesId
+        return !!curItem.seriesTitle && x.seriesTitle === curItem.seriesTitle
+      })
+      .sort((a, b) => {
+        const sDiff = (a.seasonNumber ?? 0) - (b.seasonNumber ?? 0)
+        if (sDiff !== 0) return sDiff
+        const eA = a.sequenceNumber ?? a.episodeNumber ?? 0
+        const eB = b.sequenceNumber ?? b.episodeNumber ?? 0
+        if (eA !== eB) return eA - eB
+        return a.addedAt - b.addedAt
+      })
+  })
+  const curSeriesIdx = $derived(item ? seriesItems.findIndex((x) => x.id === item!.id) : -1)
+  const nextItem = $derived(curSeriesIdx >= 0 && curSeriesIdx + 1 < seriesItems.length ? seriesItems[curSeriesIdx + 1] : null)
+  const prevItem = $derived(curSeriesIdx > 0 ? seriesItems[curSeriesIdx - 1] : null)
+  const showNext = $derived(!!nextItem && dur > 0 && cur >= dur - 20)
+
+  function playEpisode(target: DownloadItem | null) {
+    if (!target) return
+    savePlayhead()
+    goto(`/watch/offline/${encodeURIComponent(target.id)}`, { replaceState: true })
+  }
+
+  function playNext() {
+    playEpisode(nextItem)
+  }
+
+  function playPrev() {
+    playEpisode(prevItem)
+  }
 
   // Audio & Subtitles submenus
   let menu = $state<'none' | 'audio' | 'subtitle'>('none')
@@ -217,6 +261,12 @@
     if (menu !== 'none') closeMenu()
   }
 
+  function onEpisodeStep(e: Event) {
+    const dir = (e as CustomEvent).detail as number
+    if (dir > 0) playNext()
+    else if (dir < 0) playPrev()
+  }
+
   function onKey(e: KeyboardEvent) {
     if (e.key === ' ') {
       e.preventDefault()
@@ -232,18 +282,40 @@
     }
   })
 
-  onMount(async () => {
-    window.addEventListener('cr:seek', onSeekEvent)
-    window.addEventListener('cr:closemenu', onCloseMenu)
+  $effect(() => {
+    if (showNext && !nextShown && menu === 'none') {
+      nextShown = true
+      focusEl('pl-next')
+    }
+    if (!showNext && nextShown) {
+      nextShown = false
+      const a = document.activeElement as HTMLElement | null
+      if (!a || a === document.body || a.id === 'pl-next') focusEl('pl-play')
+    }
+  })
+
+  async function loadEpisode(id: string) {
+    status = 'loading'
+    errorMsg = ''
+    mediaUrl = ''
+    cur = 0
+    dur = 0
+    paused = false
+    scrubbing = false
+    seeking = false
+    resumed = false
+    nextShown = false
+    menu = 'none'
+    activeCueLines = []
     if (!window.cr?.downloads) {
       status = 'error'
       errorMsg = 'Offline playback is unavailable.'
       return
     }
-    let found = $downloads.items.find((i) => i.id === downloadId) ?? null
+    let found = $downloads.items.find((i) => i.id === id) ?? null
     if (!found) {
       const snap = await refreshDownloads()
-      found = snap?.items.find((i) => i.id === downloadId) ?? null
+      found = snap?.items.find((i) => i.id === id) ?? null
     }
     if (!found || found.state !== 'done') {
       status = 'error'
@@ -258,7 +330,6 @@
       return
     }
     mediaUrl = res.data
-    // Pick the initial soft subtitle track from user prefs (or display language for non-English audio).
     const subs = found.subtitles ?? []
     if (subs.length > 0) {
       const p = get(prefs)
@@ -267,10 +338,27 @@
         (found.audioLocale && !found.audioLocale.startsWith('en') ? p?.displayLanguage || 'en-US' : '')
       const hit = want ? subs.find((s) => s.locale === want) : null
       curSub = hit ? hit.locale : 'off'
+    } else {
+      curSub = 'off'
     }
     status = 'playing'
     showOverlay()
     focusEl('pl-play')
+  }
+
+  $effect(() => {
+    const id = downloadId
+    if (!ready || !id || id === loadedId) return
+    loadedId = id
+    void loadEpisode(id)
+  })
+
+  onMount(() => {
+    nextStyle = getNextEpStyle()
+    window.addEventListener('cr:seek', onSeekEvent)
+    window.addEventListener('cr:closemenu', onCloseMenu)
+    window.addEventListener('cr:episode-step', onEpisodeStep)
+    ready = true
     syncTimer = setInterval(() => {
       if (video && !video.paused) savePlayhead()
     }, 15_000)
@@ -279,6 +367,7 @@
   onDestroy(() => {
     window.removeEventListener('cr:seek', onSeekEvent)
     window.removeEventListener('cr:closemenu', onCloseMenu)
+    window.removeEventListener('cr:episode-step', onEpisodeStep)
     if (overlayTimer) clearTimeout(overlayTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
@@ -339,7 +428,11 @@
     onended={() => {
       paused = true
       savePlayhead()
-      showOverlay()
+      if (nextItem) {
+        playNext()
+      } else {
+        showOverlay()
+      }
     }}
     onerror={() => {
       status = 'error'
@@ -518,6 +611,34 @@
       </div>
     </div>
   </div>
+
+  <!-- next saved episode — floating, appears in the last 20s -->
+  {#if showNext && nextItem}
+    <button
+      id="pl-next"
+      data-focusable
+      data-down="#pl-play"
+      onclick={playNext}
+      class="absolute bottom-28 right-8 z-30 flex items-center gap-3 rounded-lg bg-surface-1/95 p-3 pr-5 text-left shadow-2xl outline-none ring-1 ring-white/10 backdrop-blur transition select:ring-4 select:ring-brand"
+    >
+      {#if nextStyle === 'minimal'}
+        <div class="min-w-0 px-1">
+          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
+          <div class="text-sm font-bold text-white">
+            {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
+          </div>
+        </div>
+      {:else}
+        {#if nextItem.thumbnail}<img src={nextItem.thumbnail} alt="" class="h-12 w-20 rounded object-cover" />{/if}
+        <div class="min-w-0">
+          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
+          <div class="line-clamp-1 text-sm font-bold text-white">
+            {#if nextItem.episodeNumber}E{nextItem.episodeNumber} · {/if}{nextItem.title}
+          </div>
+        </div>
+      {/if}
+    </button>
+  {/if}
 
   <!-- Audio / Subtitles popup menu (matches the online player) -->
   {#if menu !== 'none' && item}

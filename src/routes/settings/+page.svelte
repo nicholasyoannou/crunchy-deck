@@ -1103,6 +1103,7 @@
                   id={`set-dl-quality-${i}`}
                   data-focusable
                   data-focus-self
+                  data-down="#set-dl-change"
                   onclick={() => setDlQuality(q.value)}
                   class={dlChip($downloads.settings.maxHeight === q.value)}>{q.label}</button
                 >
@@ -1123,7 +1124,7 @@
               {/if}
             </span>
             <span class="flex shrink-0 gap-2">
-              <button id="set-dl-change" data-focusable data-focus-self disabled={folderBusy} onclick={chooseFolder} class={dlRowButton}>{folderBusy ? 'Moving…' : 'Change…'}</button>
+              <button id="set-dl-change" data-focusable data-focus-self data-up="#set-dl-quality-0" disabled={folderBusy} onclick={chooseFolder} class={dlRowButton}>{folderBusy ? 'Moving…' : 'Change…'}</button>
             </span>
           </div>
           <div class="flex items-center justify-between gap-3 px-4 py-3.5">
