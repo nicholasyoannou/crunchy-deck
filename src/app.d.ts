@@ -10,6 +10,7 @@ interface CrBridge {
     ready(): Promise<boolean> // settles once the Widevine component check is done (even if it failed)
   }
   quit(): void // quit the app (app.quit() in main)
+  openKeyboard?(): void
   onWindowFocus?(cb: (focused: boolean) => void): () => void
   openExternal(url: string): Promise<CrResult<void>>
   setLocale(locale: string): void // content-metadata locale for subsequent api:* calls (follows the display-language pref)

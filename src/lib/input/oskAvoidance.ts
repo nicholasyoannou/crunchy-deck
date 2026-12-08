@@ -143,6 +143,7 @@ export function startOskAvoidance(): () => void {
     if (isTextInput(e.target)) {
       windowWasBlurred = false
       liftFor(e.target)
+      if (onSteam) window.cr?.openKeyboard?.()
     } else if (currentShift > 0) {
       restore()
     }

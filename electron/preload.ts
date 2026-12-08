@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('cr', {
   steam: launchedViaSteam,
   log: (m: string) => ipcRenderer.send('cr:log', m),
   quit: () => ipcRenderer.send('app:quit'),
+  openKeyboard: () => ipcRenderer.send('app:openKeyboard'),
   onWindowFocus: (cb: (focused: boolean) => void) => {
     const listener = (_e: unknown, focused: boolean) => cb(!!focused)
     ipcRenderer.on('app:windowFocus', listener)

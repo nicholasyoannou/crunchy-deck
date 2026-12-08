@@ -1,4 +1,5 @@
 import { app, BrowserWindow, components, session, ipcMain, protocol, screen } from 'electron'
+import { spawn } from 'node:child_process'
 import path from 'node:path'
 import http from 'node:http'
 import dns from 'node:dns'
@@ -55,6 +56,14 @@ app.commandLine.appendSwitch('enable-logging', 'file')
 // platform selection. No 'no-sandbox' switch here: set this late it reaches the main process but not
 // Chromium's already-running sandboxed zygotes, and that half-sandboxed state left the window black.
 if (onGamescope) app.commandLine.appendSwitch('ozone-platform', 'x11')
+
+// Valve's im-steam.so (GTK_IM_MODULE=Steam) blindly spawns `steam -if-running steam://open/keyboard`
+// on every Chromium GtkIMContext focus_in — including focus transitions when leaving/unmounting an
+// input — causing the Steam OSK to reopen right after dismissal. Switch Chromium to GTK's built-in
+// simple IM context and summon the Steam keyboard explicitly on genuine text-input focus instead.
+if (onGamescope && process.env.GTK_IM_MODULE === 'Steam') {
+  process.env.GTK_IM_MODULE = 'gtk-im-context-simple'
+}
 
 // Keep the normal accelerated compositor under gamescope. Disabling it changes video/compositing behavior
 // and has caused black windows on Deck-class systems. CR_NO_GPU remains an explicit recovery switch, while
@@ -386,6 +395,33 @@ app.whenReady().then(async () => {
     .catch((err) => console.error('[cdm] init error:', err))
     .then(() => boot('components-ready'))
   ipcMain.handle('cdm:ready', () => cdmReady.then(() => true))
+  let lastOskOpenAt = 0
+  ipcMain.on('app:openKeyboard', () => {
+    if (!onGamescope) return
+    const now = Date.now()
+    if (now - lastOskOpenAt < 450) return
+    lastOskOpenAt = now
+    const steamBin = process.env.STEAM_RUNTIME
+      ? path.join(path.dirname(process.env.STEAM_RUNTIME), 'steam')
+      : 'steam'
+    console.log('[osk] spawn', steamBin, 'steam://open/keyboard')
+    try {
+      const child = spawn(steamBin, ['-if-running', 'steam://open/keyboard'], {
+        detached: true,
+        stdio: 'ignore'
+      })
+      child.on('error', () => {
+        try {
+          spawn('steam', ['-if-running', 'steam://open/keyboard'], { detached: true, stdio: 'ignore' }).unref()
+        } catch {
+          /* ignore */
+        }
+      })
+      child.unref()
+    } catch {
+      /* ignore */
+    }
+  })
   installMediaHeaderRules()
   initSyncQueue({ pushPlayhead: pushPlayheadNow, pushTracker: pushTrackerEpisodeNow })
   // Flush any offline-watched playheads/trackers shortly after launch (auth:status also flushes on sign-in).
