@@ -9,15 +9,21 @@
   import { dispatchCommand } from '$lib/input/commands'
   import { navOpen, exitOpen } from '$lib/nav/overlays'
   import { picker } from '$lib/ui/picker'
+  import { episodeOptions } from '$lib/ui/episodeOptions'
   import { loadPrefs } from '$lib/api/prefsStore'
+  import { downloads, watchDownloads } from '$lib/downloads/store'
   import NavMenu from '$lib/ui/NavMenu.svelte'
   import ExitConfirm from '$lib/ui/ExitConfirm.svelte'
   import LanguagePicker from '$lib/ui/LanguagePicker.svelte'
+  import EpisodeOptionsDrawer from '$lib/ui/EpisodeOptionsDrawer.svelte'
   import UpdateBanner from '$lib/ui/UpdateBanner.svelte'
+  import DownloadBanner from '$lib/ui/DownloadBanner.svelte'
+  import ModuleConsent from '$lib/ui/ModuleConsent.svelte'
 
   let { children } = $props()
 
   onMount(() => {
+    watchDownloads() // one subscription to the main process, for as long as the app runs
     // App is up — fade out the static boot splash (in app.html) and drop it.
     const splash = document.getElementById('boot-splash')
     if (splash) {
@@ -53,13 +59,14 @@
     const onKey = (e: KeyboardEvent) => {
       const a = document.activeElement
       const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')
-      let cmd: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'cancel' | null = null
+      let cmd: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'cancel' | 'options' | null = null
       if (e.key === 'ArrowUp') cmd = 'up'
       else if (e.key === 'ArrowDown') cmd = 'down'
       else if (e.key === 'ArrowLeft') cmd = typing ? null : 'left'
       else if (e.key === 'ArrowRight') cmd = typing ? null : 'right'
       else if (e.key === 'Enter') cmd = typing ? null : 'confirm'
       else if (e.key === 'Backspace' || e.key === 'Escape') cmd = typing ? null : 'cancel'
+      else if (e.key === 'ContextMenu' || e.key === 'm' || e.key === 'M') cmd = typing ? null : 'options'
       if (!cmd) return
       e.preventDefault()
       dispatchCommand(cmd)
@@ -78,10 +85,13 @@
   })
 </script>
 
-<div id="app-content" inert={$navOpen || $exitOpen || $picker.open}>
+<div id="app-content" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || !!$downloads.consent}>
   {@render children()}
 </div>
 <NavMenu />
 <ExitConfirm />
 <LanguagePicker />
+<EpisodeOptionsDrawer />
 <UpdateBanner />
+<ModuleConsent />
+<DownloadBanner />

@@ -38,17 +38,31 @@ for (const activeSlot of [0, 1]) {
       await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
     })
 
-    test('one D-pad press moves exactly one card, with release/repress working', async ({ page }) => {
+    // Taps stay under the D-pad's 320 ms hold-to-repeat delay (poller.ts); holding past it repeats.
+    test('one D-pad tap moves exactly one card, with release/repress working', async ({ page }) => {
       await button(page, activeSlot, 15, true)
-      await frames(page, 40)
+      await frames(page, 10)
       await expect(page.locator('#cw-1')).toBeFocused()
       expect(await commands(page, 'right')).toBe(1)
       await button(page, activeSlot, 15, false)
       await frames(page, 2)
       await button(page, activeSlot, 15, true)
-      await frames(page)
+      await frames(page, 10)
       await expect(page.locator('#cw-2')).toBeFocused()
       expect(await commands(page, 'right')).toBe(2)
+    })
+
+    test('holding the D-pad repeats after the delay and stops on release', async ({ page }) => {
+      await button(page, activeSlot, 15, true)
+      await frames(page, 15)
+      expect(await commands(page, 'right')).toBe(1)
+      await frames(page, 25)
+      expect(await commands(page, 'right')).toBeGreaterThan(1)
+      await button(page, activeSlot, 15, false)
+      await frames(page, 2)
+      const count = await commands(page, 'right')
+      await frames(page, 30)
+      expect(await commands(page, 'right')).toBe(count)
     })
 
     test('holding confirm clicks once and holding menu opens once', async ({ page }) => {

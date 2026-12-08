@@ -6,6 +6,7 @@
   import { navOpen, closeNav } from '$lib/nav/overlays'
   import { NAV_GROUPS, NAV_ITEMS, SETTINGS_ITEM, PROFILES_ROUTE } from '$lib/nav/items'
   import { currentProfile, loadCurrentProfile, avatarUrl } from '$lib/api/profileStore'
+  import { downloads, downloadsUnlocked } from '$lib/downloads/store'
   import Icon from './Icon.svelte'
 
   function select(route: string) {
@@ -18,6 +19,16 @@
   const isCurrent = (route: string) =>
     route === '/home' ? path === '/home' || path === '/' : path.startsWith(route)
 
+  // Keep Downloads hidden from the side menu until the user triggers their first download.
+  const showDownloads = $derived(downloadsUnlocked($downloads))
+  const visibleGroups = $derived(
+    NAV_GROUPS.map((g) => ({
+      ...g,
+      items: g.items.filter((i) => i.key !== 'downloads' || showDownloads)
+    })).filter((g) => g.items.length > 0)
+  )
+  const visibleItems = $derived(NAV_ITEMS.filter((i) => i.key !== 'downloads' || showDownloads))
+
   // On open: refresh the footer profile + drop focus on the current page's item (or the first).
   // On close: hand focus back to the page content.
   let wasOpen = false
@@ -26,8 +37,8 @@
     if (open && !wasOpen) {
       loadCurrentProfile()
       requestAnimationFrame(() => {
-        const cur = NAV_ITEMS.find((i) => isCurrent(i.route))
-        document.getElementById(`nav-${cur?.key ?? NAV_ITEMS[0].key}`)?.focus()
+        const cur = visibleItems.find((i) => isCurrent(i.route))
+        document.getElementById(`nav-${cur?.key ?? visibleItems[0].key}`)?.focus()
       })
     } else if (!open && wasOpen) {
       requestAnimationFrame(() => document.querySelector<HTMLElement>('#app-content [data-focusable]')?.focus())
@@ -55,7 +66,7 @@
 
     <!-- groups (scroll under the pinned header/footer; moveFocus's scrollIntoView keeps focus visible) -->
     <div class="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-3 py-1">
-      {#each NAV_GROUPS as group}
+      {#each visibleGroups as group}
         {#if group.label}
           <div class="px-3 pb-1 pt-4 text-[0.625rem] font-extrabold uppercase tracking-[0.14em] text-white/30">
             {group.label}

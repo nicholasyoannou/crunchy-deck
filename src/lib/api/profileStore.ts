@@ -20,7 +20,7 @@ export async function loadCurrentProfile(): Promise<void> {
   try {
     const res = await cr.auth.profiles()
     if (res?.ok) {
-      const list: any[] = res.data ?? []
+      const list: any[] = res.data?.profiles ?? []
       const sel = list.find((p) => p.is_selected) ?? list[0]
       if (sel) currentProfile.set({ name: sel.profile_name || sel.username || 'Profile', avatar: sel.avatar })
     }

@@ -1,12 +1,17 @@
 import { writable, get } from 'svelte/store'
-import type { LangOption } from '$lib/data/languages'
 
-// A global single-select overlay (language pickers, etc.). Rendered once in the layout as a sibling of
-// #app-content so opening it can [inert] the page beneath — same pattern as the nav/exit overlays.
+export interface PickerOption {
+  code: string
+  label: string
+  detail?: string
+}
+
+// A global single-select overlay (language pickers, storage drives, etc.). Rendered once in the layout
+// as a sibling of #app-content so opening it can [inert] the page beneath — same pattern as nav/exit.
 export interface PickerState {
   open: boolean
   title: string
-  options: LangOption[]
+  options: PickerOption[]
   current: string
   onSelect: (code: string) => void
 }

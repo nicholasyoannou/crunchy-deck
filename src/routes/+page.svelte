@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { goto } from '$app/navigation'
+  import { refreshDownloads } from '$lib/downloads/store'
 
   let target: string | null = $state(null) // '/login' (authenticated users skip straight to /profiles)
   let videoDone = $state(false)
@@ -17,6 +18,13 @@
       if (s.ok && s.data.authenticated) {
         goto('/profiles') // already logged in -> skip the logo intro, go pick a profile
         return
+      }
+      if (s.ok && s.data.offline) {
+        const snap = await refreshDownloads()
+        if (snap?.items.some((i) => i.state === 'done')) {
+          goto('/downloads') // offline with saved episodes -> open Downloads directly
+          return
+        }
       }
     } catch {
       /* fall through to login */

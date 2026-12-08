@@ -2,8 +2,28 @@ import { moveFocus } from './navigate'
 import type { NavCommand } from './gamepad'
 import { isNavOpen, isExitOpen, openNav, closeNav, openExit, closeExit } from '$lib/nav/overlays'
 import { isPickerOpen, closePicker } from '$lib/ui/picker'
+import { isEpisodeOptionsOpen, closeEpisodeOptions, backEpisodeOptions } from '$lib/ui/episodeOptions'
 import { getSkipSeconds } from '$lib/playback/skip'
+import { moduleConsentOpen } from '$lib/downloads/store'
 import { isSteamChordActive } from './steamChord'
+
+// A focused region that scrolls (the Widevine module's licence, for instance) scrolls with Up/Down.
+// At its edge in that direction it hands focus on to the element named there, if any, so a long
+// text cannot trap the D-pad.
+function scrollRegion(cmd: 'up' | 'down'): boolean {
+  const a = document.activeElement as HTMLElement | null
+  if (!a || a.dataset.scroll === undefined) return false
+  const atEdge = cmd === 'down' ? a.scrollTop + a.clientHeight >= a.scrollHeight - 2 : a.scrollTop <= 0
+  if (atEdge) {
+    const next = document.querySelector<HTMLElement>(a.getAttribute(`data-${cmd}`) ?? '')
+    if (next) {
+      next.focus()
+      return true
+    }
+  }
+  a.scrollBy({ top: (cmd === 'down' ? 1 : -1) * Math.max(40, a.clientHeight * 0.85), behavior: 'smooth' })
+  return true
+}
 
 // When the video player's scrub bar is focused, Left/Right SEEK instead of moving focus.
 function playerSeek(delta: number): boolean {
@@ -47,6 +67,45 @@ function homeIntent(cmd: NavCommand): boolean {
 export function dispatchCommand(cmd: NavCommand) {
   // Keep: e2e/controller.spec.ts counts dispatched commands from this exact log line.
   window.cr?.log(`[cmd] ${cmd} @ ${location.pathname}`)
+
+  // The Widevine module licence dialog traps ALL input until answered so nothing beneath (NavMenu,
+  // player seeks, Search) can fire behind it. Back answers no.
+  if (moduleConsentOpen()) {
+    if (cmd === 'up' || cmd === 'down') {
+      if (!scrollRegion(cmd)) moveFocus(cmd)
+    } else if (cmd === 'left' || cmd === 'right') {
+      moveFocus(cmd)
+    } else if (cmd === 'confirm') {
+      ;(document.activeElement as HTMLElement | null)?.click()
+    } else if (cmd === 'cancel') {
+      window.cr?.downloads?.declineModule()
+    }
+    return
+  }
+
+  // Right-side options drawer traps input: Up/Down navigate actions, A confirms, B/Left steps back or closes, Menu/X closes.
+  if (isEpisodeOptionsOpen()) {
+    const active = document.activeElement as HTMLElement | null
+    const typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')
+    if (cmd === 'up' || cmd === 'down') moveFocus(cmd)
+    else if (cmd === 'left' || cmd === 'right') {
+      if (typing) return
+      if (cmd === 'left') {
+        if (!moveFocus('left')) backEpisodeOptions()
+      } else {
+        moveFocus('right')
+      }
+    } else if (cmd === 'confirm') {
+      active?.click()
+    } else if (cmd === 'cancel') {
+      if (typing) active?.blur()
+      else backEpisodeOptions()
+    } else if (cmd === 'menu' || cmd === 'options') {
+      closeEpisodeOptions()
+    }
+    return
+  }
+
   // A single-select overlay (language picker) traps input: D-pad moves within its list, A selects,
   // B closes. The page beneath is [inert] so moveFocus only sees the picker's options.
   if (isPickerOpen()) {
@@ -59,11 +118,15 @@ export function dispatchCommand(cmd: NavCommand) {
     case 'up':
     case 'down':
       if (homeIntent(cmd)) break
+      if (scrollRegion(cmd)) break
       moveFocus(cmd) // overlays trap focus via [inert] on #app-content
       break
     case 'left':
       if (playerSeek(-10)) break
-      if (isExitOpen()) break
+      if (isExitOpen()) {
+        moveFocus('left')
+        break
+      }
       if (isNavOpen()) {
         // inside the open menu, Left only walks back from the footer gear to the profile button;
         // at the left-anchored edge it does nothing (use Back/B to close).
@@ -110,17 +173,38 @@ export function dispatchCommand(cmd: NavCommand) {
       else history.back()
       break
     case 'prev':
-      if (playerSkip(-getSkipSeconds())) break // L1 -> rewind by the configured interval
+      if (playerSkip(-getSkipSeconds())) break // L1/L2 -> rewind by the configured interval
+      if (location.pathname === '/home' && !isNavOpen() && !isExitOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:hero-step', { detail: -1 }))
+        break
+      }
       moveFocus('left')
       break
     case 'next':
-      if (playerSkip(getSkipSeconds())) break // R1 -> forward by the configured interval
+      if (playerSkip(getSkipSeconds())) break // R1/R2 -> forward by the configured interval
+      if (location.pathname === '/home' && !isNavOpen() && !isExitOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:hero-step', { detail: 1 }))
+        break
+      }
       moveFocus('right')
       break
-    case 'menu':
+    case 'options': {
+      const a = document.activeElement as HTMLElement | null
+      if (a && a.dataset.episodeOptions !== undefined) {
+        window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
+      }
+      break
+    }
+    case 'menu': {
+      const a = document.activeElement as HTMLElement | null
+      if (!isNavOpen() && a && a.dataset.episodeOptions !== undefined) {
+        window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
+        break
+      }
       if (isNavOpen()) closeNav()
       else openNav()
       break
+    }
     case 'search':
       window.dispatchEvent(new CustomEvent('cr:search'))
       break
