@@ -175,9 +175,11 @@
   async function submitAccountPassword() {
     if (manageBusy) return
     if (!accountPassword) {
-      document.getElementById('pin-account-password')?.focus()
+      if (useOSK) document.getElementById('pin-account-password')?.focus()
+      else beginEditAccountPwd()
       return
     }
+    editingAccountPwd = false
     manageBusy = true
     manageError = ''
     const res = await window.cr.auth.obtainPassToken('password', accountPassword)
@@ -277,8 +279,50 @@
   let formError = $state('')
   let deleteArmed = $state(false)
   let deleting = $state(false)
+  let editingName = $state(false)
+  let editingAccountPwd = $state(false)
   let focusAfterPick = '' // the tile to focus when back on Who's watching?
   const useOSK = typeof window !== 'undefined' && !window.cr?.steam // Steam's keyboard attaches to the field
+
+  function beginEditName() {
+    editingName = true
+    requestAnimationFrame(() => {
+      const id = view === 'edit' ? 'edit-name' : 'new-name'
+      const el = document.getElementById(id) as HTMLInputElement | null
+      if (el) {
+        el.focus()
+        const end = el.value.length
+        el.setSelectionRange?.(end, end)
+      }
+    })
+  }
+
+  function finishEditName(refocusButton = true) {
+    const id = view === 'edit' ? 'edit-name' : 'new-name'
+    const el = document.getElementById(id) as HTMLInputElement | null
+    if (document.activeElement === el) el?.blur()
+    editingName = false
+    if (refocusButton) {
+      requestAnimationFrame(() => document.getElementById(view === 'edit' ? 'edit-name-btn' : 'new-name-btn')?.focus())
+    }
+  }
+
+  function beginEditAccountPwd() {
+    editingAccountPwd = true
+    requestAnimationFrame(() => {
+      const el = document.getElementById('pin-account-password') as HTMLInputElement | null
+      el?.focus()
+    })
+  }
+
+  function finishEditAccountPwd(refocusButton = true) {
+    const el = document.getElementById('pin-account-password') as HTMLInputElement | null
+    if (document.activeElement === el) el?.blur()
+    editingAccountPwd = false
+    if (refocusButton) {
+      requestAnimationFrame(() => document.getElementById('pin-account-password-btn')?.focus())
+    }
+  }
 
   const activeFormWallpaper = $derived(previewWallpaper !== null ? previewWallpaper : formWallpaper)
 
@@ -468,11 +512,13 @@
   // Clear live wallpaper preview and sensitive transient tokens when leaving their respective views.
   $effect(() => {
     if (view !== 'wallpaper') previewWallpaper = null
+    if (view !== 'create' && view !== 'edit') editingName = false
     if (view !== 'managepin') {
       accountPassword = ''
       pwdPassToken = ''
       pendingPin = ''
       removeArmed = false
+      editingAccountPwd = false
     }
     if (view === 'pick') {
       editPassToken = ''
@@ -684,20 +730,50 @@
         </p>
 
         <div class="mt-4 text-left">
-          <label for="pin-account-password" class="mb-1.5 block text-xs font-semibold text-white/60">Account password</label>
-          <input
-            id="pin-account-password"
-            type="password"
-            autocomplete="current-password"
-            data-focusable
-            data-focus-self
-            bind:value={accountPassword}
-            placeholder="Account password"
-            onkeydown={(e) => {
-              if (e.key === 'Enter') void submitAccountPassword()
-            }}
-            class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
-          />
+          <label for={useOSK || editingAccountPwd ? 'pin-account-password' : 'pin-account-password-btn'} class="mb-1.5 block text-xs font-semibold text-white/60">
+            Account password
+          </label>
+          {#if useOSK || editingAccountPwd}
+            <input
+              id="pin-account-password"
+              type="password"
+              autocomplete="current-password"
+              data-focusable
+              data-focus-self
+              bind:value={accountPassword}
+              placeholder="Account password"
+              onblur={() => {
+                if (!useOSK) editingAccountPwd = false
+              }}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault()
+                  if (!useOSK) finishEditAccountPwd(false)
+                  void submitAccountPassword()
+                } else if (e.key === 'Escape' && !useOSK) {
+                  e.preventDefault()
+                  finishEditAccountPwd(true)
+                }
+              }}
+              class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
+            />
+          {:else}
+            <button
+              id="pin-account-password-btn"
+              type="button"
+              data-focusable
+              data-focus-self
+              onclick={beginEditAccountPwd}
+              class="group flex w-full items-center justify-between gap-3 rounded-card bg-surface-2 px-3.5 py-2.5 text-left text-base outline-none ring-2 ring-transparent transition select:ring-brand"
+            >
+              <span class="truncate {accountPassword ? 'text-white' : 'text-white/35'}">
+                {accountPassword ? '•'.repeat(Math.min(accountPassword.length, 24)) : 'Account password'}
+              </span>
+              <span class="shrink-0 text-[11px] font-bold text-brand opacity-0 transition group-select:opacity-100">
+                Press A to edit
+              </span>
+            </button>
+          {/if}
         </div>
         {#if useOSK}
           <div class="mt-2.5"><OnScreenKeyboard value={accountPassword} onchange={(v) => (accountPassword = v)} /></div>
@@ -853,18 +929,47 @@
         </div>
       </div>
 
-      <label for={view === 'edit' ? 'edit-name' : 'new-name'} class="mb-1.5 block text-left text-xs font-semibold text-white/60">
+      <label
+        for={useOSK || editingName ? (view === 'edit' ? 'edit-name' : 'new-name') : view === 'edit' ? 'edit-name-btn' : 'new-name-btn'}
+        class="mb-1.5 block text-left text-xs font-semibold text-white/60"
+      >
         Profile name
       </label>
-      <input
-        id={view === 'edit' ? 'edit-name' : 'new-name'}
-        data-focusable
-        data-focus-self
-        maxlength="50"
-        bind:value={formName}
-        placeholder="Profile name"
-        class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
-      />
+      {#if useOSK || editingName}
+        <input
+          id={view === 'edit' ? 'edit-name' : 'new-name'}
+          data-focusable
+          data-focus-self
+          maxlength="50"
+          bind:value={formName}
+          placeholder="Profile name"
+          onblur={() => {
+            if (!useOSK) editingName = false
+          }}
+          onkeydown={(e) => {
+            if (!useOSK && (e.key === 'Enter' || e.key === 'Escape')) {
+              e.preventDefault()
+              finishEditName(true)
+            }
+          }}
+          class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
+        />
+      {:else}
+        <input id={view === 'edit' ? 'edit-name' : 'new-name'} type="hidden" value={formName} />
+        <button
+          id={view === 'edit' ? 'edit-name-btn' : 'new-name-btn'}
+          type="button"
+          data-focusable
+          data-focus-self
+          onclick={beginEditName}
+          class="group flex w-full items-center justify-between gap-3 rounded-card bg-surface-2 px-3.5 py-2.5 text-left text-base outline-none ring-2 ring-transparent transition select:ring-brand"
+        >
+          <span class="truncate {formName ? 'text-white' : 'text-white/35'}">{formName || 'Profile name'}</span>
+          <span class="shrink-0 text-[11px] font-bold text-brand opacity-0 transition group-select:opacity-100">
+            Press A to edit
+          </span>
+        </button>
+      {/if}
       {#if useOSK}
         <div class="mt-2.5"><OnScreenKeyboard value={formName} onchange={(v) => (formName = v.slice(0, 50))} /></div>
       {/if}

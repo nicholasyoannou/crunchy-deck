@@ -297,6 +297,19 @@
   let contentBusy = $state(false)
   let contentError = $state('')
   let contentSavedMsg = $state('')
+  let editingContentPwd = $state(false)
+
+  function beginEditContentPwd() {
+    editingContentPwd = true
+    requestAnimationFrame(() => document.getElementById('content-pwd-input')?.focus())
+  }
+
+  function finishEditContentPwd(refocusButton = true) {
+    const el = document.getElementById('content-pwd-input') as HTMLInputElement | null
+    if (document.activeElement === el) el?.blur()
+    editingContentPwd = false
+    if (refocusButton) requestAnimationFrame(() => document.getElementById('content-pwd-btn')?.focus())
+  }
 
   // Clear cached password / passToken whenever leaving Content restrictions.
   $effect(() => {
@@ -306,6 +319,7 @@
       contentPassToken = ''
       contentError = ''
       contentSavedMsg = ''
+      editingContentPwd = false
     }
   })
 
@@ -355,9 +369,11 @@
   async function submitContentPassword() {
     if (contentBusy || !pendingRatingCode) return
     if (!contentPassword) {
-      document.getElementById('content-pwd-input')?.focus()
+      if (useOSK) document.getElementById('content-pwd-input')?.focus()
+      else beginEditContentPwd()
       return
     }
+    editingContentPwd = false
     contentBusy = true
     contentError = ''
     const pt = await window.cr.auth.obtainPassToken('password', contentPassword)
@@ -379,6 +395,7 @@
     pendingRatingCode = null
     contentPassword = ''
     contentError = ''
+    editingContentPwd = false
     requestAnimationFrame(() => document.getElementById(backId)?.focus())
   }
 
@@ -766,20 +783,50 @@
             </div>
 
             <div class="mt-4">
-              <label for="content-pwd-input" class="mb-1.5 block text-xs font-semibold text-white/60">Account password</label>
-              <input
-                id="content-pwd-input"
-                type="password"
-                autocomplete="current-password"
-                data-focusable
-                data-focus-self
-                bind:value={contentPassword}
-                placeholder="Account password"
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') void submitContentPassword()
-                }}
-                class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
-              />
+              <label for={useOSK || editingContentPwd ? 'content-pwd-input' : 'content-pwd-btn'} class="mb-1.5 block text-xs font-semibold text-white/60">
+                Account password
+              </label>
+              {#if useOSK || editingContentPwd}
+                <input
+                  id="content-pwd-input"
+                  type="password"
+                  autocomplete="current-password"
+                  data-focusable
+                  data-focus-self
+                  bind:value={contentPassword}
+                  placeholder="Account password"
+                  onblur={() => {
+                    if (!useOSK) editingContentPwd = false
+                  }}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      if (!useOSK) finishEditContentPwd(false)
+                      void submitContentPassword()
+                    } else if (e.key === 'Escape' && !useOSK) {
+                      e.preventDefault()
+                      finishEditContentPwd(true)
+                    }
+                  }}
+                  class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
+                />
+              {:else}
+                <button
+                  id="content-pwd-btn"
+                  type="button"
+                  data-focusable
+                  data-focus-self
+                  onclick={beginEditContentPwd}
+                  class="group flex w-full items-center justify-between gap-3 rounded-card bg-surface-2 px-3.5 py-2.5 text-left text-base outline-none ring-2 ring-transparent transition select:ring-brand"
+                >
+                  <span class="truncate {contentPassword ? 'text-white' : 'text-white/35'}">
+                    {contentPassword ? '•'.repeat(Math.min(contentPassword.length, 24)) : 'Account password'}
+                  </span>
+                  <span class="shrink-0 text-[11px] font-bold text-brand opacity-0 transition group-select:opacity-100">
+                    Press A to edit
+                  </span>
+                </button>
+              {/if}
             </div>
             {#if useOSK}
               <div class="mt-2.5"><OnScreenKeyboard value={contentPassword} onchange={(v) => (contentPassword = v)} /></div>
