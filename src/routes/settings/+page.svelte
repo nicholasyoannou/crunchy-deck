@@ -1522,7 +1522,7 @@
         </div>
 
         <p class="px-1 text-xs text-white/40">
-          Crunchyroll is a trademark of Crunchyroll, LLC, a Sony Group Corporation company. All shows, artwork and video
+          Crunchyroll is a trademark of Crunchyroll LLC, a Sony Group Corporation company. All shows, artwork and video
           belong to Crunchyroll, Sony and their licensors. Crunchy Deck isn't affiliated with Crunchyroll or Sony.
         </p>
       </section>
