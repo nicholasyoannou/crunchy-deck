@@ -75,6 +75,7 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('api:row', { desc, locale }),
     series: (id: string, locale = appLocale) => ipcRenderer.invoke('api:series', { id, locale }),
     heroDetail: (id: string, locale = appLocale) => ipcRenderer.invoke('api:heroDetail', { id, locale }),
+    themes: (anilistId: number) => ipcRenderer.invoke('api:themes', { anilistId }),
     episodes: (seasonId: string, locale = appLocale) => ipcRenderer.invoke('api:episodes', { seasonId, locale }),
     search: (query: string, locale = appLocale) => ipcRenderer.invoke('api:search', { query, locale }),
     watchlist: (locale = appLocale) => ipcRenderer.invoke('api:watchlist', { locale }),

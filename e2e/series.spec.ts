@@ -33,13 +33,45 @@ async function open(page: Page) {
         onWindowFocus: () => () => {},
         auth: fallback({ status: () => ok({ authenticated: true }) }),
         api: fallback({
-          series: () => ok({ series: { id: 'S1', title: 'A Made-Up Show', description: 'A show.' }, seasons, upNext: null }),
+          series: () =>
+            ok({
+              series: {
+                id: 'S1',
+                title: 'A Made-Up Show',
+                description: 'A show.',
+                content_provider: 'A Studio',
+                series_metadata: {
+                  maturity_ratings: ['TV-14'],
+                  content_descriptors: ['Violence', 'Fear'],
+                  audio_locales: ['ja-JP', 'en-US'],
+                  subtitle_locales: ['en-US'],
+                  tenant_categories: ['fantasy'],
+                  season_count: 2,
+                  episode_count: 38
+                }
+              },
+              seasons,
+              upNext: null
+            }),
+          themes: (anilistId: number) => {
+            w.__calls.push(`themes:${anilistId}`)
+            return ok([
+              {
+                title: 'A Made-Up Show',
+                year: 2023,
+                themes: [
+                  { slug: 'OP1', type: 'OP', sequence: 1, title: 'Yuusha', artists: ['YOASOBI'], episodes: '1-16', spoiler: false, video: 'https://v.animethemes.moe/Test-OP1.webm' },
+                  { slug: 'ED2', type: 'ED', sequence: 2, title: 'Late', artists: ['milet'], episodes: '28', spoiler: true, video: 'https://v.animethemes.moe/Test-ED2.webm' }
+                ]
+              }
+            ])
+          },
           episodes: (seasonId: string) =>
             ok([{ id: `${seasonId}-e1`, title: `First of ${seasonId}`, episode_number: 1, season_number: seasonId === 's1' ? 1 : 2 }])
         }),
         trackers: fallback({
           resolveSeries: () =>
-            ok({ trailer: { id: 'Iwr1aLEDpe4', site: 'youtube', url: 'u1', thumbnail: null }, anilistId: null, malId: null, trackedAniList: false, trackedMal: false })
+            ok({ trailer: { id: 'Iwr1aLEDpe4', site: 'youtube', url: 'u1', thumbnail: null }, anilistId: 154587, malId: null, trackedAniList: false, trackedMal: false })
         }),
         trailer: {
           season: (series: string, season: string, n: number) => {
@@ -122,4 +154,41 @@ test('the trailer plays fullscreen with the controller forwarded to it, and B gi
   await expect(page.locator('#hero-more')).toBeFocused() // the controller has somewhere to start again
   await page.keyboard.press('ArrowLeft')
   await expect(page.locator('#hero-play')).toBeFocused()
+})
+
+test('Series info is its own page: details, trailers per season, and openings and endings that play fullscreen', async ({ page }) => {
+  await page.route('**/*.webm', (r) => r.abort()) // never reach the real AnimeThemes in a test
+  await open(page)
+  await page.locator('#hero-more').focus()
+  await page.keyboard.press('Enter')
+  await page.locator('#series-opt-info').focus()
+  await page.keyboard.press('Enter')
+
+  await expect(page).toHaveURL(/\/series\/S1\/info$/)
+  await expect(page.locator('#series-info h1')).toHaveText('A Made-Up Show')
+  await expect(page.locator('#series-info')).toContainText('14+')
+  await expect(page.locator('#series-info')).toContainText('Violence · Fear')
+  await expect(page.locator('#info-trailer-0')).toContainText('Season 1 trailer')
+  await expect(page.locator('#info-trailer-1')).toContainText('Season 2 trailer')
+  await expect(page.locator('#info-theme-0-0')).toContainText('Yuusha')
+  await expect(page.locator('#info-theme-0-1')).toContainText('Spoiler') // spoiler-free mode is off
+  expect(await page.evaluate(() => (window as any).__calls)).toContain('themes:154587')
+
+  await page.locator('#info-theme-0-0').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#theme-player')).toBeVisible()
+  await expect(page.locator('#theme-player')).toContainText('Opening 1')
+  await expect(page.locator('#theme-player video')).toHaveAttribute('src', 'https://v.animethemes.moe/Test-OP1.webm')
+  const cmds: string[] = []
+  await page.exposeFunction('__themeCmd', (c: string) => cmds.push(c))
+  await page.evaluate(() => window.addEventListener('cr:theme-cmd', (e) => (window as any).__themeCmd((e as CustomEvent).detail)))
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect.poll(() => cmds).toEqual(['forward', 'toggle'])
+  await page.keyboard.press('Backspace')
+  await expect(page.locator('#theme-player')).toHaveCount(0)
+  await expect(page.locator('#info-theme-0-0')).toBeFocused()
+
+  await page.keyboard.press('Backspace') // B: back to the series
+  await expect(page).toHaveURL(/\/series\/S1$/)
 })

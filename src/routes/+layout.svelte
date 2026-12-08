@@ -20,6 +20,8 @@
   import LanguagePicker from '$lib/ui/LanguagePicker.svelte'
   import EpisodeOptionsDrawer from '$lib/ui/EpisodeOptionsDrawer.svelte'
   import TrailerOverlay from '$lib/ui/TrailerOverlay.svelte'
+  import ThemePlayer from '$lib/ui/ThemePlayer.svelte'
+  import { themePlayer } from '$lib/ui/themePlayer'
   import UpdateBanner from '$lib/ui/UpdateBanner.svelte'
   import DownloadBanner from '$lib/ui/DownloadBanner.svelte'
   import ModuleConsent from '$lib/ui/ModuleConsent.svelte'
@@ -92,7 +94,7 @@
   })
 </script>
 
-<div id="app-content" tabindex="-1" class="outline-none" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || $trailerOverlay.open || !!$downloads.consent}>
+<div id="app-content" tabindex="-1" class="outline-none" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || $trailerOverlay.open || $themePlayer.open || !!$downloads.consent}>
   {@render children()}
 </div>
 <NavMenu />
@@ -100,6 +102,7 @@
 <LanguagePicker />
 <EpisodeOptionsDrawer />
 <TrailerOverlay />
+<ThemePlayer />
 <UpdateBanner />
 <ModuleConsent />
 <DownloadBanner />

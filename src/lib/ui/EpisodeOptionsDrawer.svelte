@@ -20,7 +20,7 @@
     fmtBytes
   } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
-  import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import { SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { spoilerFree, shouldHideEpisodeDetails, episodeFallbackTitle } from '$lib/playback/spoilerFree'
   import { mapEpisodes } from '$lib/api/map'
   import { openTrailerOverlay } from './trailerOverlay'
@@ -33,12 +33,6 @@
   const seriesInfo = $derived($episodeOptions.seriesInfo)
   const subview = $derived($episodeOptions.subview)
   const info = $derived($episodeOptions.mode === 'info' ? $episodeOptions.info : null)
-  const audioLabels = $derived(
-    (seriesInfo?.audioLocales ?? []).map((loc) => langLabel(AUDIO_LANGUAGES, loc, loc))
-  )
-  const subtitleLabels = $derived(
-    (seriesInfo?.subtitleLocales ?? []).map((loc) => langLabel(SUBTITLE_LANGUAGES, loc, loc))
-  )
   let infoQr = $state('')
   $effect(() => {
     const url = info?.url
@@ -338,8 +332,11 @@
     goto('/settings?s=tracking')
   }
 
+  // Series info is its own page (routes/series/[id]/info): description, rating, trailers, openings and endings.
   function openSeriesDetails() {
-    setOptionsSubview('details')
+    const id = $episodeOptions.seriesId
+    closeEpisodeOptions()
+    goto(`/series/${encodeURIComponent(id)}/info`)
   }
 
   function playTrailer() {
@@ -377,9 +374,6 @@
         {#if subview === 'lists'}
           <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">Save to list</div>
           <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{$episodeOptions.seriesTitle || 'Series'}</div>
-        {:else if subview === 'details'}
-          <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">Series info</div>
-          <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{$episodeOptions.seriesTitle || 'Series'}</div>
         {:else if isSeries}
           <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">Series options</div>
           <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{$episodeOptions.seriesTitle || 'Series'}</div>
@@ -396,7 +390,7 @@
         {/if}
       </div>
 
-      <div class="min-h-0 flex-1 px-3 pb-3 {subview === 'details' ? 'flex flex-col overflow-hidden' : 'overflow-y-auto'}">
+      <div class="min-h-0 flex-1 px-3 pb-3 overflow-y-auto">
         {#if subview === 'lists'}
           <div class="px-3 pb-1 pt-3 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Your Crunchylists</div>
           {#if creatingList}
@@ -484,125 +478,6 @@
               <span>Back</span>
             </button>
           </div>
-        {:else if subview === 'details'}
-          <div class="flex h-full flex-col">
-            <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-            <div
-              id="opt-details-scroll"
-              tabindex="0"
-              data-focusable
-              data-focus-self
-              data-scroll
-              data-down={shownTrailer ? '#opt-details-trailer' : '#opt-details-back'}
-              class="min-h-0 flex-1 space-y-4 overflow-y-auto rounded-lg px-3 py-2 outline-none ring-1 ring-transparent transition focus:ring-brand/70"
-            >
-              {#if seriesInfo?.maturityRating || seriesInfo?.seasonCount || seriesInfo?.episodeCount || seriesInfo?.publisher}
-                <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
-                  {#if seriesInfo.maturityRating}
-                    <span class="rounded bg-white/10 px-2 py-0.5 text-white/90">{seriesInfo.maturityRating}</span>
-                  {/if}
-                  {#if seriesInfo.seasonCount}
-                    <span class="rounded bg-white/[0.06] px-2 py-0.5 text-white/70">
-                      {seriesInfo.seasonCount} {seriesInfo.seasonCount === 1 ? 'Season' : 'Seasons'}
-                    </span>
-                  {/if}
-                  {#if seriesInfo.episodeCount}
-                    <span class="rounded bg-white/[0.06] px-2 py-0.5 text-white/70">
-                      {seriesInfo.episodeCount} {seriesInfo.episodeCount === 1 ? 'Episode' : 'Episodes'}
-                    </span>
-                  {/if}
-                  {#if seriesInfo.publisher}
-                    <span class="rounded bg-white/[0.06] px-2 py-0.5 text-white/60">{seriesInfo.publisher}</span>
-                  {/if}
-                </div>
-              {/if}
-
-              {#if seriesInfo?.description}
-                <div>
-                  <div class="mb-1 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Description</div>
-                  <p class="whitespace-pre-line text-sm leading-relaxed text-white/85">{seriesInfo.description}</p>
-                </div>
-              {/if}
-
-              {#if seriesInfo?.genres?.length}
-                <div>
-                  <div class="mb-1.5 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Genres</div>
-                  <div class="flex flex-wrap gap-1.5">
-                    {#each seriesInfo.genres as g}
-                      <span class="rounded-full bg-white/[0.07] px-2.5 py-0.5 text-xs font-semibold text-white/80">{g}</span>
-                    {/each}
-                  </div>
-                </div>
-              {/if}
-
-              <div>
-                <div class="mb-1 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Audio</div>
-                {#if audioLabels.length}
-                  <p class="text-sm leading-relaxed text-white/80">{audioLabels.join(', ')}</p>
-                {:else}
-                  <p class="text-xs text-white/45">Not listed</p>
-                {/if}
-              </div>
-
-              <div>
-                <div class="mb-1 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Subtitles</div>
-                {#if subtitleLabels.length}
-                  <p class="text-sm leading-relaxed text-white/80">{subtitleLabels.join(', ')}</p>
-                {:else}
-                  <p class="text-xs text-white/45">Not listed</p>
-                {/if}
-              </div>
-
-              {#if seriesInfo?.contentDescriptors?.length}
-                <div>
-                  <div class="mb-1 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Content advisories</div>
-                  <p class="text-xs leading-relaxed text-white/65">{seriesInfo.contentDescriptors.join(', ')}</p>
-                </div>
-              {/if}
-
-              {#if seriesInfo?.availabilityNotes}
-                <div>
-                  <div class="mb-1 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Availability</div>
-                  <p class="text-xs leading-relaxed text-white/65">{seriesInfo.availabilityNotes}</p>
-                </div>
-              {/if}
-            </div>
-
-            <div class="mt-3 shrink-0 space-y-1 border-t border-white/10 pt-3">
-              {#if shownTrailer}
-                <button
-                  id="opt-details-trailer"
-                  data-focusable
-                  data-focus-self
-                  data-up="#opt-details-scroll"
-                  data-down="#opt-details-back"
-                  onclick={playTrailer}
-                  class={rowCls}
-                >
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
-                    <path d="M7 4v16l13 -8z" />
-                  </svg>
-                  <span class="min-w-0 flex-1">
-                    <span class="block">Watch trailer</span>
-                    <span class="block truncate text-xs font-normal text-white/45">{trailerNote}</span>
-                  </span>
-                </button>
-              {/if}
-              <button
-                id="opt-details-back"
-                data-focusable
-                data-focus-self
-                data-up={shownTrailer ? '#opt-details-trailer' : '#opt-details-scroll'}
-                onclick={backEpisodeOptions}
-                class={rowCls}
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
-                  <path d="M15 6l-6 6l6 6" />
-                </svg>
-                <span>Back</span>
-              </button>
-            </div>
-          </div>
         {:else if isSeries}
           <div class="px-3 pb-1 pt-3 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Library</div>
 
@@ -646,7 +521,7 @@
               </svg>
               <span class="min-w-0 flex-1">
                 <span class="block">Series info</span>
-                <span class="block truncate text-xs font-normal text-white/45">Full description, audio &amp; subtitles</span>
+                <span class="block truncate text-xs font-normal text-white/45">Trailers, openings &amp; endings, and more</span>
               </span>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0 text-white/40">
                 <path d="M9 6l6 6l-6 6" />

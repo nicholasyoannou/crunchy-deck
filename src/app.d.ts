@@ -65,6 +65,8 @@ interface CrBridge {
         upNext: { id: string; seasonNumber: number; episodeNumber: number; playhead: number; fullyWatched: boolean } | null
       }>
     >
+    /** Every season's openings and endings, by the series' AniList id (AnimeThemes.moe). */
+    themes(anilistId: number): Promise<CrResult<ThemeGroup[]>>
     heroDetail(
       id: string,
       locale?: string
@@ -297,6 +299,18 @@ declare global {
     isMovie?: boolean
     watchedAt?: number
   }
+  /** One opening or ending (electron/cr/animeThemes.ts); `video` is a WebM on v.animethemes.moe. */
+  type ThemeSong = {
+    slug: string
+    type: 'OP' | 'ED'
+    sequence: number
+    title: string
+    artists: string[]
+    episodes: string | null
+    spoiler: boolean
+    video: string
+  }
+  type ThemeGroup = { title: string; year: number | null; themes: ThemeSong[] }
   type SeriesTrailer = {
     id: string
     site: 'youtube'

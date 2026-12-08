@@ -49,6 +49,7 @@ import {
 import { loadBrowse, type BrowseOpts } from './cr/browse.js'
 import { loadCategories } from './cr/categories.js'
 import { loadSeasons } from './cr/seasons.js'
+import { fetchSeriesThemes } from './cr/animeThemes.js'
 import { loadHistory } from './cr/history.js'
 import { resolveStream, releaseStream, setPlayhead } from './cr/stream.js'
 import { skipMarkers, nextEpisode } from './cr/markers.js'
@@ -116,6 +117,7 @@ export function registerIpc() {
   ipcMain.handle('api:home', (_e, { locale }: { locale?: string }) => wrap(() => loadHome(locale)))
   ipcMain.handle('api:row', (_e, { desc, locale }: { desc: RowDescriptor; locale?: string }) => wrap(() => loadRow(desc, locale)))
   ipcMain.handle('api:series', (_e, { id, locale }: { id: string; locale?: string }) => wrap(() => loadSeries(id, locale)))
+  ipcMain.handle('api:themes', (_e, { anilistId }: { anilistId: number }) => wrap(() => fetchSeriesThemes(anilistId)))
   ipcMain.handle('api:heroDetail', (_e, { id, locale }: { id: string; locale?: string }) => wrap(() => loadHeroDetail(id, locale)))
   ipcMain.handle('api:episodes', (_e, { seasonId, locale }: { seasonId: string; locale?: string }) => wrap(() => loadEpisodes(seasonId, locale)))
   ipcMain.handle('api:search', (_e, { query, locale }: { query: string; locale?: string }) => wrap(() => loadSearch(query, locale)))

@@ -4,6 +4,7 @@ import { isNavOpen, isExitOpen, openNav, closeNav, openExit, closeExit } from '$
 import { isPickerOpen, closePicker } from '$lib/ui/picker'
 import { isEpisodeOptionsOpen, closeEpisodeOptions, backEpisodeOptions } from '$lib/ui/episodeOptions'
 import { isTrailerOpen, closeTrailerOverlay } from '$lib/ui/trailerOverlay'
+import { isThemePlayerOpen, closeThemePlayer } from '$lib/ui/themePlayer'
 import { getSkipSeconds } from '$lib/playback/skip'
 import { moduleConsentOpen } from '$lib/downloads/store'
 import { isSteamChordActive } from './steamChord'
@@ -98,6 +99,16 @@ export function dispatchCommand(cmd: NavCommand) {
         options: 'captions'
       }
       window.cr?.trailer?.command(map[cmd] ?? 'show')
+    }
+    return
+  }
+
+  // Openings/endings player: the same buttons as the trailer (ThemePlayer.svelte).
+  if (isThemePlayerOpen()) {
+    if (cmd === 'cancel' || cmd === 'menu') closeThemePlayer()
+    else {
+      const map: Partial<Record<NavCommand, string>> = { confirm: 'toggle', left: 'back', prev: 'back', right: 'forward', next: 'forward' }
+      window.dispatchEvent(new CustomEvent('cr:theme-cmd', { detail: map[cmd] ?? 'show' }))
     }
     return
   }

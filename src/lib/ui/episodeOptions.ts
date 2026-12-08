@@ -4,7 +4,7 @@ import type { CrEpisode, CrSeason, CrSeriesInfo } from '$lib/api/types'
 export interface EpisodeOptionsState {
   open: boolean
   mode: 'episode' | 'series' | 'info'
-  subview: 'main' | 'lists' | 'details'
+  subview: 'main' | 'lists'
   episode: CrEpisode | null
   seriesId: string
   seriesTitle: string
@@ -80,7 +80,7 @@ export function openInfoSheet(info: NonNullable<EpisodeOptionsState['info']>, re
   episodeOptions.set({ ...CLOSED, open: true, mode: 'info', info, returnFocusId })
 }
 
-export function setOptionsSubview(subview: 'main' | 'lists' | 'details'): void {
+export function setOptionsSubview(subview: 'main' | 'lists'): void {
   episodeOptions.update((s) => (s.open ? { ...s, subview } : s))
 }
 
