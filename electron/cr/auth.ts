@@ -78,6 +78,8 @@ export async function login(username: string, password: string) {
   return { authenticated: true, account_id: state!.account_id, country: state!.country }
 }
 
+export type ExtendedMaturityRating = Partial<Record<'UN' | 'BR' | 'IN' | 'AU', string>>
+
 export interface Profile {
   profile_id: string
   profile_name?: string
@@ -87,12 +89,17 @@ export interface Profile {
   is_selected?: boolean
   is_primary?: boolean
   is_pin_protected?: boolean
+  profile_type?: string
+  maturity_rating?: string
+  extended_maturity_rating?: ExtendedMaturityRating
 }
 
 export interface ProfilePatch {
   profile_name?: string
   avatar?: string
   wallpaper?: string
+  maturity_rating?: 'M2' | 'M3'
+  extended_maturity_rating?: ExtendedMaturityRating
 }
 
 // The account's profiles (GET /accounts/v1/me/multiprofile, Bearer-authed) and how many the plan allows.
@@ -145,13 +152,17 @@ export async function obtainPassToken(opts: {
   }
 }
 
-// Updates a profile's name, avatar, and/or wallpaper. Uses the v2 validated endpoint when a CrPassToken is supplied.
+// Updates a profile's name, avatar, wallpaper, and/or maturity restrictions. Uses the v2 validated endpoint when a CrPassToken is supplied.
 export async function updateProfile(profile_id: string, patch: ProfilePatch, passToken?: string): Promise<Profile> {
   const token = await accessToken()
-  const body: Record<string, string> = {}
+  const body: Record<string, unknown> = {}
   if (typeof patch.profile_name === 'string' && patch.profile_name.trim()) body.profile_name = patch.profile_name.trim()
   if (typeof patch.avatar === 'string') body.avatar = patch.avatar
   if (typeof patch.wallpaper === 'string') body.wallpaper = patch.wallpaper
+  if (patch.maturity_rating === 'M2' || patch.maturity_rating === 'M3') body.maturity_rating = patch.maturity_rating
+  if (patch.extended_maturity_rating && typeof patch.extended_maturity_rating === 'object') {
+    body.extended_maturity_rating = patch.extended_maturity_rating
+  }
   const url = passToken
     ? `${CR.API}/accounts/v2/${encodeURIComponent(accountId())}/multiprofile/${encodeURIComponent(profile_id)}`
     : `${CR.API}/accounts/v1/me/multiprofile/${encodeURIComponent(profile_id)}`

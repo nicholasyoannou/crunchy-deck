@@ -39,7 +39,13 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('auth:createProfile', { name, avatar, wallpaper, teen }),
     updateProfile: (
       profile_id: string,
-      patch: { profile_name?: string; avatar?: string; wallpaper?: string },
+      patch: {
+        profile_name?: string
+        avatar?: string
+        wallpaper?: string
+        maturity_rating?: 'M2' | 'M3'
+        extended_maturity_rating?: Partial<Record<'UN' | 'BR' | 'IN' | 'AU', string>>
+      },
       passToken?: string
     ) => ipcRenderer.invoke('auth:updateProfile', { profile_id, patch, passToken }),
     deleteProfile: (profile_id: string) => ipcRenderer.invoke('auth:deleteProfile', { profile_id }),

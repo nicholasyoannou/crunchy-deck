@@ -151,14 +151,14 @@ describe('Profile PIN auth endpoints', () => {
     })
 
     crFetchMock.mockResolvedValueOnce({ profile_id: 'prof-9' })
-    await updateProfile('prof-9', { profile_name: 'Alice' }, 'pt-pin-xyz')
+    await updateProfile('prof-9', { profile_name: 'Alice', extended_maturity_rating: { UN: '14' } }, 'pt-pin-xyz')
     expect(crFetchMock).toHaveBeenLastCalledWith(
       'https://beta-api.crunchyroll.com/accounts/v2/acc-123/multiprofile/prof-9',
       {
         bearer: 'tok-access',
         method: 'PATCH',
         headers: { CrPassToken: 'pt-pin-xyz' },
-        json: { profile_name: 'Alice' }
+        json: { profile_name: 'Alice', extended_maturity_rating: { UN: '14' } }
       }
     )
   })

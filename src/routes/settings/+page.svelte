@@ -29,6 +29,13 @@
     DISPLAY_LANGUAGES,
     SUBTITLE_NONE
   } from '$lib/data/languages'
+  import {
+    RATING_SYSTEMS,
+    resolveRatingSystem,
+    activeRatingCode,
+    getRatingOption
+  } from '$lib/data/contentRatings'
+  import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
   import Icon from '$lib/ui/Icon.svelte'
   import CONTRIBUTORS from '$lib/data/contributors.generated'
   import TrackerIcon from '$lib/ui/TrackerIcon.svelte'
@@ -39,9 +46,9 @@
   // list through the normal back path.
   // `points` preview what's inside a category beside the list while its row is focused.
   const SECTIONS = [
-    { id: 'account', label: 'Account', icon: 'user', points: ['Plan, billing and perks', 'Email, region and member info', 'Switch or add profiles', 'Log out'] },
+    { id: 'account', label: 'Account', icon: 'user', points: ['Plan, billing and region', 'Switch or add profiles', 'Log out'] },
     { id: 'languages', label: 'Languages', icon: 'language', points: ['Display language', 'Audio language', 'Subtitle language'] },
-    { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Show or hide 17+ titles'] },
+    { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Maximum maturity rating (ALL to 18+)', 'Mature content filter', 'Password-protected changes'] },
     { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style'] },
     { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
     { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back button', 'Skip forward button'] },
@@ -273,6 +280,106 @@
       current: cur,
       onSelect: (code) => savePref({ subtitleLanguage: code })
     })
+  }
+
+  // --- content restrictions (extended_maturity_rating + password verification) ---
+  const ratingSystem = $derived(resolveRatingSystem(membership?.subscriptionCountry || account?.country))
+  const ratingOptions = $derived(RATING_SYSTEMS[ratingSystem].options)
+  const currentRatingCode = $derived(
+    activeRatingCode(ratingSystem, $prefs?.extendedMaturityRating, $prefs?.matureContent)
+  )
+  const currentRatingOption = $derived(getRatingOption(ratingSystem, currentRatingCode))
+  const useOSK = typeof window !== 'undefined' && !window.cr?.steam
+
+  let pendingRatingCode = $state<string | null>(null)
+  let contentPassword = $state('')
+  let contentPassToken = $state('')
+  let contentBusy = $state(false)
+  let contentError = $state('')
+  let contentSavedMsg = $state('')
+
+  // Clear cached password / passToken whenever leaving Content restrictions.
+  $effect(() => {
+    if (section?.id !== 'content') {
+      pendingRatingCode = null
+      contentPassword = ''
+      contentPassToken = ''
+      contentError = ''
+      contentSavedMsg = ''
+    }
+  })
+
+  async function applyContentRestriction(code: string, passToken: string) {
+    const profileId = $prefs?.profileId
+    if (!profileId) {
+      contentError = 'Could not determine active profile ID.'
+      return false
+    }
+    contentBusy = true
+    contentError = ''
+    contentSavedMsg = ''
+    const res = await window.cr.auth.updateProfile(
+      profileId,
+      { extended_maturity_rating: { [ratingSystem]: code } },
+      passToken
+    )
+    contentBusy = false
+    if (!res.ok) {
+      contentError = res.error
+      // Token may have expired — require fresh password on next try.
+      contentPassToken = ''
+      return false
+    }
+    await loadPrefs(true)
+    clearHome()
+    prefetchHome()
+    const opt = getRatingOption(ratingSystem, code)
+    contentSavedMsg = `Content restriction updated to ${opt.badge}.`
+    pendingRatingCode = null
+    return true
+  }
+
+  async function selectContentRating(code: string) {
+    if (contentBusy || code === currentRatingCode) return
+    contentError = ''
+    contentSavedMsg = ''
+    if (contentPassToken) {
+      const ok = await applyContentRestriction(code, contentPassToken)
+      if (ok) return
+    }
+    pendingRatingCode = code
+    contentPassword = ''
+    requestAnimationFrame(() => document.getElementById('content-pwd-submit')?.focus())
+  }
+
+  async function submitContentPassword() {
+    if (contentBusy || !pendingRatingCode) return
+    if (!contentPassword) {
+      document.getElementById('content-pwd-input')?.focus()
+      return
+    }
+    contentBusy = true
+    contentError = ''
+    const pt = await window.cr.auth.obtainPassToken('password', contentPassword)
+    if (!pt.ok) {
+      contentBusy = false
+      contentError = pt.error
+      return
+    }
+    contentPassword = ''
+    contentPassToken = pt.data
+    const ok = await applyContentRestriction(pendingRatingCode, pt.data)
+    if (ok) {
+      requestAnimationFrame(() => document.getElementById(`cr-rating-${currentRatingCode}`)?.focus())
+    }
+  }
+
+  function cancelContentPassword() {
+    const backId = pendingRatingCode ? `cr-rating-${pendingRatingCode}` : 'cr-mature'
+    pendingRatingCode = null
+    contentPassword = ''
+    contentError = ''
+    requestAnimationFrame(() => document.getElementById(backId)?.focus())
   }
 
   async function logout() {
@@ -642,23 +749,150 @@
         <p class="mt-2 px-1 text-xs text-white/35">Applied to every video and synced to your Crunchyroll account.</p>
       </section>
       {:else if section.id === 'content'}
-      <section>
-        <div class="divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
-          <button
-            id="cr-mature"
-            data-focusable
-            data-focus-self
-            onclick={() => savePref({ matureContent: !$prefs?.matureContent })}
-            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
-            <span class="min-w-0">
-              <span class="block text-white/80">Mature content</span>
-              <span class="block text-xs font-medium text-white/35">Show 17+ titles</span>
+      <section class="space-y-4">
+        {#if pendingRatingCode}
+          {@const pendingOpt = getRatingOption(ratingSystem, pendingRatingCode)}
+          <div class="rounded-card bg-surface-1 p-5 text-sm">
+            <div class="flex items-center gap-3">
+              <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand/15 text-brand ring-1 ring-brand/30">
+                <Icon name="shield-lock" size={20} />
+              </span>
+              <div class="min-w-0">
+                <p class="font-extrabold text-white">Confirm with account password</p>
+                <p class="text-xs text-white/55">
+                  Changing content restriction to <span class="font-bold text-white">{pendingOpt.label}</span> requires your Crunchyroll account password.
+                </p>
+              </div>
+            </div>
+
+            <div class="mt-4">
+              <label for="content-pwd-input" class="mb-1.5 block text-xs font-semibold text-white/60">Account password</label>
+              <input
+                id="content-pwd-input"
+                type="password"
+                autocomplete="current-password"
+                data-focusable
+                data-focus-self
+                bind:value={contentPassword}
+                placeholder="Account password"
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') void submitContentPassword()
+                }}
+                class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
+              />
+            </div>
+            {#if useOSK}
+              <div class="mt-2.5"><OnScreenKeyboard value={contentPassword} onchange={(v) => (contentPassword = v)} /></div>
+            {/if}
+            {#if contentError}<p class="mt-2.5 text-xs font-semibold text-brand">{contentError}</p>{/if}
+
+            <div class="mt-4 flex flex-wrap gap-2.5">
+              <button
+                id="content-pwd-submit"
+                type="button"
+                data-focusable
+                data-focus-self
+                disabled={contentBusy}
+                onclick={submitContentPassword}
+                class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50 {!contentPassword
+                  ? 'opacity-75'
+                  : ''}"
+              >
+                {contentBusy ? 'Saving…' : `Set to ${pendingOpt.badge}`}
+              </button>
+              <button
+                id="content-pwd-cancel"
+                type="button"
+                data-focusable
+                data-focus-self
+                disabled={contentBusy}
+                onclick={cancelContentPassword}
+                class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        {:else}
+          <!-- Current profile restriction summary -->
+          <div class="flex items-center justify-between gap-3 rounded-card bg-surface-1 px-4 py-3 text-sm">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="truncate font-extrabold text-white">
+                  {membership?.profileName || membership?.username || 'Current profile'}
+                </span>
+                {#if $prefs?.profileType === 'case_closed'}
+                  <span class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white/75">Teen</span>
+                {/if}
+              </div>
+              <p class="text-xs text-white/45">
+                Maximum allowed maturity rating ({RATING_SYSTEMS[ratingSystem].name})
+              </p>
+            </div>
+            <span class="shrink-0 rounded-full bg-brand/15 px-3 py-1 text-xs font-extrabold text-brand ring-1 ring-brand/30">
+              {currentRatingOption.badge}
             </span>
-            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$prefs?.matureContent ? 'bg-brand' : 'bg-surface-3'}">
-              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$prefs?.matureContent ? 'left-[1.375rem]' : 'left-0.5'}"></span>
-            </span>
-          </button>
-        </div>
+          </div>
+
+          <!-- Full maturity rating levels -->
+          <div class="divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
+            {#each ratingOptions as opt}
+              {@const selected = opt.code === currentRatingCode}
+              <button
+                id={`cr-rating-${opt.code}`}
+                type="button"
+                data-focusable
+                data-focus-self
+                disabled={contentBusy}
+                onclick={() => selectContentRating(opt.code)}
+                class="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card disabled:opacity-60"
+              >
+                <span class="flex min-w-0 items-center gap-3">
+                  <span
+                    class="grid h-8 w-14 shrink-0 place-items-center rounded-lg text-xs font-black {selected
+                      ? 'bg-brand text-black'
+                      : 'bg-surface-2 text-white/80'}"
+                  >
+                    {opt.badge}
+                  </span>
+                  <span class="min-w-0">
+                    <span class="block font-bold {selected ? 'text-white' : 'text-white/85'}">{opt.label}</span>
+                    <span class="block text-xs text-white/45">{opt.description}</span>
+                  </span>
+                </span>
+                <span class="shrink-0 text-xs font-bold {selected ? 'text-brand' : 'text-white/30'}">
+                  {selected ? 'Active' : ''}
+                </span>
+              </button>
+            {/each}
+          </div>
+
+          {#if contentSavedMsg}<p class="px-1 text-xs font-semibold text-emerald-400">{contentSavedMsg}</p>{/if}
+          {#if contentError}<p class="px-1 text-xs font-semibold text-brand">{contentError}</p>{/if}
+
+          <!-- Legacy mature content flag -->
+          <div class="divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
+            <button
+              id="cr-mature"
+              data-focusable
+              data-focus-self
+              onclick={() => savePref({ matureContent: !$prefs?.matureContent })}
+              class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+            >
+              <span class="min-w-0">
+                <span class="block text-white/80">Show mature content</span>
+                <span class="block text-xs font-medium text-white/40">Allow mature-rated titles on this profile</span>
+              </span>
+              <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$prefs?.matureContent ? 'bg-brand' : 'bg-surface-3'}">
+                <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$prefs?.matureContent ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+              </span>
+            </button>
+          </div>
+
+          <p class="px-1 text-xs text-white/35">
+            Titles rated above your chosen level are blocked from playback on this profile. Changing content restrictions requires your account password.
+          </p>
+        {/if}
       </section>
       {:else if section.id === 'playback'}
       <section>

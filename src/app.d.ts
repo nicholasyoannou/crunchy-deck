@@ -26,7 +26,13 @@ interface CrBridge {
     createProfile(name: string, avatar: string, wallpaper?: string, teen?: boolean): Promise<CrResult<CrProfile>>
     updateProfile(
       profile_id: string,
-      patch: { profile_name?: string; avatar?: string; wallpaper?: string },
+      patch: {
+        profile_name?: string
+        avatar?: string
+        wallpaper?: string
+        maturity_rating?: 'M2' | 'M3'
+        extended_maturity_rating?: ExtendedMaturityRating
+      },
       passToken?: string
     ): Promise<CrResult<CrProfile>>
     deleteProfile(profile_id: string): Promise<CrResult<boolean>>
@@ -344,6 +350,7 @@ declare global {
     createdAt?: string | null
     subscriptionCountry?: string | null
   }
+  type ExtendedMaturityRating = Partial<Record<'UN' | 'BR' | 'IN' | 'AU', string>>
   type CrProfilePrefs = {
     audioLanguage: string
     subtitleLanguage: string
@@ -351,6 +358,9 @@ declare global {
     matureContent: boolean
     closedCaptions: boolean
     audioDescription: boolean
+    extendedMaturityRating?: ExtendedMaturityRating
+    profileId?: string
+    profileType?: string
   }
   type SkipBlock = { start: number; end: number; type?: string }
   type CrProfile = {
@@ -362,6 +372,9 @@ declare global {
     is_selected?: boolean
     is_primary?: boolean
     is_pin_protected?: boolean
+    profile_type?: string
+    maturity_rating?: string
+    extended_maturity_rating?: ExtendedMaturityRating
   }
   type NextEpisode = {
     id: string

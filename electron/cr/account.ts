@@ -2,7 +2,7 @@
 // re-mints it per profile), so GET/PATCH /accounts/v1/me/profile read+write the CURRENTLY selected
 // profile — exactly the per-profile prefs the official apps sync.
 import { crFetch, CR } from './client.js'
-import { accessToken } from './auth.js'
+import { accessToken, getProfiles, type ExtendedMaturityRating } from './auth.js'
 
 function decodeJwt(token: string): Record<string, unknown> | null {
   try {
@@ -286,6 +286,9 @@ export interface ProfilePrefs {
   matureContent: boolean // CR maturity_rating: M3 = on, M2 = off
   closedCaptions: boolean
   audioDescription: boolean
+  extendedMaturityRating?: ExtendedMaturityRating
+  profileId?: string
+  profileType?: string
 }
 
 // CR maturity flag: 'M3' allows mature content, 'M2' hides it.
@@ -295,9 +298,30 @@ const MATURE_OFF = 'M2'
 export async function getProfilePrefs(): Promise<ProfilePrefs> {
   const token = await accessToken()
   const p: any = await crFetch(`${CR.API}/accounts/v1/me/profile`, { bearer: token })
+  let profileId: string | undefined = typeof p?.profile_id === 'string' ? p.profile_id : undefined
+  let profileType: string | undefined = typeof p?.profile_type === 'string' ? p.profile_type : undefined
+  let extendedMaturityRating: ExtendedMaturityRating | undefined =
+    p?.extended_maturity_rating && typeof p.extended_maturity_rating === 'object' ? p.extended_maturity_rating : undefined
+
+  // /accounts/v1/me/profile sometimes omits profile_id or extended_maturity_rating; fill from multiprofile.
+  if (!profileId || !extendedMaturityRating) {
+    try {
+      const mp = await getProfiles()
+      const selected = mp.profiles.find((x) => x.is_selected) ?? mp.profiles[0]
+      if (selected) {
+        profileId ||= selected.profile_id
+        profileType ||= selected.profile_type
+        extendedMaturityRating ||= selected.extended_maturity_rating
+      }
+    } catch {
+      /* keep what /me/profile returned */
+    }
+  }
+
   console.log('[prefs] fields', Object.keys(p ?? {}).join(','))
   console.log('[prefs] values', JSON.stringify({
     maturity: p?.maturity_rating,
+    extended: extendedMaturityRating,
     comm: p?.preferred_communication_language,
     audio: p?.preferred_content_audio_language,
     sub: p?.preferred_content_subtitle_language
@@ -308,7 +332,10 @@ export async function getProfilePrefs(): Promise<ProfilePrefs> {
     displayLanguage: p?.preferred_communication_language ?? '',
     matureContent: p?.maturity_rating === MATURE_ON,
     closedCaptions: !!p?.prefer_closed_captions,
-    audioDescription: !!p?.prefer_description_audio_role
+    audioDescription: !!p?.prefer_description_audio_role,
+    extendedMaturityRating,
+    profileId,
+    profileType
   }
 }
 
