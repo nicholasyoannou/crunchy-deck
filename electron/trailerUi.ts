@@ -99,6 +99,40 @@ export function trailerUiScript(title: string, channel = ''): string {
   const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') }
   let hideTimer = 0
   let showingPause = true
+  let pendingSeek = null
+  let pendingAt = 0
+
+  const getDuration = () => {
+    const p = player(), v = video()
+    const d = (p && typeof p.getDuration === 'function') ? Number(p.getDuration()) : (v ? Number(v.duration) : 0)
+    return Number.isFinite(d) && d > 0 ? d : 0
+  }
+
+  const getTime = () => {
+    const p = player(), v = video()
+    const t = (p && typeof p.getCurrentTime === 'function') ? Number(p.getCurrentTime()) : (v ? Number(v.currentTime) : 0)
+    return Number.isFinite(t) && t >= 0 ? t : 0
+  }
+
+  const getPlaybackFlags = () => {
+    const p = player(), v = video()
+    const st = (p && typeof p.getPlayerState === 'function') ? p.getPlayerState() : -1
+    const ended = st === 0 || (!!v && v.ended)
+    const playing = !ended && (st !== -1 ? (st === 1 || st === 3) : (!!v && !v.paused))
+    return { playing, ended }
+  }
+
+  // Always seek via YouTube's movie_player.seekTo so its MSE scheduler fetches unbuffered chunks.
+  const seekTo = (sec) => {
+    const dur = getDuration()
+    const next = Math.max(0, dur > 0 ? Math.min(dur - 0.5, sec) : sec)
+    pendingSeek = next
+    pendingAt = Date.now()
+    const p = player(), v = video()
+    if (p && typeof p.seekTo === 'function') p.seekTo(next, true)
+    else if (v) v.currentTime = next
+    return next
+  }
 
   const updateMeta = () => {
     const p = player()
@@ -114,32 +148,47 @@ export function trailerUiScript(title: string, channel = ''): string {
 
   const render = () => {
     updateMeta()
-    const v = video()
-    const playing = !!v && !v.paused && !v.ended
+    const { playing, ended } = getPlaybackFlags()
+    const dur = getDuration()
+    const liveTime = getTime()
+    if (pendingSeek !== null && (Date.now() - pendingAt > 900 || Math.abs(liveTime - pendingSeek) < 2)) {
+      pendingSeek = null
+    }
+    const cur = pendingSeek !== null ? pendingSeek : liveTime
     if (playing !== showingPause) {
       showingPause = playing
       playBtn.replaceChildren(playing ? pauseSvg : playSvg)
     }
-    actEl.textContent = v && v.ended ? 'Replay' : playing ? 'Pause' : 'Play'
-    fillEl.style.width = v && v.duration ? (v.currentTime / v.duration) * 100 + '%' : '0'
-    timeEl.textContent = v && v.duration ? fmt(v.currentTime) + ' / ' + fmt(v.duration) : ''
+    actEl.textContent = ended ? 'Replay' : playing ? 'Pause' : 'Play'
+    fillEl.style.width = dur > 0 ? (cur / dur) * 100 + '%' : '0'
+    timeEl.textContent = dur > 0 ? fmt(cur) + ' / ' + fmt(dur) : ''
     if (!playing) root.classList.remove('cd-hidden') // paused or finished: controls stay up
   }
 
   const show = () => {
     root.classList.remove('cd-hidden')
     clearTimeout(hideTimer)
-    hideTimer = setTimeout(() => { const v = video(); if (v && !v.paused) root.classList.add('cd-hidden') }, 3000)
+    hideTimer = setTimeout(() => { if (getPlaybackFlags().playing) root.classList.add('cd-hidden') }, 3000)
   }
 
   window.__cdTrailer = (cmd) => {
-    const v = video()
-    if (v && cmd === 'toggle') {
-      if (v.ended) v.currentTime = 0
-      v.paused || v.ended ? v.play().catch(() => {}) : v.pause()
+    const p = player(), v = video()
+    if (cmd === 'toggle') {
+      const { playing, ended } = getPlaybackFlags()
+      pendingSeek = null
+      if (p && typeof p.playVideo === 'function' && typeof p.pauseVideo === 'function') {
+        if (ended) { p.seekTo?.(0, true); p.playVideo() }
+        else if (playing) p.pauseVideo()
+        else p.playVideo()
+      } else if (v) {
+        if (v.ended) v.currentTime = 0
+        v.paused || v.ended ? v.play().catch(() => {}) : v.pause()
+      }
     }
-    if (v && cmd === 'back') v.currentTime = Math.max(0, v.currentTime - 10)
-    if (v && cmd === 'forward' && v.duration) v.currentTime = Math.min(v.duration - 0.5, v.currentTime + 10)
+    if (cmd === 'back' || cmd === 'forward') {
+      const base = pendingSeek !== null && Date.now() - pendingAt <= 900 ? pendingSeek : getTime()
+      seekTo(base + (cmd === 'forward' ? 10 : -10))
+    }
     show()
     render()
   }
@@ -147,12 +196,12 @@ export function trailerUiScript(title: string, channel = ''): string {
   // Tap progress bar to seek; tap anywhere else to play/pause.
   barHit.addEventListener('click', (e) => {
     e.stopPropagation()
-    const v = video()
-    if (!v || !v.duration) return
+    const dur = getDuration()
+    if (dur <= 0) return
     const r = barEl.getBoundingClientRect()
     if (r.width <= 0) return
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
-    v.currentTime = ratio * v.duration
+    seekTo(ratio * dur)
     show()
     render()
   })
