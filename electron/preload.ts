@@ -33,12 +33,22 @@ contextBridge.exposeInMainWorld('cr', {
     logout: () => ipcRenderer.invoke('auth:logout'),
     status: () => ipcRenderer.invoke('auth:status'),
     profiles: () => ipcRenderer.invoke('auth:profiles'),
-    switchProfile: (profile_id: string) => ipcRenderer.invoke('auth:switchProfile', { profile_id }),
+    switchProfile: (profile_id: string, passToken?: string) =>
+      ipcRenderer.invoke('auth:switchProfile', { profile_id, passToken }),
     createProfile: (name: string, avatar: string, wallpaper?: string, teen?: boolean) =>
       ipcRenderer.invoke('auth:createProfile', { name, avatar, wallpaper, teen }),
-    updateProfile: (profile_id: string, patch: { profile_name?: string; avatar?: string; wallpaper?: string }) =>
-      ipcRenderer.invoke('auth:updateProfile', { profile_id, patch }),
+    updateProfile: (
+      profile_id: string,
+      patch: { profile_name?: string; avatar?: string; wallpaper?: string },
+      passToken?: string
+    ) => ipcRenderer.invoke('auth:updateProfile', { profile_id, patch, passToken }),
     deleteProfile: (profile_id: string) => ipcRenderer.invoke('auth:deleteProfile', { profile_id }),
+    obtainPassToken: (credentialType: 'profile_pin' | 'password', value: string, profileId?: string) =>
+      ipcRenderer.invoke('auth:obtainPassToken', { credentialType, value, profileId }),
+    setProfilePin: (profile_id: string, pin: string, passToken: string) =>
+      ipcRenderer.invoke('auth:setProfilePin', { profile_id, pin, passToken }),
+    removeProfilePin: (profile_id: string, passToken: string) =>
+      ipcRenderer.invoke('auth:removeProfilePin', { profile_id, passToken }),
     avatars: (locale = appLocale) => ipcRenderer.invoke('auth:avatars', { locale }),
     wallpapers: (locale = appLocale) => ipcRenderer.invoke('auth:wallpapers', { locale })
   },

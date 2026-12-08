@@ -22,13 +22,21 @@ interface CrBridge {
     logout(): Promise<CrResult<void>>
     status(): Promise<CrResult<{ authenticated: boolean; offline?: boolean; account_id?: string; country?: string }>>
     profiles(): Promise<CrResult<{ profiles: CrProfile[]; maxProfiles: number }>>
-    switchProfile(profile_id: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
+    switchProfile(profile_id: string, passToken?: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
     createProfile(name: string, avatar: string, wallpaper?: string, teen?: boolean): Promise<CrResult<CrProfile>>
     updateProfile(
       profile_id: string,
-      patch: { profile_name?: string; avatar?: string; wallpaper?: string }
+      patch: { profile_name?: string; avatar?: string; wallpaper?: string },
+      passToken?: string
     ): Promise<CrResult<CrProfile>>
     deleteProfile(profile_id: string): Promise<CrResult<boolean>>
+    obtainPassToken(
+      credentialType: 'profile_pin' | 'password',
+      value: string,
+      profileId?: string
+    ): Promise<CrResult<string>>
+    setProfilePin(profile_id: string, pin: string, passToken: string): Promise<CrResult<boolean>>
+    removeProfilePin(profile_id: string, passToken: string): Promise<CrResult<boolean>>
     avatars(locale?: string): Promise<CrResult<{ title: string; avatars: string[] }[]>> // collections of avatar file ids
     wallpapers(locale?: string): Promise<CrResult<{ title: string; wallpapers: string[] }[]>> // collections of wallpaper file ids
   }
@@ -353,6 +361,7 @@ declare global {
     wallpaper?: string
     is_selected?: boolean
     is_primary?: boolean
+    is_pin_protected?: boolean
   }
   type NextEpisode = {
     id: string

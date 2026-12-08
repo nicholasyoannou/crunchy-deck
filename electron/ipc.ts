@@ -8,6 +8,9 @@ import {
   createProfile,
   updateProfile,
   deleteProfile,
+  obtainPassToken,
+  setProfilePin,
+  removeProfilePin,
   getAvatars,
   getWallpapers,
   type ProfilePatch
@@ -72,15 +75,38 @@ export function registerIpc() {
     (_e, { name, avatar, wallpaper, teen }: { name: string; avatar: string; wallpaper?: string; teen?: boolean }) =>
       wrap(() => createProfile(name, avatar, wallpaper, teen === true))
   )
-  ipcMain.handle('auth:updateProfile', (_e, { profile_id, patch }: { profile_id: string; patch: ProfilePatch }) =>
-    wrap(() => updateProfile(profile_id, patch))
+  ipcMain.handle(
+    'auth:updateProfile',
+    (_e, { profile_id, patch, passToken }: { profile_id: string; patch: ProfilePatch; passToken?: string }) =>
+      wrap(() => updateProfile(profile_id, patch, passToken))
   )
   ipcMain.handle('auth:deleteProfile', (_e, { profile_id }: { profile_id: string }) =>
     wrap(() => deleteProfile(profile_id))
   )
+  ipcMain.handle(
+    'auth:obtainPassToken',
+    (
+      _e,
+      {
+        credentialType,
+        value,
+        profileId
+      }: { credentialType: 'profile_pin' | 'password'; value: string; profileId?: string }
+    ) => wrap(() => obtainPassToken({ credentialType, value, profileId }))
+  )
+  ipcMain.handle(
+    'auth:setProfilePin',
+    (_e, { profile_id, pin, passToken }: { profile_id: string; pin: string; passToken: string }) =>
+      wrap(() => setProfilePin(profile_id, pin, passToken))
+  )
+  ipcMain.handle('auth:removeProfilePin', (_e, { profile_id, passToken }: { profile_id: string; passToken: string }) =>
+    wrap(() => removeProfilePin(profile_id, passToken))
+  )
   ipcMain.handle('auth:avatars', (_e, { locale }: { locale?: string }) => wrap(() => getAvatars(locale)))
   ipcMain.handle('auth:wallpapers', (_e, { locale }: { locale?: string }) => wrap(() => getWallpapers(locale)))
-  ipcMain.handle('auth:switchProfile', (_e, { profile_id }: { profile_id: string }) => wrap(() => switchProfile(profile_id)))
+  ipcMain.handle('auth:switchProfile', (_e, { profile_id, passToken }: { profile_id: string; passToken?: string }) =>
+    wrap(() => switchProfile(profile_id, passToken))
+  )
   ipcMain.handle('account:membership', () => wrap(() => getMembership()))
   ipcMain.handle('account:getPrefs', () => wrap(() => getProfilePrefs()))
   ipcMain.handle('account:setPrefs', (_e, { patch }: { patch: ProfilePrefsPatch }) => wrap(() => setProfilePrefs(patch)))

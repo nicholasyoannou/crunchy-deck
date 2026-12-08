@@ -86,6 +86,7 @@ export interface Profile {
   wallpaper?: string
   is_selected?: boolean
   is_primary?: boolean
+  is_pin_protected?: boolean
 }
 
 export interface ProfilePatch {
@@ -113,18 +114,77 @@ export async function createProfile(profile_name: string, avatar: string, wallpa
   return crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token, json: body })
 }
 
-// Updates a profile's name, avatar, and/or wallpaper (PATCH /accounts/v1/me/multiprofile/{id}).
-export async function updateProfile(profile_id: string, patch: ProfilePatch): Promise<Profile> {
+// Obtains a short-lived CrPassToken by verifying either a 4-digit profile PIN or the main account password.
+export async function obtainPassToken(opts: {
+  credentialType: 'profile_pin' | 'password'
+  value: string
+  profileId?: string
+}): Promise<string> {
+  const token = await accessToken()
+  const body: Record<string, string> = {
+    credential_type: opts.credentialType,
+    value: opts.value
+  }
+  if (opts.profileId) body.profile_id = opts.profileId
+  try {
+    const res: any = await crFetch(`${CR.API}/auth/v1/${encodeURIComponent(accountId())}/passtoken`, {
+      bearer: token,
+      json: body
+    })
+    const code = String(res?.code ?? '').trim()
+    if (!code) throw new Error('Verification did not return a pass token.')
+    return code
+  } catch (e: any) {
+    if (e instanceof CrError && e.status === 429) {
+      throw new Error('Too many attempts. Wait a moment and try again.')
+    }
+    if (e instanceof CrError && (e.status === 400 || e.status === 401 || e.status === 403)) {
+      throw new Error(opts.credentialType === 'profile_pin' ? 'Incorrect PIN.' : 'Incorrect account password.')
+    }
+    throw e
+  }
+}
+
+// Updates a profile's name, avatar, and/or wallpaper. Uses the v2 validated endpoint when a CrPassToken is supplied.
+export async function updateProfile(profile_id: string, patch: ProfilePatch, passToken?: string): Promise<Profile> {
   const token = await accessToken()
   const body: Record<string, string> = {}
   if (typeof patch.profile_name === 'string' && patch.profile_name.trim()) body.profile_name = patch.profile_name.trim()
   if (typeof patch.avatar === 'string') body.avatar = patch.avatar
   if (typeof patch.wallpaper === 'string') body.wallpaper = patch.wallpaper
-  return crFetch(`${CR.API}/accounts/v1/me/multiprofile/${encodeURIComponent(profile_id)}`, {
+  const url = passToken
+    ? `${CR.API}/accounts/v2/${encodeURIComponent(accountId())}/multiprofile/${encodeURIComponent(profile_id)}`
+    : `${CR.API}/accounts/v1/me/multiprofile/${encodeURIComponent(profile_id)}`
+  return crFetch(url, {
     bearer: token,
     method: 'PATCH',
+    headers: passToken ? { CrPassToken: passToken } : undefined,
     json: body
   })
+}
+
+// Sets or updates a 4-digit Profile PIN (requires a password-validated CrPassToken).
+export async function setProfilePin(profile_id: string, pin: string, passToken: string): Promise<boolean> {
+  if (!/^\d{4}$/.test(pin)) throw new Error('PIN must be 4 digits.')
+  const token = await accessToken()
+  await crFetch(`${CR.API}/accounts/v1/${encodeURIComponent(accountId())}/pin/${encodeURIComponent(profile_id)}`, {
+    bearer: token,
+    method: 'PUT',
+    headers: { CrPassToken: passToken },
+    json: { pin }
+  })
+  return true
+}
+
+// Removes a Profile PIN (requires a password-validated CrPassToken).
+export async function removeProfilePin(profile_id: string, passToken: string): Promise<boolean> {
+  const token = await accessToken()
+  await crFetch(`${CR.API}/accounts/v1/${encodeURIComponent(accountId())}/pin/${encodeURIComponent(profile_id)}`, {
+    bearer: token,
+    method: 'DELETE',
+    headers: { CrPassToken: passToken }
+  })
+  return true
 }
 
 // Deletes a non-primary profile (DELETE /accounts/v1/me/multiprofile/{id}).
@@ -167,12 +227,13 @@ export async function getWallpapers(locale = 'en-US'): Promise<{ title: string; 
 }
 
 // Re-mint the token scoped to a profile (grant_type=refresh_token_profile_id) and persist it so the
-// selection survives restarts. Returns the new account/profile ids.
-export async function switchProfile(profile_id: string) {
+// selection survives restarts. PIN-locked profiles require a CrPassToken header from obtainPassToken().
+export async function switchProfile(profile_id: string, passToken?: string) {
   await accessToken() // ensures `state` is populated and the refresh token is current
   if (!state) throw new Error('not_authenticated')
   const json = await crFetch(`${CR.API}/auth/v1/token`, {
     clientAuth: true,
+    headers: passToken ? { CrPassToken: passToken } : undefined,
     form: { refresh_token: state.refresh_token, grant_type: 'refresh_token_profile_id', profile_id, scope: 'offline_access' }
   })
   adoptToken(json)

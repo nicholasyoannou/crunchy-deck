@@ -6,6 +6,8 @@
   import { loadPrefs } from '$lib/api/prefsStore'
   import { avatarUrl as AVATAR, loadCurrentProfile, onAvatarError } from '$lib/api/profileStore'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
+  import PinPad from '$lib/ui/PinPad.svelte'
+  import Icon from '$lib/ui/Icon.svelte'
   import { openInfoSheet } from '$lib/ui/episodeOptions'
 
   let profiles = $state<CrProfile[]>([])
@@ -15,31 +17,75 @@
   let busy = $state(false)
   let activeIdx = $state(0) // which profile is focused — drives the full-screen wallpaper
 
-  // Screens, as in Crunchyroll's apps: Who's watching? → Create/Edit Profile → Choose avatar / background.
-  // Each screen is its own history entry (?new / ?edit=<id> / &avatar=1 / &wallpaper=1), so B steps back cleanly.
+  // Screens, as in Crunchyroll's apps: Who's watching? → PIN unlock / Create / Edit Profile → Choose avatar / background / Manage PIN.
+  // Each screen is its own history entry (?pin=<id> / ?new / ?edit=<id> / &avatar=1 / &wallpaper=1 / &managepin=1), so B steps back cleanly.
   const editId = $derived($page.url.searchParams.get('edit') ?? '')
+  const pinId = $derived($page.url.searchParams.get('pin') ?? '')
+  const pinIntent = $derived<'switch' | 'edit'>($page.url.searchParams.get('intent') === 'edit' ? 'edit' : 'switch')
   const isNew = $derived($page.url.searchParams.has('new'))
   const isEdit = $derived(!!editId)
-  const view = $derived<'pick' | 'create' | 'edit' | 'avatar' | 'wallpaper'>(
-    !isNew && !isEdit
-      ? 'pick'
-      : $page.url.searchParams.has('avatar')
-        ? 'avatar'
-        : $page.url.searchParams.has('wallpaper')
-          ? 'wallpaper'
-          : isEdit
-            ? 'edit'
-            : 'create'
+  const isPin = $derived(!!pinId)
+  const view = $derived<'pick' | 'pin' | 'create' | 'edit' | 'avatar' | 'wallpaper' | 'managepin'>(
+    isPin
+      ? 'pin'
+      : !isNew && !isEdit
+        ? 'pick'
+        : $page.url.searchParams.has('avatar')
+          ? 'avatar'
+          : $page.url.searchParams.has('wallpaper')
+            ? 'wallpaper'
+            : isEdit && $page.url.searchParams.has('managepin')
+              ? 'managepin'
+              : isEdit
+                ? 'edit'
+                : 'create'
   )
   const canAdd = $derived(profiles.length < maxProfiles)
   const editingProfile = $derived(profiles.find((p) => p.profile_id === editId) ?? null)
+  const pinProfile = $derived(profiles.find((p) => p.profile_id === pinId) ?? null)
 
   // CR serves profile wallpapers from a fixed CDN path (size confirmed against the TV app).
   const WALLPAPER = (w?: string) => (w ? `https://static.crunchyroll.com/assets/wallpaper/1920x400/${w}` : null)
   const label = (p: CrProfile) => p.profile_name || p.username || 'Profile'
 
+  function buildUrl(updates: Record<string, string | null>): string {
+    const next = new URLSearchParams($page.url.searchParams)
+    for (const [k, v] of Object.entries(updates)) {
+      if (v === null) next.delete(k)
+      else next.set(k, v)
+    }
+    const qs = next.toString()
+    return qs ? `${$page.url.pathname}?${qs}` : $page.url.pathname
+  }
+
+  function openPinPrompt(p: CrProfile, intent: 'switch' | 'edit') {
+    const idx = profiles.findIndex((x) => x.profile_id === p.profile_id)
+    if (idx >= 0) {
+      activeIdx = idx
+      focusAfterPick = `profile-${idx}`
+    }
+    pinError = ''
+    pinBusy = false
+    pinResetKey += 1
+    goto(
+      buildUrl({
+        new: null,
+        edit: null,
+        avatar: null,
+        wallpaper: null,
+        managepin: null,
+        pin: p.profile_id,
+        intent: intent === 'edit' ? 'edit' : null
+      })
+    )
+  }
+
   async function choose(p: CrProfile) {
     if (busy) return
+    if (p.is_pin_protected) {
+      openPinPrompt(p, 'switch')
+      return
+    }
     busy = true
     error = ''
     const res = await window.cr.auth.switchProfile(p.profile_id)
@@ -53,6 +99,170 @@
     void loadCurrentProfile()
     prefetchHome() // warm the chosen profile's home while we navigate
     goto('/home')
+  }
+
+  // --- PIN unlock & management state ---
+  let pinError = $state('')
+  let pinBusy = $state(false)
+  let pinResetKey = $state(0)
+  let editPassToken = $state('')
+  let pinStatusMsg = $state('')
+
+  let manageStep = $state<'password' | 'choose' | 'new-pin' | 'confirm-pin'>('password')
+  let accountPassword = $state('')
+  let pwdPassToken = $state('')
+  let pendingPin = $state('')
+  let manageBusy = $state(false)
+  let manageError = $state('')
+  let manageResetKey = $state(0)
+  let removeArmed = $state(false)
+
+  async function submitProfilePin(pin: string) {
+    if (!pinId || pinBusy) return
+    pinBusy = true
+    pinError = ''
+    const pt = await window.cr.auth.obtainPassToken('profile_pin', pin, pinId)
+    if (!pt.ok) {
+      pinBusy = false
+      pinError = pt.error
+      pinResetKey += 1
+      return
+    }
+    if (pinIntent === 'edit') {
+      const target = pinProfile
+      editPassToken = pt.data
+      if (target) {
+        formName = target.profile_name || target.username || ''
+        formAvatar = target.avatar || ''
+        formWallpaper = target.wallpaper || ''
+      }
+      previewWallpaper = null
+      formError = ''
+      pinStatusMsg = ''
+      deleteArmed = false
+      pinBusy = false
+      // Replace ?pin=<id>&intent=edit with ?edit=<id> so B from Edit Profile goes back to Who's watching?
+      goto(buildUrl({ pin: null, intent: null, edit: pinId }), { replaceState: true })
+      if (!avatarSets?.length) void loadAvatars()
+      return
+    }
+    const sw = await window.cr.auth.switchProfile(pinId, pt.data)
+    if (!sw.ok) {
+      pinBusy = false
+      pinError = sw.error
+      pinResetKey += 1
+      return
+    }
+    clearHome()
+    await loadPrefs(true)
+    void loadCurrentProfile()
+    prefetchHome()
+    goto('/home')
+  }
+
+  function openManagePin() {
+    manageStep = 'password'
+    accountPassword = ''
+    pwdPassToken = ''
+    pendingPin = ''
+    manageBusy = false
+    manageError = ''
+    removeArmed = false
+    pinStatusMsg = ''
+    goto(buildUrl({ managepin: '1' }))
+  }
+
+  async function submitAccountPassword() {
+    if (manageBusy) return
+    if (!accountPassword) {
+      document.getElementById('pin-account-password')?.focus()
+      return
+    }
+    manageBusy = true
+    manageError = ''
+    const res = await window.cr.auth.obtainPassToken('password', accountPassword)
+    manageBusy = false
+    if (!res.ok) {
+      manageError = res.error
+      return
+    }
+    pwdPassToken = res.data
+    accountPassword = ''
+    manageError = ''
+    if (editingProfile?.is_pin_protected) {
+      manageStep = 'choose'
+    } else {
+      manageStep = 'new-pin'
+      manageResetKey += 1
+    }
+  }
+
+  function startChangePin() {
+    manageError = ''
+    pendingPin = ''
+    removeArmed = false
+    manageStep = 'new-pin'
+    manageResetKey += 1
+  }
+
+  async function confirmRemovePin() {
+    if (!editId || !pwdPassToken || manageBusy) return
+    if (!removeArmed) {
+      removeArmed = true
+      return
+    }
+    manageBusy = true
+    manageError = ''
+    const res = await window.cr.auth.removeProfilePin(editId, pwdPassToken)
+    manageBusy = false
+    removeArmed = false
+    if (!res.ok) {
+      manageError = res.error
+      return
+    }
+    editPassToken = ''
+    pwdPassToken = ''
+    await reload()
+    pinStatusMsg = 'Profile PIN removed.'
+    history.back()
+  }
+
+  function onNewPinEntered(pin: string) {
+    pendingPin = pin
+    manageError = ''
+    manageStep = 'confirm-pin'
+    manageResetKey += 1
+  }
+
+  async function onConfirmPinEntered(pin: string) {
+    if (!editId || !pwdPassToken || manageBusy) return
+    if (pin !== pendingPin) {
+      pendingPin = ''
+      manageError = "PINs didn't match. Try again."
+      manageStep = 'new-pin'
+      manageResetKey += 1
+      return
+    }
+    manageBusy = true
+    manageError = ''
+    const wasProtected = !!editingProfile?.is_pin_protected
+    const res = await window.cr.auth.setProfilePin(editId, pin, pwdPassToken)
+    if (!res.ok) {
+      manageBusy = false
+      pendingPin = ''
+      manageError = res.error
+      manageStep = 'new-pin'
+      manageResetKey += 1
+      return
+    }
+    // Keep the freshly verified CrPassToken so Save Changes in Edit Profile can use the v2 validated endpoint.
+    editPassToken = pwdPassToken
+    pwdPassToken = ''
+    pendingPin = ''
+    await reload()
+    manageBusy = false
+    pinStatusMsg = wasProtected ? 'Profile PIN updated.' : 'Profile PIN enabled.'
+    history.back()
   }
 
   // --- creating & editing a profile (shared avatar + wallpaper catalogues) ---
@@ -111,11 +321,17 @@
   }
 
   function startEdit(p: CrProfile) {
+    if (p.is_pin_protected) {
+      openPinPrompt(p, 'edit')
+      return
+    }
+    editPassToken = ''
     formName = p.profile_name || p.username || ''
     formAvatar = p.avatar || ''
     formWallpaper = p.wallpaper || ''
     previewWallpaper = null
     formError = ''
+    pinStatusMsg = ''
     deleteArmed = false
     const idx = profiles.findIndex((x) => x.profile_id === p.profile_id)
     if (idx >= 0) {
@@ -195,7 +411,7 @@
       avatar: formAvatar || '0001-cr-white-orange.png',
       wallpaper: formWallpaper
     }
-    const res = await window.cr.auth.updateProfile(editId, patch)
+    const res = await window.cr.auth.updateProfile(editId, patch, editPassToken || undefined)
     if (!res.ok) {
       saving = false
       formError = res.error
@@ -249,25 +465,44 @@
     if (target) startEdit(target)
   }
 
-  // Clear live wallpaper preview whenever leaving the wallpaper picker.
+  // Clear live wallpaper preview and sensitive transient tokens when leaving their respective views.
   $effect(() => {
     if (view !== 'wallpaper') previewWallpaper = null
+    if (view !== 'managepin') {
+      accountPassword = ''
+      pwdPassToken = ''
+      pendingPin = ''
+      removeArmed = false
+    }
+    if (view === 'pick') {
+      editPassToken = ''
+      pinStatusMsg = ''
+    }
   })
 
   // Focus the first thing on each screen when it opens.
   $effect(() => {
     if (phase !== 'ready') return
+    const step = manageStep // track sub-step changes inside managepin
     const target =
-      view === 'avatar'
-        ? (formAvatar && document.querySelector<HTMLElement>(`[data-avatar="${CSS.escape(formAvatar)}"]`)?.id) || 'avatar-0-0'
-        : view === 'wallpaper'
-          ? (formWallpaper && document.querySelector<HTMLElement>(`[data-wallpaper="${CSS.escape(formWallpaper)}"]`)?.id) ||
-            'wallpaper-none'
-          : view === 'create'
-            ? 'new-create'
-            : view === 'edit'
-              ? 'edit-save'
-              : focusAfterPick || `profile-${untrack(() => activeIdx)}`
+      view === 'pin'
+        ? 'pin-key-1'
+        : view === 'managepin'
+          ? step === 'password'
+            ? 'pin-pwd-submit'
+            : step === 'choose'
+              ? 'pin-action-change'
+              : 'pin-key-1'
+          : view === 'avatar'
+            ? (formAvatar && document.querySelector<HTMLElement>(`[data-avatar="${CSS.escape(formAvatar)}"]`)?.id) || 'avatar-0-0'
+            : view === 'wallpaper'
+              ? (formWallpaper && document.querySelector<HTMLElement>(`[data-wallpaper="${CSS.escape(formWallpaper)}"]`)?.id) ||
+                'wallpaper-none'
+              : view === 'create'
+                ? 'new-create'
+                : view === 'edit'
+                  ? 'edit-save'
+                  : focusAfterPick || `profile-${untrack(() => activeIdx)}`
     focusAfterPick = ''
     requestAnimationFrame(() => document.getElementById(target)?.focus({ preventScroll: view === 'pick' }))
   })
@@ -280,9 +515,16 @@
       return
     }
     if (!(await reload())) return
-    // A single profile on the way in (sign-in, launch) has nothing to choose: switch to it and go home. Opening
-    // this screen on purpose (Settings → Switch profile, ?pick) always shows it, so a profile can be added/edited.
-    if (profiles.length === 1 && !$page.url.searchParams.has('pick') && !isNew && !isEdit) {
+    // A single unlocked profile on the way in (sign-in, launch) has nothing to choose: switch to it and go home.
+    // Opening this screen on purpose (Settings → Switch profile, ?pick) or having a PIN-protected profile always stops here.
+    if (
+      profiles.length === 1 &&
+      !profiles[0].is_pin_protected &&
+      !$page.url.searchParams.has('pick') &&
+      !isNew &&
+      !isEdit &&
+      !isPin
+    ) {
       const sw = await window.cr.auth.switchProfile(profiles[0].profile_id)
       if (sw.ok) {
         clearHome()
@@ -332,7 +574,17 @@
       <div class="absolute inset-0 bg-surface/55"></div>
       <div class="absolute inset-0 bg-gradient-to-t from-surface via-surface/70 to-surface/30"></div>
     </div>
-  {:else if phase === 'ready' && (view === 'create' || view === 'edit' || view === 'wallpaper') && WALLPAPER(activeFormWallpaper)}
+  {:else if phase === 'ready' && view === 'pin' && WALLPAPER(pinProfile?.wallpaper)}
+    <div class="pointer-events-none fixed inset-0">
+      <img
+        src={WALLPAPER(pinProfile?.wallpaper)}
+        alt=""
+        class="absolute inset-0 h-full w-full object-cover transition-opacity duration-300 ease-out"
+      />
+      <div class="absolute inset-0 bg-surface/75"></div>
+      <div class="absolute inset-0 bg-gradient-to-t from-surface via-surface/85 to-surface/50"></div>
+    </div>
+  {:else if phase === 'ready' && (view === 'create' || view === 'edit' || view === 'wallpaper' || view === 'managepin') && WALLPAPER(activeFormWallpaper)}
     <div class="pointer-events-none fixed inset-0">
       <img
         src={WALLPAPER(activeFormWallpaper)}
@@ -376,6 +628,15 @@
               class="relative h-32 w-32 overflow-hidden rounded-2xl bg-surface-2 opacity-80 ring-2 ring-white/10 transition duration-150 group-select:opacity-100 group-select:scale-105 group-select:ring-4 group-select:ring-brand"
             >
               <img src={AVATAR(p.avatar)} alt={label(p)} onerror={onAvatarError} class="h-full w-full object-cover" />
+              {#if p.is_pin_protected}
+                <span
+                  title="PIN protected"
+                  aria-label="PIN protected"
+                  class="absolute right-2 bottom-2 grid h-7 w-7 place-items-center rounded-full bg-surface/90 text-white shadow ring-1 ring-white/15"
+                >
+                  <Icon name="lock" size={14} stroke={2.3} />
+                </span>
+              {/if}
             </div>
             <span class="text-base font-bold text-white/60 transition group-select:text-white">{label(p)}</span>
           </button>
@@ -398,6 +659,158 @@
       </div>
       {#if error}<p class="mt-6 text-sm text-brand">{error}</p>{/if}
     </div>
+  {:else if view === 'pin'}
+    <PinPad
+      title={pinProfile ? `Enter PIN for ${label(pinProfile)}` : 'Enter Profile PIN'}
+      subtitle={pinIntent === 'edit' ? 'Verify PIN to edit this profile' : 'Enter your 4-digit Profile PIN to continue'}
+      avatarSrc={pinProfile ? AVATAR(pinProfile.avatar) : null}
+      avatarAlt={pinProfile ? label(pinProfile) : ''}
+      busy={pinBusy}
+      error={pinError}
+      resetKey={pinResetKey}
+      oncomplete={submitProfilePin}
+      oncancel={() => history.back()}
+    />
+  {:else if view === 'managepin'}
+    {#if manageStep === 'password'}
+      <div class="relative z-10 w-full max-w-md px-6 text-center">
+        <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-surface-2 text-brand ring-1 ring-white/10">
+          <Icon name="shield-lock" size={24} />
+        </div>
+        <h1 class="text-2xl font-black text-white">Verify your account</h1>
+        <p class="mt-1.5 text-sm text-white/60">
+          Enter your Crunchyroll account password to {editingProfile?.is_pin_protected ? 'change or remove' : 'set'} a PIN
+          {#if editingProfile}for {label(editingProfile)}{/if}.
+        </p>
+
+        <div class="mt-6 text-left">
+          <label for="pin-account-password" class="mb-2 block text-sm font-semibold text-white/60">Account password</label>
+          <input
+            id="pin-account-password"
+            type="password"
+            autocomplete="current-password"
+            data-focusable
+            data-focus-self
+            bind:value={accountPassword}
+            placeholder="Account password"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') void submitAccountPassword()
+            }}
+            class="w-full rounded-card bg-surface-2 px-4 py-3 text-lg outline-none ring-2 ring-transparent select:ring-brand"
+          />
+        </div>
+        {#if useOSK}
+          <div class="mt-3"><OnScreenKeyboard value={accountPassword} onchange={(v) => (accountPassword = v)} /></div>
+        {/if}
+        {#if manageError}<p class="mt-3 text-sm font-semibold text-brand">{manageError}</p>{/if}
+
+        <div class="mt-6 flex justify-center gap-3">
+          <button
+            id="pin-pwd-submit"
+            type="button"
+            data-focusable
+            data-focus-self
+            disabled={manageBusy}
+            onclick={submitAccountPassword}
+            class="rounded-lg bg-brand px-7 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50 {!accountPassword
+              ? 'opacity-75'
+              : ''}"
+          >
+            {manageBusy ? 'Verifying…' : 'Continue'}
+          </button>
+          <button
+            id="pin-pwd-cancel"
+            type="button"
+            data-focusable
+            data-focus-self
+            disabled={manageBusy}
+            onclick={() => history.back()}
+            class="rounded-lg bg-surface-2 px-6 py-3 font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
+          >
+            Cancel
+          </button>
+        </div>
+      </div>
+    {:else if manageStep === 'choose'}
+      <div class="relative z-10 w-full max-w-md px-6 text-center">
+        <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-brand/15 text-brand ring-1 ring-brand/30">
+          <Icon name="lock" size={24} />
+        </div>
+        <h1 class="text-2xl font-black text-white">Manage Profile PIN</h1>
+        <p class="mt-1.5 text-sm text-white/60">
+          PIN protection is enabled{#if editingProfile} for {label(editingProfile)}{/if}.
+        </p>
+        {#if manageError}<p class="mt-3 text-sm font-semibold text-brand">{manageError}</p>{/if}
+
+        <div class="mt-6 flex flex-col gap-3">
+          <button
+            id="pin-action-change"
+            type="button"
+            data-focusable
+            data-focus-self
+            disabled={manageBusy}
+            onclick={startChangePin}
+            class="rounded-lg bg-brand px-6 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
+          >
+            Change PIN
+          </button>
+          <button
+            id="pin-action-remove"
+            type="button"
+            data-focusable
+            data-focus-self
+            disabled={manageBusy}
+            onclick={confirmRemovePin}
+            onblur={() => (removeArmed = false)}
+            class="rounded-lg px-6 py-3 font-bold outline-none transition select:ring-4 select:ring-white/30 disabled:opacity-50 {removeArmed
+              ? 'bg-red-600 text-white'
+              : 'bg-surface-2 text-red-300/90 select:bg-red-600/25'}"
+          >
+            {manageBusy ? 'Removing…' : removeArmed ? 'Press again to remove PIN' : 'Remove PIN'}
+          </button>
+          <button
+            id="pin-action-cancel"
+            type="button"
+            data-focusable
+            data-focus-self
+            disabled={manageBusy}
+            onclick={() => history.back()}
+            class="rounded-lg bg-surface-2 px-6 py-3 font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
+          >
+            Back
+          </button>
+        </div>
+      </div>
+    {:else if manageStep === 'new-pin'}
+      <PinPad
+        title={editingProfile?.is_pin_protected ? 'Enter a new 4-digit PIN' : 'Set a 4-digit PIN'}
+        subtitle={editingProfile ? label(editingProfile) : ''}
+        avatarSrc={AVATAR(formAvatar)}
+        avatarAlt={editingProfile ? label(editingProfile) : ''}
+        busy={manageBusy}
+        error={manageError}
+        resetKey={manageResetKey}
+        oncomplete={onNewPinEntered}
+        oncancel={() => history.back()}
+      />
+    {:else}
+      <PinPad
+        title="Confirm your 4-digit PIN"
+        subtitle={editingProfile ? label(editingProfile) : ''}
+        avatarSrc={AVATAR(formAvatar)}
+        avatarAlt={editingProfile ? label(editingProfile) : ''}
+        busy={manageBusy}
+        error={manageError}
+        resetKey={manageResetKey}
+        oncomplete={onConfirmPinEntered}
+        oncancel={() => {
+          pendingPin = ''
+          manageError = ''
+          manageStep = 'new-pin'
+          manageResetKey += 1
+        }}
+      />
+    {/if}
   {:else if view === 'create' || view === 'edit'}
     <div class="relative z-10 w-full max-w-xl px-6 text-center">
       <h1 class="mb-6 text-3xl font-black">{view === 'edit' ? 'Edit Profile' : 'Create Profile'}</h1>
@@ -484,7 +897,45 @@
             >?</button
           >
         </div>
+      {:else if editingProfile}
+        <div class="mt-4">
+          <button
+            id="edit-pin"
+            type="button"
+            data-focusable
+            data-focus-self
+            onclick={openManagePin}
+            class="flex w-full items-center justify-between gap-4 rounded-card bg-surface-2 px-4 py-3 text-left outline-none transition select:ring-2 select:ring-brand"
+          >
+            <span class="flex min-w-0 items-center gap-3">
+              <span
+                class="grid h-9 w-9 shrink-0 place-items-center rounded-xl {editingProfile.is_pin_protected
+                  ? 'bg-brand/20 text-brand'
+                  : 'bg-surface-3 text-white/60'}"
+              >
+                <Icon name="lock" size={18} />
+              </span>
+              <span class="min-w-0">
+                <span class="block font-bold text-white/90">Profile PIN</span>
+                <span class="block text-xs text-white/50">
+                  {editingProfile.is_pin_protected
+                    ? '4-digit PIN enabled — change or remove PIN'
+                    : 'Lock this profile with a 4-digit PIN'}
+                </span>
+              </span>
+            </span>
+            <span
+              class="flex shrink-0 items-center gap-1 text-xs font-bold {editingProfile.is_pin_protected
+                ? 'text-brand'
+                : 'text-white/60'}"
+            >
+              {editingProfile.is_pin_protected ? 'On' : 'Off'}
+              <Icon name="chevron-right" size={16} />
+            </span>
+          </button>
+        </div>
       {/if}
+      {#if pinStatusMsg}<p class="mt-3 text-sm font-semibold text-emerald-400">{pinStatusMsg}</p>{/if}
       {#if formError}<p class="mt-3 text-sm text-brand">{formError}</p>{/if}
 
       <div class="mt-6 flex flex-wrap justify-center gap-3">
