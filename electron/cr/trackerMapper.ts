@@ -18,6 +18,12 @@ export interface FuzzyDate {
   day: number
 }
 
+export interface TrailerInfo {
+  id: string
+  site: string
+  thumbnail?: string | null
+}
+
 export interface FranchiseEntry {
   anilistId: number
   malId: number | null
@@ -28,6 +34,7 @@ export interface FranchiseEntry {
   startSort: number // YYYYMMDD for chronological sorting
   titles: string[]
   status?: string | null
+  trailer?: TrailerInfo | null
 }
 
 export interface FranchiseGraph {
@@ -80,6 +87,7 @@ export interface RawAniListNode {
   startDate?: { year?: number | null; month?: number | null; day?: number | null } | null
   title?: { romaji?: string | null; english?: string | null; native?: string | null } | null
   synonyms?: string[] | null
+  trailer?: { id?: string | null; site?: string | null; thumbnail?: string | null } | null
   relations?: {
     edges?: Array<{
       relationType?: string | null
@@ -196,6 +204,15 @@ function toFranchiseEntry(node: RawAniListNode): FranchiseEntry {
   const d = node.startDate?.day ?? 0
   const titles = [node.title?.english, node.title?.romaji, node.title?.native, ...(node.synonyms ?? [])]
     .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
+  const rawTrailer = node.trailer
+  const trailer: TrailerInfo | null =
+    rawTrailer?.id && rawTrailer?.site
+      ? {
+          id: String(rawTrailer.id).trim(),
+          site: String(rawTrailer.site).trim().toLowerCase(),
+          thumbnail: typeof rawTrailer.thumbnail === 'string' ? rawTrailer.thumbnail : null
+        }
+      : null
   return {
     anilistId: node.id,
     malId: node.idMal ?? null,
@@ -205,7 +222,8 @@ function toFranchiseEntry(node: RawAniListNode): FranchiseEntry {
     startYear: y,
     startSort: y ? y * 10000 + m * 100 + d : 9999_99_99,
     titles: [...new Set(titles)],
-    status: node.status ?? null
+    status: node.status ?? null,
+    trailer
   }
 }
 
@@ -666,6 +684,7 @@ const NODE_FIELDS = `
   startDate { year month day }
   title { romaji english native }
   synonyms
+  trailer { id site thumbnail }
   relations {
     edges {
       relationType
@@ -674,6 +693,7 @@ const NODE_FIELDS = `
         startDate { year month day }
         title { romaji english native }
         synonyms
+        trailer { id site thumbnail }
       }
     }
   }

@@ -1,13 +1,14 @@
 import { writable, get } from 'svelte/store'
-import type { CrEpisode, CrSeason } from '$lib/api/types'
+import type { CrEpisode, CrSeason, CrSeriesInfo } from '$lib/api/types'
 
 export interface EpisodeOptionsState {
   open: boolean
   mode: 'episode' | 'series' | 'info'
-  subview: 'main' | 'lists'
+  subview: 'main' | 'lists' | 'details'
   episode: CrEpisode | null
   seriesId: string
   seriesTitle: string
+  seriesInfo: CrSeriesInfo | null
   seasonNumber: number | null
   seasonEpisodes: CrEpisode[]
   seasons: CrSeason[]
@@ -26,6 +27,7 @@ const CLOSED: EpisodeOptionsState = {
   episode: null,
   seriesId: '',
   seriesTitle: '',
+  seriesInfo: null,
   seasonNumber: null,
   seasonEpisodes: [],
   seasons: [],
@@ -58,6 +60,7 @@ export function openEpisodeOptions(params: {
 export function openSeriesOptions(params: {
   seriesId: string
   seriesTitle: string
+  seriesInfo?: CrSeriesInfo | null
   seasons: CrSeason[]
   seasonNumber: number | null
   seasonEpisodes: CrEpisode[]
@@ -77,7 +80,7 @@ export function openInfoSheet(info: NonNullable<EpisodeOptionsState['info']>, re
   episodeOptions.set({ ...CLOSED, open: true, mode: 'info', info, returnFocusId })
 }
 
-export function setOptionsSubview(subview: 'main' | 'lists'): void {
+export function setOptionsSubview(subview: 'main' | 'lists' | 'details'): void {
   episodeOptions.update((s) => (s.open ? { ...s, subview } : s))
 }
 

@@ -3,6 +3,7 @@ import type { NavCommand } from './gamepad'
 import { isNavOpen, isExitOpen, openNav, closeNav, openExit, closeExit } from '$lib/nav/overlays'
 import { isPickerOpen, closePicker } from '$lib/ui/picker'
 import { isEpisodeOptionsOpen, closeEpisodeOptions, backEpisodeOptions } from '$lib/ui/episodeOptions'
+import { isTrailerOpen, closeTrailerOverlay } from '$lib/ui/trailerOverlay'
 import { getSkipSeconds } from '$lib/playback/skip'
 import { moduleConsentOpen } from '$lib/downloads/store'
 import { isSteamChordActive } from './steamChord'
@@ -83,12 +84,24 @@ export function dispatchCommand(cmd: NavCommand) {
     return
   }
 
+  // Fullscreen trailer overlay traps input: B/Escape closes (even if the YouTube iframe took focus), A clicks Close.
+  if (isTrailerOpen()) {
+    if (cmd === 'cancel' || cmd === 'menu') {
+      closeTrailerOverlay()
+    } else if (cmd === 'confirm') {
+      const a = document.activeElement as HTMLElement | null
+      if (a?.id === 'trailer-close') a.click()
+    }
+    return
+  }
+
   // Right-side options drawer traps input: Up/Down navigate actions, A confirms, B/Left steps back or closes, Menu/X closes.
   if (isEpisodeOptionsOpen()) {
     const active = document.activeElement as HTMLElement | null
     const typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')
-    if (cmd === 'up' || cmd === 'down') moveFocus(cmd)
-    else if (cmd === 'left' || cmd === 'right') {
+    if (cmd === 'up' || cmd === 'down') {
+      if (!scrollRegion(cmd)) moveFocus(cmd)
+    } else if (cmd === 'left' || cmd === 'right') {
       if (typing) return
       if (cmd === 'left') {
         if (!moveFocus('left')) backEpisodeOptions()

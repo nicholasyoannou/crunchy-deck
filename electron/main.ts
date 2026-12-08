@@ -255,6 +255,21 @@ function installMediaHeaderRules() {
       cb({ requestHeaders: rewriteRendererRequestHeaders(details.url, details.requestHeaders) })
     }
   )
+  // YouTube trailer embeds reject Tizen-TV UAs and missing/loopback Referers (Error 153).
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    {
+      urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*']
+    },
+    (details, cb) => {
+      const headers = { ...details.requestHeaders }
+      headers['User-Agent'] =
+        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+      if (!headers['Referer'] || headers['Referer'].startsWith('http://127.0.0.1') || headers['Referer'].startsWith('http://localhost')) {
+        headers['Referer'] = 'https://www.youtube.com/'
+      }
+      cb({ requestHeaders: headers })
+    }
+  )
   // Diagnostic: log the final license profile without logging complete credentials.
   session.defaultSession.webRequest.onSendHeaders({ urls: ['*://*.crunchyrollsvc.com/*'] }, (details) => {
     if (!details.url.includes('license')) return

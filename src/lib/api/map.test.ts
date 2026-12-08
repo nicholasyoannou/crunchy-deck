@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { mapItems, mapBanner, mapBanners, placeholder } from './map'
+import { mapItems, mapBanner, mapBanners, mapSeriesInfo, placeholder } from './map'
 
 const seriesItem = {
   type: 'series',
@@ -100,5 +100,35 @@ describe('mapBanners', () => {
     const banners = mapBanners({ data: [] }, [], [series])
     expect(banners.map((b) => b.title)).toEqual(['Wistoria'])
     expect(banners[0].background).toBe('whi.jpg') // biggest variant
+  })
+
+  it('maps full series metadata including audio/subtitle locales, genres, and rating', () => {
+    const info = mapSeriesInfo({
+      id: 'G6NQ5DWZ6',
+      title: 'Frieren',
+      description: 'Full synopsis here.',
+      content_provider: 'TOHO',
+      images: { poster_wide: [[{}, {}, {}, {}, { source: 'bg.jpg' }]] },
+      series_metadata: {
+        audio_locales: ['ja-JP', 'en-US', 'ja-JP'],
+        subtitle_locales: ['en-US', 'es-419'],
+        tenant_categories: ['Adventure', 'Fantasy'],
+        content_descriptors: ['Violence'],
+        extended_maturity_rating: { rating: '14' },
+        season_count: 2,
+        episode_count: 28,
+        availability_notes: 'Subbed & Dubbed'
+      }
+    })
+    expect(info?.description).toBe('Full synopsis here.')
+    expect(info?.audioLocales).toEqual(['ja-JP', 'en-US'])
+    expect(info?.subtitleLocales).toEqual(['en-US', 'es-419'])
+    expect(info?.genres).toEqual(['Adventure', 'Fantasy'])
+    expect(info?.maturityRating).toBe('14+')
+    expect(info?.publisher).toBe('TOHO')
+    expect(info?.seasonCount).toBe(2)
+    expect(info?.episodeCount).toBe(28)
+    expect(info?.contentDescriptors).toEqual(['Violence'])
+    expect(info?.availabilityNotes).toBe('Subbed & Dubbed')
   })
 })

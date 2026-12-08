@@ -128,6 +128,7 @@
     openSeriesOptions({
       seriesId: startId,
       seriesTitle: info?.title ?? hint?.title ?? '',
+      seriesInfo: info,
       seasons,
       seasonNumber: curSeason?.number ?? null,
       seasonEpisodes: episodes,

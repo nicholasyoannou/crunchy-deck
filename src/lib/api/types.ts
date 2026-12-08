@@ -61,6 +61,15 @@ export interface CrSeriesInfo {
   title: string
   description: string
   background: string
+  audioLocales?: string[]
+  subtitleLocales?: string[]
+  genres?: string[]
+  maturityRating?: string | null
+  contentDescriptors?: string[]
+  publisher?: string | null
+  seasonCount?: number
+  episodeCount?: number
+  availabilityNotes?: string | null
 }
 
 export type CrUpNext = {

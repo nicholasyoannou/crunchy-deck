@@ -288,6 +288,12 @@ declare global {
     isMovie?: boolean
     watchedAt?: number
   }
+  type SeriesTrailer = {
+    id: string
+    site: 'youtube'
+    url: string
+    thumbnail: string | null
+  }
   type TrackerSeriesInfo = {
     seriesId: string
     anilistId: number | null
@@ -299,6 +305,7 @@ declare global {
     anilistConnected: boolean
     malConnected: boolean
     episodes: number | null
+    trailer: SeriesTrailer | null
   }
   /** What the downloader says about the build and the machine. */
   type ToolStatus = {

@@ -66,6 +66,13 @@ const BUILT_KEYS = readBuiltClientIds()
 const DEFAULT_ANILIST_CLIENT_ID = (process.env.CR_ANILIST_CLIENT_ID || BUILT_KEYS.anilistClientId || '').trim()
 const DEFAULT_MAL_CLIENT_ID = (process.env.CR_MAL_CLIENT_ID || BUILT_KEYS.malClientId || '').trim()
 
+export interface SeriesTrailer {
+  id: string
+  site: 'youtube'
+  url: string
+  thumbnail: string | null
+}
+
 export interface TrackerSeriesInfo {
   seriesId: string
   anilistId: number | null
@@ -77,12 +84,14 @@ export interface TrackerSeriesInfo {
   anilistConnected: boolean
   malConnected: boolean
   episodes: number | null
+  trailer: SeriesTrailer | null
 }
 
 interface CachedMatch {
   anilistId: number | null
   malId: number | null
   episodes: number | null
+  trailer?: SeriesTrailer | null
   graph?: FranchiseGraph | null
   at: number
   offlineError?: boolean
@@ -377,12 +386,62 @@ async function malAuthedFetch(store: TrackerStoreData, cfg: TrackerBucket, url: 
   return res
 }
 
+function pickYoutubeTrailer(graph: FranchiseGraph | null | undefined): SeriesTrailer | null {
+  if (!graph) return null
+  for (const entry of [...graph.chain, ...graph.extras]) {
+    const t = entry.trailer
+    if (t?.site === 'youtube' && t.id && /^[A-Za-z0-9_-]{6,20}$/.test(t.id)) {
+      return {
+        id: t.id,
+        site: 'youtube',
+        url: `https://www.youtube.com/watch?v=${t.id}`,
+        thumbnail: t.thumbnail ?? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg`
+      }
+    }
+  }
+  return null
+}
+
+async function fetchTrailerByAniListId(anilistId: number): Promise<SeriesTrailer | null> {
+  try {
+    const data = await anilistQuery<{ Media?: { trailer?: { id?: string | null; site?: string | null; thumbnail?: string | null } | null } }>(
+      `query ($id: Int) { Media(id: $id, type: ANIME) { trailer { id site thumbnail } } }`,
+      { id: anilistId }
+    )
+    const t = data?.Media?.trailer
+    if (t?.site?.toLowerCase() === 'youtube' && t.id && /^[A-Za-z0-9_-]{6,20}$/.test(t.id.trim())) {
+      const id = t.id.trim()
+      return {
+        id,
+        site: 'youtube',
+        url: `https://www.youtube.com/watch?v=${id}`,
+        thumbnail: typeof t.thumbnail === 'string' ? t.thumbnail : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+      }
+    }
+  } catch {
+    /* best effort */
+  }
+  return null
+}
+
 async function lookupIds(seriesId: string, title: string): Promise<CachedMatch> {
   const cache = readCache()
   const hit = cache[seriesId]
-  if (hit && Date.now() - hit.at < CACHE_TTL_MS && hit.graph !== undefined) return hit
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS && hit.graph !== undefined) {
+    // Backfill trailer once for entries cached before trailer support was added.
+    if (hit.trailer === undefined) {
+      let trailer = pickYoutubeTrailer(hit.graph)
+      if (!trailer && hit.anilistId) {
+        trailer = await fetchTrailerByAniListId(hit.anilistId)
+      }
+      hit.trailer = trailer
+      cache[seriesId] = hit
+      writeCache(cache)
+    }
+    return hit
+  }
   if (!title.trim()) {
-    return hit ?? { anilistId: null, malId: null, episodes: null, graph: null, at: 0 }
+    return hit ?? { anilistId: null, malId: null, episodes: null, trailer: null, graph: null, at: 0 }
   }
 
   try {
@@ -392,6 +451,7 @@ async function lookupIds(seriesId: string, title: string): Promise<CachedMatch> 
       anilistId: root?.anilistId ?? null,
       malId: root?.malId ?? null,
       episodes: root?.episodes ?? null,
+      trailer: pickYoutubeTrailer(graph),
       graph,
       at: Date.now()
     }
@@ -400,7 +460,15 @@ async function lookupIds(seriesId: string, title: string): Promise<CachedMatch> 
     return result
   } catch {
     if (hit?.graph) return hit
-    return { anilistId: hit?.anilistId ?? null, malId: hit?.malId ?? null, episodes: hit?.episodes ?? null, graph: null, at: 0, offlineError: true }
+    return {
+      anilistId: hit?.anilistId ?? null,
+      malId: hit?.malId ?? null,
+      episodes: hit?.episodes ?? null,
+      trailer: hit?.trailer ?? null,
+      graph: null,
+      at: 0,
+      offlineError: true
+    }
   }
 }
 
@@ -587,7 +655,8 @@ export async function resolveSeriesTracker(seriesId: string, title: string): Pro
     trackedMal: !!cfg.trackedMal[seriesId],
     anilistConnected: !!cfg.anilistToken,
     malConnected: !!cfg.malToken,
-    episodes: match.episodes
+    episodes: match.episodes,
+    trailer: match.trailer ?? null
   }
 }
 

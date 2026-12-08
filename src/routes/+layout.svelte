@@ -11,6 +11,7 @@
   import { navOpen, exitOpen } from '$lib/nav/overlays'
   import { picker } from '$lib/ui/picker'
   import { episodeOptions } from '$lib/ui/episodeOptions'
+  import { trailerOverlay } from '$lib/ui/trailerOverlay'
   import { loadPrefs } from '$lib/api/prefsStore'
   import { loadCurrentProfile } from '$lib/api/profileStore'
   import { downloads, watchDownloads } from '$lib/downloads/store'
@@ -18,6 +19,7 @@
   import ExitConfirm from '$lib/ui/ExitConfirm.svelte'
   import LanguagePicker from '$lib/ui/LanguagePicker.svelte'
   import EpisodeOptionsDrawer from '$lib/ui/EpisodeOptionsDrawer.svelte'
+  import TrailerOverlay from '$lib/ui/TrailerOverlay.svelte'
   import UpdateBanner from '$lib/ui/UpdateBanner.svelte'
   import DownloadBanner from '$lib/ui/DownloadBanner.svelte'
   import ModuleConsent from '$lib/ui/ModuleConsent.svelte'
@@ -90,13 +92,14 @@
   })
 </script>
 
-<div id="app-content" tabindex="-1" class="outline-none" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || !!$downloads.consent}>
+<div id="app-content" tabindex="-1" class="outline-none" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || $trailerOverlay.open || !!$downloads.consent}>
   {@render children()}
 </div>
 <NavMenu />
 <ExitConfirm />
 <LanguagePicker />
 <EpisodeOptionsDrawer />
+<TrailerOverlay />
 <UpdateBanner />
 <ModuleConsent />
 <DownloadBanner />
