@@ -42,3 +42,10 @@ jobs:
       - run: pnpm exec electron-builder --linux --publish always -c.extraMetadata.version="${GITHUB_REF_NAME#v}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Populate the draft release title (vX.Y.Z) and auto-generated PR/changelog notes so drafts
+      # aren't created blank by electron-builder.
+      - run: |
+          notes="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq '.body')"
+          gh release edit "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "$notes"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
