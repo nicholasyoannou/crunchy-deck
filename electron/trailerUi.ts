@@ -147,6 +147,7 @@ export function trailerUiScript(title: string, channel = ''): string {
   let lastAdvanceTime = -1
   let stalledSince = 0
   let recoverySent = false
+  let adMuted = false
   let segments = []
   let renderedSegDur = 0
 
@@ -323,6 +324,22 @@ export function trailerUiScript(title: string, channel = ''): string {
   }
 
   const render = () => {
+    const pAd = player(), vAd = video()
+    if (pAd && (pAd.classList.contains('ad-showing') || pAd.classList.contains('ad-interrupting'))) {
+      if (vAd) {
+        try {
+          if (!vAd.muted) { vAd.muted = true; adMuted = true }
+          if (Number.isFinite(vAd.duration) && vAd.duration > 0 && vAd.currentTime < vAd.duration - 0.1) {
+            vAd.currentTime = vAd.duration
+          }
+        } catch {}
+      }
+      const skipBtn = document.querySelector('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern')
+      if (skipBtn) try { skipBtn.click() } catch {}
+    } else if (adMuted && vAd) {
+      try { vAd.muted = false } catch {}
+      adMuted = false
+    }
     updateMeta()
     const { playing, paused, ended, buffering } = getPlaybackFlags()
     const dur = getDuration()

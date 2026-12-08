@@ -558,6 +558,7 @@ function trailerSession(): Promise<void> {
         urls: [
           '*://*.doubleclick.net/*',
           '*://*.googleadservices.com/*',
+          '*://*.googlesyndication.com/pagead/*',
           '*://*.youtube-nocookie.com/pagead/*',
           '*://*.youtube.com/pagead/*',
           '*://*.youtube-nocookie.com/api/stats/ads*',
@@ -609,6 +610,7 @@ function initTrailerPlayer(win: BrowserWindow) {
     const view = new WebContentsView({
       webPreferences: {
         session: session.fromPartition('trailer-nocookie'),
+        preload: path.join(__dirname, 'trailerPreload.js'),
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true
