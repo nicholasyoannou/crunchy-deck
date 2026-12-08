@@ -8,7 +8,7 @@ import path from 'node:path'
 import { getSyncQueue } from './syncQueue.js'
 import { sealSecretString, unsealSecretString } from './offlineVault.js'
 import { getActiveProfileContext } from './auth.js'
-import { fetchCrunchyrollYoutubeTrailer } from './crunchyrollTrailer.js'
+import { fetchCrunchyrollYoutubeTrailer, fetchSeasonTrailer } from './crunchyrollTrailer.js'
 import {
   emptyTrackerStore,
   parseTrackerStore,
@@ -25,6 +25,7 @@ import {
   normalizeTitle,
   resolveEpisodeInFranchise,
   type EpisodeSyncContext,
+  type FranchiseEntry,
   type FranchiseGraph,
   type ResolvedEpisodeTarget
 } from './trackerMapper.js'
@@ -90,7 +91,7 @@ export interface TrackerSeriesInfo {
   trailer: SeriesTrailer | null
 }
 
-const TRAILER_CACHE_VERSION = 4
+const TRAILER_CACHE_VERSION = 5
 
 interface CachedMatch {
   anilistId: number | null
@@ -392,21 +393,58 @@ async function malAuthedFetch(store: TrackerStoreData, cfg: TrackerBucket, url: 
   return res
 }
 
+function trailerFromEntry(entry: FranchiseEntry | null | undefined): SeriesTrailer | null {
+  const t = entry?.trailer
+  const id = t?.id?.trim() ?? ''
+  if (t?.site?.toLowerCase() === 'youtube' && /^[A-Za-z0-9_-]{6,20}$/.test(id)) {
+    return {
+      id,
+      site: 'youtube',
+      url: `https://www.youtube-nocookie.com/embed/${id}`,
+      thumbnail: t.thumbnail ?? `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
+    }
+  }
+  return null
+}
+
 function pickYoutubeTrailer(graph: FranchiseGraph | null | undefined): SeriesTrailer | null {
   if (!graph) return null
   // Only check the root Season 1 entry (or standalone movie if there is no TV chain) so a Season 1
   // page never falls back to a movie or later-season trailer.
   const root = graph.chain[0] ?? graph.extras[0] ?? null
-  const t = root?.trailer
-  if (t?.site === 'youtube' && t.id && /^[A-Za-z0-9_-]{6,20}$/.test(t.id)) {
-    return {
-      id: t.id,
-      site: 'youtube',
-      url: `https://www.youtube-nocookie.com/embed/${t.id}`,
-      thumbnail: t.thumbnail ?? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg`
-    }
+  return trailerFromEntry(root)
+}
+
+/** Resolves a specific season's trailer: tries official international YouTube channels first,
+ *  then falls back to that exact season's AniList entry in the cached franchise graph (never Season 1). */
+export async function resolveSeasonTrailer(
+  seriesTitle: string,
+  seasonTitle: string,
+  seasonNumber: number,
+  seriesId?: string
+): Promise<SeriesTrailer | null> {
+  const yt = await fetchSeasonTrailer(seriesTitle, seasonTitle, seasonNumber)
+  if (yt) return yt
+  if (!seriesId) return null
+  try {
+    const match = await lookupIds(seriesId, seriesTitle)
+    if (!match.graph) return null
+    const target = resolveEpisodeInFranchise(match.graph, {
+      seriesId,
+      seriesTitle,
+      seasonTitle,
+      seasonNumber,
+      episodeNumber: 1
+    })
+    if (!target) return null
+    const rootId = match.graph.chain[0]?.anilistId ?? null
+    if (seasonNumber > 1 && target.anilistId === rootId) return null
+    const allEntries = [...match.graph.chain, ...match.graph.extras]
+    const entry = allEntries.find((e) => e.anilistId === target.anilistId)
+    return trailerFromEntry(entry) ?? (await fetchTrailerByAniListId(target.anilistId))
+  } catch {
+    return null
   }
-  return null
 }
 
 async function fetchTrailerByAniListId(anilistId: number): Promise<SeriesTrailer | null> {

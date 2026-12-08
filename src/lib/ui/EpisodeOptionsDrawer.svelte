@@ -100,7 +100,7 @@
     seasonTrailer = undefined
     if (!$episodeOptions.open || !season || !window.cr?.trailer?.season) return
     let live = true
-    void window.cr.trailer.season(title, season.title, season.number).then((r) => {
+    void window.cr.trailer.season(title, season.title, season.number, $episodeOptions.seriesId).then((r) => {
       if (live) seasonTrailer = r.ok ? r.data : null
     })
     return () => (live = false)

@@ -92,6 +92,136 @@ describe('pickBestCrunchyrollTrailer', () => {
       )?.id
     ).toBe('uhlBqFj9kDw')
   })
+
+  it('rejects Funimation/Crunchyroll Dubs marketing bumpers and spin-off seasons (MHA S1 & S2)', () => {
+    expect(
+      pickBestCrunchyrollTrailer(
+        'My Hero Academia',
+        [
+          { id: 'D5fYOnwYkj4', title: 'My Hero Academia Reveal Trailer', channel: 'Crunchyroll Dubs', durationSec: 59 },
+          { id: 'EPVkcwyLQQ8', title: 'My Hero Academia - Broadcast Dub Trailer', channel: 'Crunchyroll Dubs', durationSec: 68 },
+          { id: 'wIb3nnOeves', title: 'My Hero Academia - Season One - Coming Soon', channel: 'Crunchyroll Dubs', durationSec: 131 },
+          { id: 'abc12345678', title: 'My Hero Academia 10th anniversary Trailer', channel: 'Crunchyroll', durationSec: 155 }
+        ],
+        { requireOfficialPublisher: true, allowDub: true }
+      )
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('My Hero Academia Season 2', [
+        { id: 'vig20000001', title: 'My Hero Academia: Vigilantes Season 2 | Official Trailer | Crunchyroll', durationSec: 109 },
+        { id: 'mha60000001', title: 'My Hero Academia Season 6 | OFFICIAL TRAILER', durationSec: 71 },
+        { id: 'mha70000001', title: 'My Hero Academia Season 7 | OFFICIAL TRAILER', durationSec: 107 }
+      ])
+    ).toBeNull()
+  })
+
+  it('enforces exact season, part/cour, ordinal, and Trailer N distinctions', () => {
+    expect(
+      pickBestCrunchyrollTrailer('Fate/Zero Season 2', [
+        { id: 'fzTrailer02', title: 'Fate/Zero Trailer 2', channel: 'Aniplex USA', durationSec: 33 }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('Is It Wrong to Try to Pick Up Girls in a Dungeon?', [
+        { id: 'danmachi200', title: 'Is It Wrong to Try to Pick Up Girls in Dungeon? II Official Trailer', channel: 'Sentai', durationSec: 90 }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('Classroom of the Elite Season 2', [
+        { id: 'cote2000001', title: 'Classroom of the Elite II | OFFICIAL TRAILER', durationSec: 95 }
+      ])?.id
+    ).toBe('cote2000001')
+
+    expect(
+      pickBestCrunchyrollTrailer('Mushoku Tensei: Jobless Reincarnation Cour 2', [
+        { id: 'mtSeason200', title: 'Mushoku Tensei: Jobless Reincarnation Season 2 | OFFICIAL TRAILER', durationSec: 110 }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('Food Wars! The Third Plate', [
+        { id: 'fwPlate4000', title: 'Food Wars! The Fourth Plate | OFFICIAL TRAILER', durationSec: 95 }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer("STEEL BALL RUN JoJo's Bizarre Adventure 1st STAGE", [
+        { id: 'sbrStage200', title: "STEEL BALL RUN JoJo's Bizarre Adventure 2nd STAGE | Official Trailer | Netflix", durationSec: 122 }
+      ])
+    ).toBeNull()
+  })
+
+  it('blocks prefix, word-order, single-letter sequel, punctuation sequel, and generic Netflix live-action collisions', () => {
+    expect(
+      pickBestCrunchyrollTrailer('Monster', [{ id: 'remonster01', title: 'Re:Monster | OFFICIAL TRAILER', durationSec: 100 }])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('Gate', [
+        { id: 'newgate0001', title: 'THE NEW GATE | OFFICIAL TRAILER', channel: 'Crunchyroll', durationSec: 100 },
+        { id: 'mdTjE_jHnKk', title: 'GATE Official Trailer', channel: 'Sentai', durationSec: 93 }
+      ])?.id
+    ).toBe('mdTjE_jHnKk')
+
+    expect(
+      pickBestCrunchyrollTrailer('Eden of the East', [
+        { id: 'M9NWvGZViCg', title: 'East of Eden | Official Trailer | Netflix', channel: 'Netflix', durationSec: 151 }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer(
+        'Cowboy Bebop',
+        [{ id: 'ULCIHP5dc44', title: 'Cowboy Bebop | Official Trailer | Netflix', channel: 'Netflix', durationSec: 161 }],
+        { requireOfficialPublisher: true }
+      )
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer("Miss Kobayashi's Dragon Maid", [
+        { id: 'dragmaidS01', title: "Miss Kobayashi's Dragon Maid S | OFFICIAL TRAILER", durationSec: 95 }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('A Certain Scientific Railgun S', [
+        { id: 'railgunT001', title: 'A Certain Scientific Railgun T | OFFICIAL TRAILER', durationSec: 95 }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('How NOT to Summon a Demon Lord', [
+        { id: 'demonLordOm', title: 'How NOT to Summon a Demon Lord Ω | OFFICIAL TRAILER', durationSec: 90 },
+        { id: 'puaffx0eIkg', title: 'How Not to Summon a Demon Lord - OFFICIAL PREVIEW', durationSec: 84 }
+      ])?.id
+    ).toBe('puaffx0eIkg')
+
+    expect(
+      pickBestCrunchyrollTrailer('Cells at Work!', [
+        { id: 'cellsS20001', title: 'Cells at Work!! | OFFICIAL TRAILER', durationSec: 90 }
+      ])
+    ).toBeNull()
+  })
+
+  it('rejects <25s spots, character trailers, and prefers full subbed trailers over short teasers', () => {
+    expect(
+      pickBestCrunchyrollTrailer('Tower of God', [
+        { id: 'togChar0001', title: 'Tower of God | A Crunchyroll Original | CHARACTER TRAILER', durationSec: 72 },
+        { id: 'togSpot0001', title: 'Tower of God | OFFICIAL TRAILER', durationSec: 16 },
+        { id: 'RNyClma6awo', title: 'Tower of God | A Crunchyroll Original | FINAL TRAILER', durationSec: 106 }
+      ])?.id
+    ).toBe('RNyClma6awo')
+
+    expect(
+      pickBestCrunchyrollTrailer('WIND BREAKER', [
+        { id: '9DEKiawkhAE', title: 'WIND BREAKER | OFFICIAL TEASER', channel: 'Crunchyroll', durationSec: 41 },
+        { id: '62r_G9bEPlU', title: 'WIND BREAKER | MAIN TRAILER', channel: 'Aniplex USA', durationSec: 124 }
+      ])?.id
+    ).toBe('62r_G9bEPlU')
+  })
 })
 
 describe('seasonTrailerQuery', () => {

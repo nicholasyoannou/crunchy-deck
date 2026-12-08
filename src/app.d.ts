@@ -206,8 +206,8 @@ interface CrBridge {
     command(cmd: 'toggle' | 'back' | 'forward' | 'show'): void
     close(): void
     onClosed(cb: () => void): () => void
-    /** One season's trailer from Crunchyroll's YouTube channel; null when none matches. */
-    season(seriesTitle: string, seasonTitle: string, seasonNumber: number): Promise<CrResult<SeriesTrailer | null>>
+    /** One season's trailer from official international YouTube channels or the season's AniList entry; null when none matches. */
+    season(seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string): Promise<CrResult<SeriesTrailer | null>>
   }
 }
 
