@@ -187,6 +187,7 @@ interface CrBridge {
   }
   trackers: {
     status(): Promise<CrResult<TrackerStatus>>
+    setScope(scope: TrackerScope): Promise<CrResult<TrackerStatus>>
     pairAniList(clientId?: string, viaPhone?: boolean): Promise<CrResult<TrackerAccountStatus>>
     connectAniList(token: string): Promise<CrResult<TrackerAccountStatus>>
     disconnectAniList(): Promise<CrResult<TrackerAccountStatus>>
@@ -259,6 +260,7 @@ declare global {
   /** The Widevine module waiting for the user's consent to download and accept. */
   type ModuleConsent = { version: string; browserCopy: string | null }
   type CustomList = { id: string; title: string; total: number; hasItem: boolean }
+  type TrackerScope = 'profile' | 'account'
   type TrackerAccountStatus = {
     connected: boolean
     user: string | null
@@ -266,6 +268,9 @@ declare global {
     redirectUri: string
   }
   type TrackerStatus = {
+    scope: TrackerScope
+    isPrimary: boolean
+    canManageAccounts: boolean
     anilist: TrackerAccountStatus
     mal: TrackerAccountStatus
   }

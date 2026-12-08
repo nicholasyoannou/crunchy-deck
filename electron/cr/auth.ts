@@ -9,6 +9,9 @@ import { sealSecretString, unsealSecretString } from './offlineVault.js'
 interface Persisted {
   refresh_token: string
   account_id: string
+  profile_id?: string
+  is_primary?: boolean
+  primary_profile_id?: string
 }
 interface TokenState extends Persisted {
   access_token: string
@@ -16,15 +19,62 @@ interface TokenState extends Persisted {
   country?: string
 }
 
+export interface ActiveProfileContext {
+  profileId: string
+  isPrimary: boolean
+  primaryProfileId: string | null
+}
+
 let state: TokenState | null = null
+let cachedProfiles: Profile[] | null = null
+let lastProfileCtx: ActiveProfileContext | null = null
 
 function sessionFile() {
   return path.join(app.getPath('userData'), 'session.bin')
 }
 
 function persist(refresh_token: string, account_id: string) {
-  const json = JSON.stringify({ refresh_token, account_id } satisfies Persisted)
+  const payload: Persisted = {
+    refresh_token,
+    account_id,
+    ...(lastProfileCtx
+      ? {
+          profile_id: lastProfileCtx.profileId,
+          is_primary: lastProfileCtx.isPrimary,
+          primary_profile_id: lastProfileCtx.primaryProfileId ?? undefined
+        }
+      : {})
+  }
+  const json = JSON.stringify(payload)
   writeFileSync(sessionFile(), sealSecretString(json, safeStorage), { mode: 0o600 })
+}
+
+function decodeJwtProfileId(token?: string): string | null {
+  try {
+    if (!token) return null
+    const part = token.split('.')[1]
+    if (!part) return null
+    const payload = JSON.parse(Buffer.from(part, 'base64url').toString('utf8'))
+    return typeof payload?.profile_id === 'string' && payload.profile_id ? payload.profile_id : null
+  } catch {
+    return null
+  }
+}
+
+function updateProfileContextFromList(profiles: Profile[], selectedIdOverride?: string) {
+  if (!profiles.length) return
+  const primary = profiles.find((p) => p.is_primary) ?? profiles[0]
+  const selected =
+    (selectedIdOverride ? profiles.find((p) => p.profile_id === selectedIdOverride) : null) ??
+    profiles.find((p) => p.is_selected) ??
+    primary
+  if (!selected?.profile_id) return
+  lastProfileCtx = {
+    profileId: selected.profile_id,
+    isPrimary: !!selected.is_primary,
+    primaryProfileId: primary?.profile_id ?? selected.profile_id
+  }
+  if (state) persist(state.refresh_token, state.account_id)
 }
 
 function loadPersisted(): Persisted | null {
@@ -34,6 +84,13 @@ function loadPersisted(): Persisted | null {
     const unsealed = unsealSecretString(buf, safeStorage)
     if (!unsealed) return null
     const parsed = JSON.parse(unsealed.text) as Persisted
+    if (parsed?.profile_id && !lastProfileCtx) {
+      lastProfileCtx = {
+        profileId: parsed.profile_id,
+        isPrimary: !!parsed.is_primary,
+        primaryProfileId: parsed.primary_profile_id ?? (parsed.is_primary ? parsed.profile_id : null)
+      }
+    }
     if (unsealed.needsReseal && parsed?.refresh_token && parsed?.account_id) {
       persist(parsed.refresh_token, parsed.account_id)
     }
@@ -107,7 +164,32 @@ export async function getProfiles(): Promise<{ profiles: Profile[]; maxProfiles:
   const token = await accessToken()
   const res: any = await crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token })
   const profiles: Profile[] = res?.profiles ?? []
+  cachedProfiles = profiles
+  updateProfileContextFromList(profiles)
   return { profiles, maxProfiles: Number(res?.max_profiles) || profiles.length }
+}
+
+/** Resolves the active profile ID and whether it is the account's main (primary) profile. */
+export async function getActiveProfileContext(forceRefresh = false): Promise<ActiveProfileContext | null> {
+  if (!forceRefresh && cachedProfiles?.length) {
+    updateProfileContextFromList(cachedProfiles)
+    if (lastProfileCtx) return lastProfileCtx
+  }
+  try {
+    await getProfiles()
+    if (lastProfileCtx) return lastProfileCtx
+  } catch {
+    /* offline or unauthenticated — fall back to last persisted context or JWT claim */
+  }
+  if (!lastProfileCtx) {
+    loadPersisted()
+  }
+  if (lastProfileCtx) return lastProfileCtx
+  const jwtPid = decodeJwtProfileId(state?.access_token)
+  if (jwtPid) {
+    return { profileId: jwtPid, isPrimary: false, primaryProfileId: null }
+  }
+  return null
 }
 
 // Adds a profile (POST /accounts/v1/me/multiprofile), as the Crunchyroll apps do from "Who's watching?".
@@ -248,6 +330,17 @@ export async function switchProfile(profile_id: string, passToken?: string) {
     form: { refresh_token: state.refresh_token, grant_type: 'refresh_token_profile_id', profile_id, scope: 'offline_access' }
   })
   adoptToken(json)
+  if (cachedProfiles?.length) {
+    cachedProfiles = cachedProfiles.map((p) => ({ ...p, is_selected: p.profile_id === profile_id }))
+    updateProfileContextFromList(cachedProfiles, profile_id)
+  } else {
+    lastProfileCtx = {
+      profileId: profile_id,
+      isPrimary: lastProfileCtx?.primaryProfileId ? lastProfileCtx.primaryProfileId === profile_id : false,
+      primaryProfileId: lastProfileCtx?.primaryProfileId ?? null
+    }
+    persist(state.refresh_token, state.account_id)
+  }
   invalidateSeriesCaches()
   return { profile_id, account_id: state.account_id }
 }
@@ -302,6 +395,8 @@ export async function status() {
 
 export function logout() {
   state = null
+  cachedProfiles = null
+  lastProfileCtx = null
   try {
     rmSync(sessionFile(), { force: true })
   } catch {

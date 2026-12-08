@@ -30,6 +30,7 @@ import {
 } from './cr/lists.js'
 import {
   getTrackerStatus,
+  setTrackerScope,
   phoneLinkUrl,
   cancelPhonePairing,
   pairAniList,
@@ -41,7 +42,8 @@ import {
   resolveSeriesTracker,
   toggleTrackSeries,
   syncTrackerEpisode,
-  type EpisodeSyncContext
+  type EpisodeSyncContext,
+  type TrackerScope
 } from './cr/trackers.js'
 import { loadBrowse, type BrowseOpts } from './cr/browse.js'
 import { loadCategories } from './cr/categories.js'
@@ -157,6 +159,7 @@ export function registerIpc() {
     wrap(() => renameCustomList(listId, title))
   )
   ipcMain.handle('trackers:status', () => wrap(() => getTrackerStatus()))
+  ipcMain.handle('trackers:setScope', (_e, { scope }: { scope: TrackerScope }) => wrap(() => setTrackerScope(scope)))
   ipcMain.handle('trackers:pairAniList', (_e, { clientId, viaPhone }: { clientId?: string; viaPhone?: boolean }) =>
     wrap(() => pairAniList(clientId, viaPhone))
   )

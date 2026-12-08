@@ -7,6 +7,16 @@ import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { getSyncQueue } from './syncQueue.js'
 import { sealSecretString, unsealSecretString } from './offlineVault.js'
+import { getActiveProfileContext } from './auth.js'
+import {
+  emptyTrackerStore,
+  parseTrackerStore,
+  resolveBucket,
+  switchTrackerScope,
+  type TrackerBucket,
+  type TrackerScope,
+  type TrackerStoreData
+} from './trackerStore.js'
 import {
   fetchFranchiseGraph,
   formatAniListDate,
@@ -18,7 +28,7 @@ import {
   type ResolvedEpisodeTarget
 } from './trackerMapper.js'
 
-export { normalizeTitle, type EpisodeSyncContext }
+export { normalizeTitle, type EpisodeSyncContext, type TrackerScope }
 
 // Resolves Crunchyroll series to AniList and MyAnimeList entries via AniList's public GraphQL API,
 // caches full franchise relation graphs locally (seasons, split cours, movies, specials, Ep 0s),
@@ -78,33 +88,6 @@ interface CachedMatch {
   offlineError?: boolean
 }
 
-interface TrackedAniListEntry {
-  anilistId: number
-  lastEp?: number
-  lastEpByMedia?: Record<string, number>
-  seriesTitle?: string
-}
-
-interface TrackedMalEntry {
-  malId: number
-  lastEp?: number
-  lastEpByMedia?: Record<string, number>
-  seriesTitle?: string
-}
-
-interface TrackerConfig {
-  anilistClientId?: string
-  anilistToken?: string
-  anilistUser?: string
-  malClientId?: string
-  malToken?: string
-  malRefreshToken?: string
-  malExpiresAt?: number
-  malUser?: string
-  trackedAniList: Record<string, TrackedAniListEntry>
-  trackedMal: Record<string, TrackedMalEntry>
-}
-
 const cacheFile = () => path.join(app.getPath('userData'), 'tracker-ids.json')
 const configFile = () => path.join(app.getPath('userData'), 'trackers.bin')
 
@@ -124,47 +107,54 @@ function writeCache(cache: Record<string, CachedMatch>) {
   }
 }
 
-function readConfig(): TrackerConfig {
-  const empty: TrackerConfig = { trackedAniList: {}, trackedMal: {} }
+function readStore(): TrackerStoreData {
   try {
-    if (!existsSync(configFile())) return empty
+    if (!existsSync(configFile())) return emptyTrackerStore()
     const buf = readFileSync(configFile())
     const unsealed = unsealSecretString(buf, safeStorage)
-    if (!unsealed) return empty
+    if (!unsealed) return emptyTrackerStore()
     const parsed = JSON.parse(unsealed.text)
-    const cfg: TrackerConfig = {
-      anilistClientId: parsed.anilistClientId,
-      anilistToken: parsed.anilistToken,
-      anilistUser: parsed.anilistUser,
-      malClientId: parsed.malClientId,
-      malToken: parsed.malToken,
-      malRefreshToken: parsed.malRefreshToken,
-      malExpiresAt: parsed.malExpiresAt,
-      malUser: parsed.malUser,
-      trackedAniList: parsed.trackedAniList ?? {},
-      trackedMal: parsed.trackedMal ?? {}
-    }
-    if (unsealed.needsReseal) writeConfig(cfg)
-    return cfg
+    const { store, migrated } = parseTrackerStore(parsed)
+    if (unsealed.needsReseal || migrated) writeStore(store)
+    return store
   } catch {
-    return empty
+    return emptyTrackerStore()
   }
 }
 
-function writeConfig(cfg: TrackerConfig) {
+function writeStore(store: TrackerStoreData) {
   try {
-    const json = JSON.stringify(cfg)
+    const json = JSON.stringify(store)
     writeFileSync(configFile(), sealSecretString(json, safeStorage), { mode: 0o600 })
   } catch {
     /* ignore */
   }
 }
 
-function effectiveAniListClientId(cfg: TrackerConfig, override?: string): string {
+async function loadActive(overrideProfileId?: string) {
+  const ctx = await getActiveProfileContext()
+  const store = readStore()
+  const { bucket, mutated } = resolveBucket(store, {
+    profileId: ctx?.profileId,
+    primaryProfileId: ctx?.primaryProfileId,
+    overrideProfileId
+  })
+  if (mutated) writeStore(store)
+  const canManageAccounts = store.scope === 'profile' || !!ctx?.isPrimary
+  return { store, bucket, ctx, canManageAccounts }
+}
+
+function assertCanManageAccounts(canManageAccounts: boolean) {
+  if (!canManageAccounts) {
+    throw new Error('Tracking accounts are shared across the account and managed from the main profile.')
+  }
+}
+
+function effectiveAniListClientId(cfg: TrackerBucket, override?: string): string {
   return (override?.trim() || cfg.anilistClientId || DEFAULT_ANILIST_CLIENT_ID).trim()
 }
 
-function effectiveMalClientId(cfg: TrackerConfig, override?: string): string {
+function effectiveMalClientId(cfg: TrackerBucket, override?: string): string {
   return (override?.trim() || cfg.malClientId || DEFAULT_MAL_CLIENT_ID).trim()
 }
 
@@ -324,7 +314,7 @@ async function anilistQuery<T = any>(query: string, variables: Record<string, un
   return body.data as T
 }
 
-async function refreshMalToken(cfg: TrackerConfig): Promise<string | null> {
+async function refreshMalToken(store: TrackerStoreData, cfg: TrackerBucket): Promise<string | null> {
   const cid = effectiveMalClientId(cfg)
   if (!cfg.malRefreshToken || !cid) return null
   try {
@@ -350,7 +340,7 @@ async function refreshMalToken(cfg: TrackerConfig): Promise<string | null> {
         delete cfg.malRefreshToken
         delete cfg.malExpiresAt
         delete cfg.malUser
-        writeConfig(cfg)
+        writeStore(store)
       }
       return null
     }
@@ -358,18 +348,18 @@ async function refreshMalToken(cfg: TrackerConfig): Promise<string | null> {
     cfg.malToken = body.access_token
     if (body.refresh_token) cfg.malRefreshToken = body.refresh_token
     if (body.expires_in) cfg.malExpiresAt = Date.now() + body.expires_in * 1000
-    writeConfig(cfg)
+    writeStore(store)
     return body.access_token
   } catch {
     return null
   }
 }
 
-async function malAuthedFetch(cfg: TrackerConfig, url: string, init: RequestInit): Promise<Response | null> {
+async function malAuthedFetch(store: TrackerStoreData, cfg: TrackerBucket, url: string, init: RequestInit): Promise<Response | null> {
   let token = cfg.malToken
   if (!token) return null
   if (cfg.malExpiresAt && Date.now() >= cfg.malExpiresAt - 300_000) {
-    const refreshed = await refreshMalToken(cfg)
+    const refreshed = await refreshMalToken(store, cfg)
     if (refreshed) token = refreshed
     else if (!cfg.malToken) return null
   }
@@ -381,7 +371,7 @@ async function malAuthedFetch(cfg: TrackerConfig, url: string, init: RequestInit
     })
   let res = await send(token)
   if (res.status === 401) {
-    const refreshed = await refreshMalToken(cfg)
+    const refreshed = await refreshMalToken(store, cfg)
     if (refreshed) res = await send(refreshed)
   }
   return res
@@ -415,8 +405,11 @@ async function lookupIds(seriesId: string, title: string): Promise<CachedMatch> 
 }
 
 export async function getTrackerStatus() {
-  const cfg = readConfig()
+  const { store, bucket: cfg, ctx, canManageAccounts } = await loadActive()
   return {
+    scope: store.scope,
+    isPrimary: !!ctx?.isPrimary,
+    canManageAccounts,
     anilist: {
       connected: !!cfg.anilistToken,
       user: cfg.anilistUser ?? null,
@@ -432,12 +425,25 @@ export async function getTrackerStatus() {
   }
 }
 
+export async function setTrackerScope(scope: TrackerScope) {
+  const ctx = await getActiveProfileContext(true)
+  if (!ctx?.isPrimary) {
+    throw new Error('Only the main profile can change tracking scope.')
+  }
+  const store = readStore()
+  if (switchTrackerScope(store, scope === 'account' ? 'account' : 'profile', ctx.primaryProfileId || ctx.profileId)) {
+    writeStore(store)
+  }
+  return getTrackerStatus()
+}
+
 export async function pairAniList(clientId?: string, viaPhone = false) {
-  const cfg = readConfig()
+  const { store, bucket: cfg, canManageAccounts } = await loadActive()
+  assertCanManageAccounts(canManageAccounts)
   const cid = effectiveAniListClientId(cfg, clientId)
   if (!cid) throw new Error('Enter your AniList Client ID first.')
   cfg.anilistClientId = cid
-  writeConfig(cfg)
+  writeStore(store)
 
   const authUrl = `https://anilist.co/api/v2/oauth/authorize?client_id=${encodeURIComponent(cid)}&response_type=token`
   const redirected = await (viaPhone ? phoneCapture : windowCapture)(authUrl, 'Pair AniList')
@@ -450,26 +456,30 @@ export async function pairAniList(clientId?: string, viaPhone = false) {
 export async function connectAniListToken(token: string) {
   const trimmed = token.trim()
   if (!trimmed) throw new Error('Token is required')
+  const { canManageAccounts } = await loadActive()
+  assertCanManageAccounts(canManageAccounts)
   const data = await anilistQuery<{ Viewer?: { name?: string } }>('query { Viewer { name } }', {}, trimmed)
   const user = data?.Viewer?.name
   if (!user) throw new Error('Could not verify AniList token')
-  const cfg = readConfig()
-  cfg.anilistToken = trimmed
-  cfg.anilistUser = user
-  writeConfig(cfg)
+  const latest = await loadActive()
+  assertCanManageAccounts(latest.canManageAccounts)
+  latest.bucket.anilistToken = trimmed
+  latest.bucket.anilistUser = user
+  writeStore(latest.store)
   return {
     connected: true,
     user,
-    clientId: effectiveAniListClientId(cfg),
+    clientId: effectiveAniListClientId(latest.bucket),
     redirectUri: ANILIST_REDIRECT_URI
   }
 }
 
 export async function disconnectAniList() {
-  const cfg = readConfig()
+  const { store, bucket: cfg, canManageAccounts } = await loadActive()
+  assertCanManageAccounts(canManageAccounts)
   delete cfg.anilistToken
   delete cfg.anilistUser
-  writeConfig(cfg)
+  writeStore(store)
   return {
     connected: false,
     user: null,
@@ -479,11 +489,12 @@ export async function disconnectAniList() {
 }
 
 export async function pairMal(clientId?: string, viaPhone = false) {
-  const cfg = readConfig()
+  const { store, bucket: cfg, canManageAccounts } = await loadActive()
+  assertCanManageAccounts(canManageAccounts)
   const cid = effectiveMalClientId(cfg, clientId)
   if (!cid) throw new Error('Enter your MyAnimeList Client ID first.')
   cfg.malClientId = cid
-  writeConfig(cfg)
+  writeStore(store)
 
   const codeVerifier = createPkceVerifier()
   const authUrl =
@@ -514,16 +525,18 @@ export async function pairMal(clientId?: string, viaPhone = false) {
   if (!body.access_token) throw new Error('MyAnimeList token exchange did not return an access token.')
 
   const verified = await connectMalToken(body.access_token)
-  const latest = readConfig()
-  if (body.refresh_token) latest.malRefreshToken = body.refresh_token
-  if (body.expires_in) latest.malExpiresAt = Date.now() + body.expires_in * 1000
-  writeConfig(latest)
+  const latest = await loadActive()
+  if (body.refresh_token) latest.bucket.malRefreshToken = body.refresh_token
+  if (body.expires_in) latest.bucket.malExpiresAt = Date.now() + body.expires_in * 1000
+  writeStore(latest.store)
   return verified
 }
 
 export async function connectMalToken(token: string) {
   const trimmed = token.trim()
   if (!trimmed) throw new Error('Token is required')
+  const { canManageAccounts } = await loadActive()
+  assertCanManageAccounts(canManageAccounts)
   const res = await fetch(`${MAL_API}/users/@me`, {
     headers: { Authorization: `Bearer ${trimmed}`, Accept: 'application/json' },
     signal: AbortSignal.timeout(12_000)
@@ -532,25 +545,27 @@ export async function connectMalToken(token: string) {
   const body = (await res.json()) as { name?: string }
   const user = body?.name
   if (!user) throw new Error('Could not verify MyAnimeList token')
-  const cfg = readConfig()
-  cfg.malToken = trimmed
-  cfg.malUser = user
-  writeConfig(cfg)
+  const latest = await loadActive()
+  assertCanManageAccounts(latest.canManageAccounts)
+  latest.bucket.malToken = trimmed
+  latest.bucket.malUser = user
+  writeStore(latest.store)
   return {
     connected: true,
     user,
-    clientId: effectiveMalClientId(cfg),
+    clientId: effectiveMalClientId(latest.bucket),
     redirectUri: MAL_REDIRECT_URI
   }
 }
 
 export async function disconnectMal() {
-  const cfg = readConfig()
+  const { store, bucket: cfg, canManageAccounts } = await loadActive()
+  assertCanManageAccounts(canManageAccounts)
   delete cfg.malToken
   delete cfg.malRefreshToken
   delete cfg.malExpiresAt
   delete cfg.malUser
-  writeConfig(cfg)
+  writeStore(store)
   return {
     connected: false,
     user: null,
@@ -560,7 +575,7 @@ export async function disconnectMal() {
 }
 
 export async function resolveSeriesTracker(seriesId: string, title: string): Promise<TrackerSeriesInfo> {
-  const cfg = readConfig()
+  const { bucket: cfg } = await loadActive()
   const match = await lookupIds(seriesId, title)
   return {
     seriesId,
@@ -581,7 +596,7 @@ export async function toggleTrackSeries(
   seriesId: string,
   title: string
 ): Promise<TrackerSeriesInfo> {
-  const cfg = readConfig()
+  const { store, bucket: cfg } = await loadActive()
   const match = await lookupIds(seriesId, title)
   if (provider === 'anilist') {
     if (cfg.trackedAniList[seriesId]) {
@@ -604,7 +619,7 @@ export async function toggleTrackSeries(
     } else if (match.malId) {
       cfg.trackedMal[seriesId] = { malId: match.malId, seriesTitle: title }
       if (cfg.malToken) {
-        await malAuthedFetch(cfg, `${MAL_API}/anime/${match.malId}/my_list_status`, {
+        await malAuthedFetch(store, cfg, `${MAL_API}/anime/${match.malId}/my_list_status`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ status: 'watching' }).toString()
@@ -612,7 +627,7 @@ export async function toggleTrackSeries(
       }
     }
   }
-  writeConfig(cfg)
+  writeStore(store)
   return resolveSeriesTracker(seriesId, title)
 }
 
@@ -640,7 +655,7 @@ export async function pushTrackerEpisodeNow(
 ): Promise<boolean> {
   const ctx = toSyncContext(ctxOrSeriesId, episodeNumber)
   if (!ctx.seriesId) return true
-  const cfg = readConfig()
+  const { store, bucket: cfg } = await loadActive(ctx.profileId)
   const al = cfg.trackedAniList[ctx.seriesId]
   const mal = cfg.trackedMal[ctx.seriesId]
   if (!al && !mal) return true
@@ -709,7 +724,7 @@ export async function pushTrackerEpisodeNow(
         )
         recordLastEp(al, al.anilistId, target.anilistId, target.episode)
         if (seriesTitle && !al.seriesTitle) al.seriesTitle = seriesTitle
-        writeConfig(cfg)
+        writeStore(store)
       } catch {
         allOk = false
       }
@@ -728,7 +743,7 @@ export async function pushTrackerEpisodeNow(
         const setStart = target.episode === 1 || (target.isCompleted && prevEp === 0 && (target.totalEpisodes ?? 1) <= 1)
         if (setStart) params.set('start_date', malDate)
         if (target.isCompleted) params.set('finish_date', malDate)
-        const res = await malAuthedFetch(cfg, `${MAL_API}/anime/${target.malId}/my_list_status`, {
+        const res = await malAuthedFetch(store, cfg, `${MAL_API}/anime/${target.malId}/my_list_status`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: params.toString()
@@ -736,7 +751,7 @@ export async function pushTrackerEpisodeNow(
         if (res?.ok) {
           recordLastEp(mal, mal.malId, target.malId, target.episode)
           if (seriesTitle && !mal.seriesTitle) mal.seriesTitle = seriesTitle
-          writeConfig(cfg)
+          writeStore(store)
         } else {
           allOk = false
         }
@@ -755,6 +770,10 @@ export async function syncTrackerEpisode(
 ): Promise<void> {
   const ctx = toSyncContext(ctxOrSeriesId, episodeNumber)
   if (!ctx.seriesId) return
+  if (!ctx.profileId) {
+    const active = await getActiveProfileContext()
+    if (active?.profileId) ctx.profileId = active.profileId
+  }
   if (!(typeof ctx.watchedAt === 'number' && ctx.watchedAt > 0)) {
     ctx.watchedAt = Date.now()
   }

@@ -53,6 +53,8 @@ export interface EpisodeSyncContext {
   durationMs?: number | null
   isClip?: boolean
   isMovie?: boolean
+  /** Crunchyroll profile ID active when this episode was watched (for per-profile tracker scoping). */
+  profileId?: string
   /** Unix ms timestamp when the episode was actually watched (used for AL/MAL dates). */
   watchedAt?: number
 }

@@ -138,6 +138,7 @@ contextBridge.exposeInMainWorld('cr', {
   },
   trackers: {
     status: () => ipcRenderer.invoke('trackers:status'),
+    setScope: (scope: 'profile' | 'account') => ipcRenderer.invoke('trackers:setScope', { scope }),
     pairAniList: (clientId?: string, viaPhone?: boolean) => ipcRenderer.invoke('trackers:pairAniList', { clientId, viaPhone }),
     connectAniList: (token: string) => ipcRenderer.invoke('trackers:connectAniList', { token }),
     disconnectAniList: () => ipcRenderer.invoke('trackers:disconnectAniList'),

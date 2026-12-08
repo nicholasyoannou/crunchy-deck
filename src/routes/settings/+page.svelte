@@ -56,7 +56,7 @@
     { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style'] },
     { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
     { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back / forward buttons', 'Previous / next episode buttons'] },
-    { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList', 'MyAnimeList', 'Link from your phone with a QR code'] },
+    { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList & MyAnimeList', 'Per-profile or whole-account scope', 'Link from your phone with a QR code'] },
     { id: 'updates', label: 'Updates', icon: 'refresh', points: ['Current version', 'Stable or Dev channel', 'Check for updates'] },
     { id: 'about', label: 'About', icon: 'info-circle', points: ['What Crunchy Deck is', 'Contributors', 'Projects it builds on', 'Credits'] }
   ]
@@ -426,6 +426,9 @@
 
   // --- trackers (AniList / MyAnimeList) ---
   let trackers = $state<TrackerStatus>({
+    scope: 'profile',
+    isPrimary: false,
+    canManageAccounts: true,
     anilist: { connected: false, user: null, clientId: '', redirectUri: 'https://nicholasyoannou.github.io/crunchy-deck/oauth.html' },
     mal: { connected: false, user: null, clientId: '', redirectUri: 'https://nicholasyoannou.github.io/crunchy-deck/oauth.html' }
   })
@@ -435,6 +438,28 @@
   let trackerToken = $state('')
   let trackerBusy = $state(false)
   let trackerError = $state('')
+
+  async function setTrackerScopeChoice(scope: TrackerScope) {
+    if (trackerBusy || !trackers.isPrimary || trackers.scope === scope) return
+    trackerBusy = true
+    trackerError = ''
+    trackerForm = null
+    const res = await window.cr.trackers.setScope(scope)
+    trackerBusy = false
+    if (res.ok) {
+      trackers = res.data
+    } else {
+      trackerError = res.error
+    }
+  }
+
+  $effect(() => {
+    if (section?.id === 'tracking' && typeof window !== 'undefined' && window.cr?.trackers?.status) {
+      window.cr.trackers.status().then((r) => {
+        if (r?.ok) trackers = r.data
+      })
+    }
+  })
 
   async function startTrackerPair(provider: 'anilist' | 'mal') {
     if (trackerBusy) return
@@ -1238,8 +1263,51 @@
         </p>
       </section>
       {:else if section.id === 'tracking'}
-      <section>
+      <section class="space-y-4">
+        {#if trackers.isPrimary}
+          <div class="rounded-card bg-surface-1 p-4 text-sm">
+            <div class="mb-2.5 flex items-center justify-between gap-3">
+              <div>
+                <div class="font-bold text-white/90">Tracking scope</div>
+                <div class="text-xs text-white/45">
+                  {trackers.scope === 'account'
+                    ? 'All profiles share the same AniList and MyAnimeList accounts.'
+                    : 'Each profile links its own AniList and MyAnimeList accounts.'}
+                </div>
+              </div>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <button
+                id="tracker-scope-profile"
+                data-focusable
+                data-focus-self
+                disabled={trackerBusy}
+                onclick={() => setTrackerScopeChoice('profile')}
+                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {trackers.scope === 'profile'
+                  ? 'bg-brand text-black'
+                  : 'bg-surface-2 text-white/80'}"
+              >Per profile</button>
+              <button
+                id="tracker-scope-account"
+                data-focusable
+                data-focus-self
+                disabled={trackerBusy}
+                onclick={() => setTrackerScopeChoice('account')}
+                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {trackers.scope === 'account'
+                  ? 'bg-brand text-black'
+                  : 'bg-surface-2 text-white/80'}"
+              >Whole account</button>
+            </div>
+          </div>
+        {/if}
+
         <div class="space-y-3 rounded-card bg-surface-1 p-4 text-sm">
+          {#if !trackers.canManageAccounts}
+            <p class="rounded-md bg-white/[0.04] px-3 py-2 text-xs text-white/55">
+              Whole-account tracking is enabled. Connected tracker accounts are managed from the main profile.
+            </p>
+          {/if}
+
           <div class="flex items-center justify-between gap-3">
             <div class="flex min-w-0 items-center gap-3">
               <TrackerIcon provider="anilist" size="md" />
@@ -1250,24 +1318,26 @@
                 </div>
               </div>
             </div>
-            {#if trackers.anilist.connected}
-              <button
-                id="tracker-al-disconnect"
-                data-focusable
-                data-focus-self
-                disabled={trackerBusy}
-                onclick={() => disconnectTracker('anilist')}
-                class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/80 outline-none transition select:ring-2 select:ring-brand"
-              >Disconnect</button>
-            {:else}
-              <button
-                id="tracker-al-connect"
-                data-focusable
-                data-focus-self
-                disabled={trackerBusy}
-                onclick={() => startTrackerPair('anilist')}
-                class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
-              >{trackerForm === 'anilist' ? 'Cancel' : 'Pair'}</button>
+            {#if trackers.canManageAccounts}
+              {#if trackers.anilist.connected}
+                <button
+                  id="tracker-al-disconnect"
+                  data-focusable
+                  data-focus-self
+                  disabled={trackerBusy}
+                  onclick={() => disconnectTracker('anilist')}
+                  class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/80 outline-none transition select:ring-2 select:ring-brand"
+                >Disconnect</button>
+              {:else}
+                <button
+                  id="tracker-al-connect"
+                  data-focusable
+                  data-focus-self
+                  disabled={trackerBusy}
+                  onclick={() => startTrackerPair('anilist')}
+                  class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
+                >{trackerForm === 'anilist' ? 'Cancel' : 'Pair'}</button>
+              {/if}
             {/if}
           </div>
 
@@ -1281,24 +1351,26 @@
                 </div>
               </div>
             </div>
-            {#if trackers.mal.connected}
-              <button
-                id="tracker-mal-disconnect"
-                data-focusable
-                data-focus-self
-                disabled={trackerBusy}
-                onclick={() => disconnectTracker('mal')}
-                class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/80 outline-none transition select:ring-2 select:ring-brand"
-              >Disconnect</button>
-            {:else}
-              <button
-                id="tracker-mal-connect"
-                data-focusable
-                data-focus-self
-                disabled={trackerBusy}
-                onclick={() => startTrackerPair('mal')}
-                class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
-              >{trackerForm === 'mal' ? 'Cancel' : 'Pair'}</button>
+            {#if trackers.canManageAccounts}
+              {#if trackers.mal.connected}
+                <button
+                  id="tracker-mal-disconnect"
+                  data-focusable
+                  data-focus-self
+                  disabled={trackerBusy}
+                  onclick={() => disconnectTracker('mal')}
+                  class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/80 outline-none transition select:ring-2 select:ring-brand"
+                >Disconnect</button>
+              {:else}
+                <button
+                  id="tracker-mal-connect"
+                  data-focusable
+                  data-focus-self
+                  disabled={trackerBusy}
+                  onclick={() => startTrackerPair('mal')}
+                  class="rounded bg-surface-2 px-3 py-1.5 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
+                >{trackerForm === 'mal' ? 'Cancel' : 'Pair'}</button>
+              {/if}
             {/if}
           </div>
 
