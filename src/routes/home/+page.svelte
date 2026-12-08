@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy, tick } from 'svelte'
   import { goto } from '$app/navigation'
   import type { CrBanner, CrRowDescriptor } from '$lib/api/types'
-  import { getHome } from '$lib/api/homeStore'
+  import { getHome, getHomeState, saveHomeState } from '$lib/api/homeStore'
   import { authGuard } from '$lib/api/guard'
   import Row from '$lib/ui/Row.svelte'
   import HeroBanner from '$lib/ui/HeroBanner.svelte'
@@ -18,6 +18,8 @@
   let error = $state('')
   let scroller: HTMLElement | undefined = $state()
   let sentinel: HTMLElement | undefined = $state()
+  let lastFocusedId: string | null = null
+  let restoreTimer: ReturnType<typeof setTimeout> | null = null
 
   const visibleRows = $derived(rows.slice(0, visibleCount))
   const hasMore = $derived(visibleCount < rows.length)
@@ -25,6 +27,26 @@
   function loadMoreRows() {
     if (visibleCount < rows.length) {
       visibleCount = Math.min(rows.length, visibleCount + ROW_BATCH)
+    }
+  }
+
+  function persistState() {
+    if (phase !== 'ready' || !scroller) return
+    saveHomeState({
+      scrollTop: scroller.scrollTop,
+      visibleCount,
+      focusedId: lastFocusedId
+    })
+  }
+
+  function restoreFocusTarget(id: string, attemptsLeft = 10) {
+    const el = document.getElementById(id)
+    if (el) {
+      el.focus({ preventScroll: true })
+      return
+    }
+    if (attemptsLeft > 0) {
+      restoreTimer = setTimeout(() => restoreFocusTarget(id, attemptsLeft - 1), 40)
     }
   }
 
@@ -46,12 +68,30 @@
       error = r.error
       return
     }
+    const saved = getHomeState()
     banners = r.banners
     rows = r.rows
-    visibleCount = Math.min(r.rows.length, INITIAL_ROWS)
+    visibleCount = Math.min(r.rows.length, Math.max(INITIAL_ROWS, saved?.visibleCount ?? INITIAL_ROWS))
+    lastFocusedId = saved?.focusedId ?? null
     phase = 'ready'
-    // Leave focus on nothing so the hero carousel auto-advances. The first D-pad press resolves by
-    // intent (commands.ts homeIntent): up -> hero, down -> Continue Watching, left -> menu.
+
+    if (saved && (saved.scrollTop > 0 || saved.focusedId)) {
+      await tick()
+      if (scroller && saved.scrollTop > 0) scroller.scrollTop = saved.scrollTop
+      if (saved.focusedId) {
+        requestAnimationFrame(() => {
+          if (scroller && saved.scrollTop > 0) scroller.scrollTop = saved.scrollTop
+          restoreFocusTarget(saved.focusedId!)
+        })
+      }
+    }
+    // Fresh launch (no saved state): leave focus on nothing so the hero carousel auto-advances.
+    // The first D-pad press resolves by intent (commands.ts homeIntent).
+  })
+
+  onDestroy(() => {
+    if (restoreTimer) clearTimeout(restoreTimer)
+    persistState()
   })
 
   // Reveal the next batch of rows as the user scrolls or D-pads near the bottom of the feed.
@@ -69,6 +109,9 @@
 
   function onFocusIn(e: FocusEvent) {
     const target = e.target as HTMLElement | null
+    if (target?.id && target.id !== 'app-content') {
+      lastFocusedId = target.id
+    }
     const m = /^r(\d+)i/.exec(target?.id ?? '')
     if (m && Number(m[1]) >= visibleCount - 2) loadMoreRows()
   }
@@ -97,7 +140,7 @@
     {/each}
   </div>
 {:else}
-  <div bind:this={scroller} onfocusin={onFocusIn} class="h-screen overflow-y-auto">
+  <div bind:this={scroller} onfocusin={onFocusIn} onscroll={persistState} class="h-screen overflow-y-auto">
     <HeroBanner {banners} />
     <div class="px-10 pb-10">
       {#each visibleRows as row, i (row.title + (row.link ?? ''))}
