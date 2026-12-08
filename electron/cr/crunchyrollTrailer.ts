@@ -130,6 +130,8 @@ export async function fetchCrunchyrollYoutubeTrailer(seriesTitle: string): Promi
   site: 'youtube'
   url: string
   thumbnail: string
+  title: string
+  channel: string
 } | null> {
   const trimmed = seriesTitle.trim()
   if (!trimmed) return null
@@ -151,7 +153,9 @@ export async function fetchCrunchyrollYoutubeTrailer(seriesTitle: string): Promi
       id: best.id,
       site: 'youtube',
       url: `https://www.youtube-nocookie.com/embed/${best.id}`,
-      thumbnail: `https://i.ytimg.com/vi/${best.id}/hqdefault.jpg`
+      thumbnail: `https://i.ytimg.com/vi/${best.id}/hqdefault.jpg`,
+      title: best.title,
+      channel: 'Crunchyroll'
     }
   } catch {
     return null

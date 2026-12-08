@@ -6,7 +6,7 @@ import dns from 'node:dns'
 import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type WriteStream } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
-import { TRAILER_COMMANDS, TRAILER_CSS, trailerUiScript, type TrailerCommand } from './trailerUi.js'
+import { TRAILER_COMMANDS, TRAILER_CSS, TRAILER_CLOSE_SIGNAL, trailerUiScript, type TrailerCommand } from './trailerUi.js'
 
 // Prefer IPv4: the Steam runtime / gamescope network namespace often has broken IPv6, so Node's default
 // "try IPv6 first" makes every auth/profiles/home request stall on a timeout -> minute-long launches.
@@ -287,6 +287,8 @@ function createWindow(loadUrl: string) {
       contextIsolation: true,
       nodeIntegration: false,
       devTools: isDev,
+      // Keep the gamepad poller's rAF active even when a fullscreen WebContentsView (trailer) covers the window.
+      backgroundThrottling: false,
       // Shaka fetches CR's DASH manifest/segments + the Widevine license cross-origin from the
       // renderer (all Bearer-authed); CR's media servers don't answer CORS preflights, so disable
       // web security. Safe here: we only ever load our own bundled SvelteKit app, never remote content.
@@ -585,7 +587,7 @@ function initTrailerPlayer(win: BrowserWindow) {
   if (trailerIpcRegistered) return
   trailerIpcRegistered = true
 
-  ipcMain.handle('trailer:open', async (_e, { videoId, title }: { videoId: string; title: string }) => {
+  ipcMain.handle('trailer:open', async (_e, { videoId, title, channel }: { videoId: string; title: string; channel?: string }) => {
     if (!trailerHost || trailerHost.isDestroyed()) return false
     const cleanId = String(videoId ?? '').trim()
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(cleanId)) return false
@@ -604,18 +606,33 @@ function initTrailerPlayer(win: BrowserWindow) {
     view.webContents.setUserAgent(TRAILER_UA)
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     view.webContents.on('will-navigate', (e) => e.preventDefault()) // YouTube's own links stay inert
-    // The app keeps keyboard and controller focus; a tap on the video still reaches our overlay.
-    view.webContents.on('focus', () => trailerHost?.webContents.focus())
+    const refocusHost = () => {
+      setTimeout(() => {
+        if (trailerView === view && trailerHost && !trailerHost.isDestroyed()) {
+          trailerHost.webContents.focus()
+        }
+      }, 0)
+    }
+    // Hand keyboard and controller focus back to the app after load/tap (trailerUi.ts also has a focus-gated gamepad fallback).
+    view.webContents.on('focus', refocusHost)
+    view.webContents.on('console-message', (ev: any, _lvl?: number, legacyMsg?: string) => {
+      const msg = typeof ev?.message === 'string' ? ev.message : legacyMsg
+      if (msg === TRAILER_CLOSE_SIGNAL) destroyTrailerView(true)
+    })
     view.webContents.on('before-input-event', (e, input) => {
       if (input.type === 'keyDown' && (input.key === 'Escape' || input.key === 'Backspace')) {
         e.preventDefault()
         destroyTrailerView(true)
       }
     })
-    view.webContents.on('dom-ready', () => {
-      void view.webContents.insertCSS(TRAILER_CSS)
-      void view.webContents.executeJavaScript(trailerUiScript(String(title ?? '')))
-    })
+    const injectOverlay = () => {
+      if (view.webContents.isDestroyed()) return
+      void view.webContents.insertCSS(TRAILER_CSS).catch(() => {})
+      void view.webContents.executeJavaScript(trailerUiScript(String(title ?? ''), String(channel ?? ''))).catch(() => {})
+      refocusHost()
+    }
+    view.webContents.on('dom-ready', injectOverlay)
+    view.webContents.on('did-finish-load', injectOverlay)
 
     trailerView = view
     trailerHost.contentView.addChildView(view)

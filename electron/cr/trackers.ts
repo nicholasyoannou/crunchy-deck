@@ -72,6 +72,8 @@ export interface SeriesTrailer {
   site: 'youtube'
   url: string
   thumbnail: string | null
+  title?: string | null
+  channel?: string | null
 }
 
 export interface TrackerSeriesInfo {
@@ -88,7 +90,7 @@ export interface TrackerSeriesInfo {
   trailer: SeriesTrailer | null
 }
 
-const TRAILER_CACHE_VERSION = 2
+const TRAILER_CACHE_VERSION = 3
 
 interface CachedMatch {
   anilistId: number | null

@@ -3,6 +3,7 @@ import { writable, get } from 'svelte/store'
 export interface TrailerOverlayState {
   open: boolean
   title: string
+  channel: string
   videoId: string
   url: string
   returnFocusId: string | null
@@ -11,6 +12,7 @@ export interface TrailerOverlayState {
 const CLOSED: TrailerOverlayState = {
   open: false,
   title: '',
+  channel: '',
   videoId: '',
   url: '',
   returnFocusId: null
@@ -20,6 +22,7 @@ export const trailerOverlay = writable<TrailerOverlayState>(CLOSED)
 
 export function openTrailerOverlay(params: {
   title: string
+  channel?: string
   videoId: string
   url: string
   returnFocusId?: string | null
@@ -27,6 +30,7 @@ export function openTrailerOverlay(params: {
   trailerOverlay.set({
     open: true,
     title: params.title,
+    channel: params.channel ?? '',
     videoId: params.videoId,
     url: params.url,
     returnFocusId: params.returnFocusId ?? null

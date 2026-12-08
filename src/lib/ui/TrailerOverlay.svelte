@@ -7,14 +7,14 @@
   const hasNativeView = typeof window !== 'undefined' && !!window.cr?.trailer?.open
 
   $effect(() => {
-    const { open, videoId, title } = $trailerOverlay
+    const { open, videoId, title, channel } = $trailerOverlay
     const api = typeof window !== 'undefined' ? window.cr?.trailer : undefined
     if (!open || !videoId || !api) return
     let active = true
     const offClosed = api.onClosed(() => {
       if (active) closeTrailerOverlay()
     })
-    void api.open(videoId, title)
+    void api.open(videoId, title, channel)
     return () => {
       active = false
       offClosed()

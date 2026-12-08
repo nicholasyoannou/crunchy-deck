@@ -346,10 +346,12 @@
     const t = shownTrailer
     if (!t?.id) return
     const series = $episodeOptions.seriesTitle || seriesInfo?.title || 'Trailer'
-    const title = trailerSeason && seasonTrailer ? trailerSeason.title : series
+    const fallbackTitle = trailerSeason && seasonTrailer ? trailerSeason.title : series
+    const title = t.title?.trim() || fallbackTitle
+    const channel = t.channel?.trim() || ''
     const ret = $episodeOptions.returnFocusId
     closeEpisodeOptions()
-    openTrailerOverlay({ title, videoId: t.id, url: t.url, returnFocusId: ret })
+    openTrailerOverlay({ title, channel, videoId: t.id, url: t.url, returnFocusId: ret })
   }
 
   const rowCls =

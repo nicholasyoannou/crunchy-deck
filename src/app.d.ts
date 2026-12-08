@@ -202,7 +202,7 @@ interface CrBridge {
   }
   trailer?: {
     /** Fullscreen, over the whole window, with our own controls drawn on it. */
-    open(videoId: string, title: string): Promise<boolean>
+    open(videoId: string, title: string, channel?: string): Promise<boolean>
     command(cmd: 'toggle' | 'back' | 'forward' | 'show'): void
     close(): void
     onClosed(cb: () => void): () => void
@@ -302,6 +302,8 @@ declare global {
     site: 'youtube'
     url: string
     thumbnail: string | null
+    title?: string | null
+    channel?: string | null
   }
   type TrackerSeriesInfo = {
     seriesId: string
