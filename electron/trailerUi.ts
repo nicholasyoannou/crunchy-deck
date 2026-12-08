@@ -10,10 +10,10 @@ export const TRAILER_CLOSE_SIGNAL = '__cd_trailer_close__'
 
 export const TRAILER_CSS = `
 /* Hide every sibling of #player (YouTube's #player-controls header, center pause button, "More videos"
-   recommendations, YouTube logo, bottom sheets) and every layer inside #movie_player except video + captions. */
+   recommendations, YouTube logo, bottom sheets) and every layer inside #movie_player except video. */
 body > :not(#player),
 #player > :not(#movie_player),
-#movie_player > :not(.html5-video-container):not(.ytp-caption-window-container) {
+#movie_player > :not(.html5-video-container) {
   display: none !important;
   visibility: hidden !important;
   opacity: 0 !important;
@@ -214,8 +214,16 @@ export function trailerUiScript(title: string, channel = ''): string {
     render()
   }
 
+  let captionsOff = false
   const updateMeta = () => {
     const p = player()
+    if (!captionsOff && p && typeof p.unloadModule === 'function') {
+      try {
+        p.unloadModule('captions')
+        p.unloadModule('cc')
+        captionsOff = true
+      } catch {}
+    }
     const vd = (p && typeof p.getVideoData === 'function') ? p.getVideoData() : null
     const liveTitle = (vd && vd.title ? String(vd.title) : (document.title || '').replace(/\\s*-\\s*YouTube\\s*$/i, '')).trim()
     const liveAuthor = (vd && vd.author ? String(vd.author) : '').trim()

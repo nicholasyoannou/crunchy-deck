@@ -660,7 +660,7 @@ function initTrailerPlayer(win: BrowserWindow) {
     trailerHost.webContents.focus()
     const embedUrl =
       `https://www.youtube-nocookie.com/embed/${encodeURIComponent(cleanId)}` +
-      `?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=1&cc_lang_pref=en&hl=en`
+      `?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=0&hl=en`
     void view.webContents.loadURL(embedUrl, {
       httpReferrer: 'https://nicholasyoannou.github.io/crunchy-deck/',
       userAgent: TRAILER_UA
