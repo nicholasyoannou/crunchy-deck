@@ -3,20 +3,62 @@
   import { trailerOverlay, closeTrailerOverlay } from './trailerOverlay'
   import ButtonGlyph from './ButtonGlyph.svelte'
 
-  const embedUrl = $derived(
+  let slot: HTMLDivElement | undefined = $state()
+
+  const fallbackEmbedUrl = $derived(
     $trailerOverlay.videoId
-      ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent($trailerOverlay.videoId)}?autoplay=1&rel=0&modestbranding=1&playsinline=1`
+      ? `https://www.youtube-nocookie.com/embed/${encodeURIComponent($trailerOverlay.videoId)}?autoplay=1&rel=0&modestbranding=1&playsinline=1&cc_load_policy=1&cc_lang_pref=en&hl=en`
       : ''
   )
 
+  const hasNativeView = typeof window !== 'undefined' && !!window.cr?.trailer?.open
+
+  function readRect(el: HTMLElement) {
+    const r = el.getBoundingClientRect()
+    return { x: r.left, y: r.top, width: r.width, height: r.height }
+  }
+
   $effect(() => {
-    if ($trailerOverlay.open) {
-      requestAnimationFrame(() => document.getElementById('trailer-close')?.focus())
+    if (!$trailerOverlay.open) return
+    requestAnimationFrame(() => document.getElementById('trailer-close')?.focus())
+  })
+
+  // Mount the isolated youtube-nocookie WebContentsView over `slot` when running in Electron.
+  $effect(() => {
+    const open = $trailerOverlay.open
+    const videoId = $trailerOverlay.videoId
+    const el = slot
+    const api = typeof window !== 'undefined' ? window.cr?.trailer : undefined
+    if (!open || !videoId || !el || !api) return
+
+    let active = true
+    const offClosed = api.onClosed(() => {
+      if (active) closeTrailerOverlay()
+    })
+
+    const sendOpen = () => {
+      if (!active || !el) return
+      void api.open(videoId, readRect(el))
+    }
+    // Wait one frame for layout so getBoundingClientRect() is final.
+    const raf = requestAnimationFrame(sendOpen)
+
+    const ro = new ResizeObserver(() => {
+      if (active && el) api.resize(readRect(el))
+    })
+    ro.observe(el)
+
+    return () => {
+      active = false
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+      offClosed()
+      api.close()
     }
   })
 </script>
 
-{#if $trailerOverlay.open && embedUrl}
+{#if $trailerOverlay.open && $trailerOverlay.videoId}
   <div
     id="trailer-overlay"
     class="fixed inset-0 z-[70] flex flex-col bg-black/95"
@@ -46,15 +88,22 @@
     </div>
 
     <div class="min-h-0 flex-1 px-6 pb-6">
-      <div class="h-full w-full overflow-hidden rounded-card bg-black ring-1 ring-white/10">
-        <iframe
-          title={`${$trailerOverlay.title} trailer`}
-          src={embedUrl}
-          class="h-full w-full border-0"
-          allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
-          allowfullscreen
-          referrerpolicy="strict-origin-when-cross-origin"
-        ></iframe>
+      <div
+        bind:this={slot}
+        class="grid h-full w-full place-items-center overflow-hidden rounded-card bg-black ring-1 ring-white/10"
+      >
+        {#if hasNativeView}
+          <div class="h-8 w-8 animate-spin rounded-full border-2 border-white/20 border-t-brand"></div>
+        {:else if fallbackEmbedUrl}
+          <iframe
+            title={`${$trailerOverlay.title} trailer`}
+            src={fallbackEmbedUrl}
+            class="h-full w-full border-0"
+            allow="autoplay; encrypted-media; fullscreen; picture-in-picture"
+            allowfullscreen
+            referrerpolicy="strict-origin-when-cross-origin"
+          ></iframe>
+        {/if}
       </div>
     </div>
   </div>

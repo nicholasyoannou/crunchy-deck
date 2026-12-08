@@ -152,5 +152,16 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('trackers:toggleSeries', { provider, seriesId, title }),
     syncEpisode: (seriesId: string, episodeNumber: number | null, meta?: Record<string, unknown>) =>
       ipcRenderer.invoke('trackers:syncEpisode', { seriesId, episodeNumber, meta })
+  },
+  trailer: {
+    open: (videoId: string, rect: { x: number; y: number; width: number; height: number }) =>
+      ipcRenderer.invoke('trailer:open', { videoId, rect }),
+    resize: (rect: { x: number; y: number; width: number; height: number }) => ipcRenderer.send('trailer:resize', rect),
+    close: () => ipcRenderer.send('trailer:close'),
+    onClosed: (cb: () => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('trailer:closed', handler)
+      return () => ipcRenderer.removeListener('trailer:closed', handler)
+    }
   }
 })

@@ -8,6 +8,7 @@ import path from 'node:path'
 import { getSyncQueue } from './syncQueue.js'
 import { sealSecretString, unsealSecretString } from './offlineVault.js'
 import { getActiveProfileContext } from './auth.js'
+import { fetchCrunchyrollYoutubeTrailer } from './crunchyrollTrailer.js'
 import {
   emptyTrackerStore,
   parseTrackerStore,
@@ -87,11 +88,14 @@ export interface TrackerSeriesInfo {
   trailer: SeriesTrailer | null
 }
 
+const TRAILER_CACHE_VERSION = 2
+
 interface CachedMatch {
   anilistId: number | null
   malId: number | null
   episodes: number | null
   trailer?: SeriesTrailer | null
+  trailerVersion?: number
   graph?: FranchiseGraph | null
   at: number
   offlineError?: boolean
@@ -394,7 +398,7 @@ function pickYoutubeTrailer(graph: FranchiseGraph | null | undefined): SeriesTra
       return {
         id: t.id,
         site: 'youtube',
-        url: `https://www.youtube.com/watch?v=${t.id}`,
+        url: `https://www.youtube-nocookie.com/embed/${t.id}`,
         thumbnail: t.thumbnail ?? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg`
       }
     }
@@ -414,7 +418,7 @@ async function fetchTrailerByAniListId(anilistId: number): Promise<SeriesTrailer
       return {
         id,
         site: 'youtube',
-        url: `https://www.youtube.com/watch?v=${id}`,
+        url: `https://www.youtube-nocookie.com/embed/${id}`,
         thumbnail: typeof t.thumbnail === 'string' ? t.thumbnail : `https://i.ytimg.com/vi/${id}/hqdefault.jpg`
       }
     }
@@ -428,30 +432,36 @@ async function lookupIds(seriesId: string, title: string): Promise<CachedMatch> 
   const cache = readCache()
   const hit = cache[seriesId]
   if (hit && Date.now() - hit.at < CACHE_TTL_MS && hit.graph !== undefined) {
-    // Backfill trailer once for entries cached before trailer support was added.
-    if (hit.trailer === undefined) {
-      let trailer = pickYoutubeTrailer(hit.graph)
+    // Upgrade cached entries to v2 so international Crunchyroll subbed trailers replace Japanese AniList PVs.
+    if (hit.trailer === undefined || (hit.trailerVersion ?? 0) < TRAILER_CACHE_VERSION) {
+      let trailer: SeriesTrailer | null = title.trim() ? await fetchCrunchyrollYoutubeTrailer(title) : null
+      if (!trailer) trailer = pickYoutubeTrailer(hit.graph)
       if (!trailer && hit.anilistId) {
         trailer = await fetchTrailerByAniListId(hit.anilistId)
       }
       hit.trailer = trailer
+      hit.trailerVersion = TRAILER_CACHE_VERSION
       cache[seriesId] = hit
       writeCache(cache)
     }
     return hit
   }
   if (!title.trim()) {
-    return hit ?? { anilistId: null, malId: null, episodes: null, trailer: null, graph: null, at: 0 }
+    return hit ?? { anilistId: null, malId: null, episodes: null, trailer: null, trailerVersion: TRAILER_CACHE_VERSION, graph: null, at: 0 }
   }
 
   try {
-    const graph = await fetchFranchiseGraph((q, v) => anilistQuery(q, v), title)
+    const [graph, crTrailer] = await Promise.all([
+      fetchFranchiseGraph((q, v) => anilistQuery(q, v), title),
+      fetchCrunchyrollYoutubeTrailer(title)
+    ])
     const root = graph?.chain[0] ?? graph?.extras[0] ?? null
     const result: CachedMatch = {
       anilistId: root?.anilistId ?? null,
       malId: root?.malId ?? null,
       episodes: root?.episodes ?? null,
-      trailer: pickYoutubeTrailer(graph),
+      trailer: crTrailer ?? pickYoutubeTrailer(graph),
+      trailerVersion: TRAILER_CACHE_VERSION,
       graph,
       at: Date.now()
     }
@@ -465,6 +475,7 @@ async function lookupIds(seriesId: string, title: string): Promise<CachedMatch> 
       malId: hit?.malId ?? null,
       episodes: hit?.episodes ?? null,
       trailer: hit?.trailer ?? null,
+      trailerVersion: hit?.trailerVersion,
       graph: null,
       at: 0,
       offlineError: true

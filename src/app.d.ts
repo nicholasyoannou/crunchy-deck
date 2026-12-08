@@ -200,6 +200,12 @@ interface CrBridge {
     toggleSeries(provider: 'anilist' | 'mal', seriesId: string, title: string): Promise<CrResult<TrackerSeriesInfo>>
     syncEpisode(seriesId: string, episodeNumber: number | null, meta?: TrackerEpisodeMeta): Promise<CrResult<void>>
   }
+  trailer?: {
+    open(videoId: string, rect: { x: number; y: number; width: number; height: number }): Promise<boolean>
+    resize(rect: { x: number; y: number; width: number; height: number }): void
+    close(): void
+    onClosed(cb: () => void): () => void
+  }
 }
 
 declare global {

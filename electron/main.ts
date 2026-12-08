@@ -1,4 +1,4 @@
-import { app, BrowserWindow, components, session, ipcMain, protocol, screen } from 'electron'
+import { app, BrowserWindow, WebContentsView, components, session, ipcMain, protocol, screen } from 'electron'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import http from 'node:http'
@@ -255,21 +255,6 @@ function installMediaHeaderRules() {
       cb({ requestHeaders: rewriteRendererRequestHeaders(details.url, details.requestHeaders) })
     }
   )
-  // YouTube trailer embeds reject Tizen-TV UAs and missing/loopback Referers (Error 153).
-  session.defaultSession.webRequest.onBeforeSendHeaders(
-    {
-      urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*']
-    },
-    (details, cb) => {
-      const headers = { ...details.requestHeaders }
-      headers['User-Agent'] =
-        'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
-      if (!headers['Referer'] || headers['Referer'].startsWith('http://127.0.0.1') || headers['Referer'].startsWith('http://localhost')) {
-        headers['Referer'] = 'https://www.youtube.com/'
-      }
-      cb({ requestHeaders: headers })
-    }
-  )
   // Diagnostic: log the final license profile without logging complete credentials.
   session.defaultSession.webRequest.onSendHeaders({ urls: ['*://*.crunchyrollsvc.com/*'] }, (details) => {
     if (!details.url.includes('license')) return
@@ -500,14 +485,139 @@ app.whenReady().then(async () => {
   boot('served')
   let win = createWindow(url)
   boot('window-created')
+  initTrailerPlayer(win)
   initUpdater(win) // self-update from GitHub Releases (packaged AppImage only)
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) win = createWindow(url)
+    if (BrowserWindow.getAllWindows().length === 0) {
+      win = createWindow(url)
+      initTrailerPlayer(win)
+    }
   })
 }).catch((err) => {
   console.error('[boot-fatal]', err)
   app.exit(1)
 })
+
+// Isolated, ephemeral (cookie-free) WebContentsView for YouTube No-Cookie trailers.
+// The main BrowserWindow uses Crunchyroll's Tizen SMART-TV User-Agent, which causes YouTube's
+// embed JS to display "YouTube is not available". Running the embed in its own WebContentsView
+// gives it a standard Linux Chrome UA (both HTTP and navigator.userAgent) and a clean HTTPS
+// Referer without touching defaultSession's Crunchyroll media header rules.
+const TRAILER_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+let trailerHost: BrowserWindow | null = null
+let trailerView: WebContentsView | null = null
+let trailerIpcRegistered = false
+let trailerSessionConfigured = false
+
+type CssRect = { x: number; y: number; width: number; height: number }
+
+function setTrailerBounds(rect: CssRect) {
+  if (!trailerHost || trailerHost.isDestroyed() || !trailerView) return
+  const zoom = trailerHost.webContents.getZoomFactor() || 1
+  trailerView.setBounds({
+    x: Math.max(0, Math.round(rect.x * zoom)),
+    y: Math.max(0, Math.round(rect.y * zoom)),
+    width: Math.max(1, Math.round(rect.width * zoom)),
+    height: Math.max(1, Math.round(rect.height * zoom))
+  })
+}
+
+function destroyTrailerView(notifyRenderer = false) {
+  const view = trailerView
+  trailerView = null
+  if (view) {
+    try {
+      if (trailerHost && !trailerHost.isDestroyed()) {
+        trailerHost.contentView.removeChildView(view)
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (!view.webContents.isDestroyed()) view.webContents.close()
+    } catch {
+      /* ignore */
+    }
+  }
+  if (notifyRenderer && trailerHost && !trailerHost.isDestroyed()) {
+    trailerHost.webContents.send('trailer:closed')
+  }
+}
+
+function initTrailerPlayer(win: BrowserWindow) {
+  trailerHost = win
+  win.on('closed', () => {
+    destroyTrailerView(false)
+    if (trailerHost === win) trailerHost = null
+  })
+  if (trailerIpcRegistered) return
+  trailerIpcRegistered = true
+
+  ipcMain.handle('trailer:open', (_e, { videoId, rect }: { videoId: string; rect: CssRect }) => {
+    if (!trailerHost || trailerHost.isDestroyed()) return false
+    const cleanId = String(videoId ?? '').trim()
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(cleanId)) return false
+    destroyTrailerView(false)
+
+    const trailerSession = session.fromPartition('trailer-nocookie')
+    if (!trailerSessionConfigured) {
+      trailerSessionConfigured = true
+      trailerSession.webRequest.onBeforeSendHeaders(
+        { urls: ['*://*.youtube-nocookie.com/*', '*://*.youtube.com/*'] },
+        (details, cb) => {
+          const headers = { ...details.requestHeaders }
+          for (const k of Object.keys(headers)) {
+            const lk = k.toLowerCase()
+            if (lk === 'referer' || lk === 'user-agent' || lk === 'accept-language') delete headers[k]
+          }
+          headers['User-Agent'] = TRAILER_UA
+          headers['Referer'] = 'https://nicholasyoannou.github.io/crunchy-deck/'
+          headers['Accept-Language'] = 'en-US,en;q=0.9'
+          cb({ requestHeaders: headers })
+        }
+      )
+    }
+
+    const view = new WebContentsView({
+      webPreferences: {
+        session: trailerSession,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    })
+    view.setBackgroundColor('#000000')
+    view.webContents.setUserAgent(TRAILER_UA)
+    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    view.webContents.on('before-input-event', (e, input) => {
+      if (input.type === 'keyDown' && (input.key === 'Escape' || input.key === 'Backspace')) {
+        e.preventDefault()
+        destroyTrailerView(true)
+      }
+    })
+
+    trailerView = view
+    trailerHost.contentView.addChildView(view)
+    setTrailerBounds(rect)
+    const embedUrl =
+      `https://www.youtube-nocookie.com/embed/${encodeURIComponent(cleanId)}` +
+      `?autoplay=1&rel=0&modestbranding=1&playsinline=1&cc_load_policy=1&cc_lang_pref=en&hl=en`
+    void view.webContents.loadURL(embedUrl, {
+      httpReferrer: 'https://nicholasyoannou.github.io/crunchy-deck/',
+      userAgent: TRAILER_UA
+    })
+    return true
+  })
+
+  ipcMain.on('trailer:resize', (_e, rect: CssRect) => {
+    setTrailerBounds(rect)
+  })
+
+  ipcMain.on('trailer:close', () => {
+    destroyTrailerView(false)
+  })
+}
 
 // Plain graceful quit. On the Deck (Gaming Mode, launched from Steam, including mid-playback) it exits in
 // ~0.1s with every child process gone, and Steam sees the game end within ~0.5s. SIGTERM from Steam's
