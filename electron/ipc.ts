@@ -48,6 +48,7 @@ import {
 import { loadBrowse, type BrowseOpts } from './cr/browse.js'
 import { loadCategories } from './cr/categories.js'
 import { loadSeasons } from './cr/seasons.js'
+import { fetchSeasonTrailer } from './cr/crunchyrollTrailer.js'
 import { loadHistory } from './cr/history.js'
 import { resolveStream, releaseStream, setPlayhead } from './cr/stream.js'
 import { skipMarkers, nextEpisode } from './cr/markers.js'
@@ -172,6 +173,11 @@ export function registerIpc() {
   ipcMain.handle('trackers:cancelPhone', () => cancelPhonePairing())
   ipcMain.handle('trackers:connectMal', (_e, { token }: { token: string }) => wrap(() => connectMalToken(token)))
   ipcMain.handle('trackers:disconnectMal', () => wrap(() => disconnectMal()))
+  ipcMain.handle(
+    'trailer:season',
+    (_e, { seriesTitle, seasonTitle, seasonNumber }: { seriesTitle: string; seasonTitle: string; seasonNumber: number }) =>
+      wrap(() => fetchSeasonTrailer(String(seriesTitle), String(seasonTitle), Number(seasonNumber) || 1))
+  )
   ipcMain.handle('trackers:resolveSeries', (_e, { seriesId, title }: { seriesId: string; title: string }) =>
     wrap(() => resolveSeriesTracker(seriesId, title))
   )

@@ -100,6 +100,18 @@
     if (seasons[i] && !downloadedView) await loadEps(seasons[i].id)
   }
 
+  // L1/R1: previous / next season, focusing its chip so the change is visible.
+  $effect(() => {
+    const onStep = (e: Event) => {
+      const i = selected + (e as CustomEvent<number>).detail
+      if (i < 0 || i >= seasons.length) return
+      void selectSeason(i)
+      requestAnimationFrame(() => document.getElementById(`season-${i}`)?.focus())
+    }
+    window.addEventListener('cr:season-step', onStep)
+    return () => window.removeEventListener('cr:season-step', onStep)
+  })
+
   function play(epId: string, t = 0) {
     const local = saved.find((i) => i.episodeId === epId)
     if (local) return goto(`/watch/offline/${local.id}`) // resumes from its own saved playhead

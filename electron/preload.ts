@@ -158,6 +158,8 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('trailer:open', { videoId, rect }),
     resize: (rect: { x: number; y: number; width: number; height: number }) => ipcRenderer.send('trailer:resize', rect),
     close: () => ipcRenderer.send('trailer:close'),
+    season: (seriesTitle: string, seasonTitle: string, seasonNumber: number) =>
+      ipcRenderer.invoke('trailer:season', { seriesTitle, seasonTitle, seasonNumber }),
     onClosed: (cb: () => void) => {
       const handler = () => cb()
       ipcRenderer.on('trailer:closed', handler)

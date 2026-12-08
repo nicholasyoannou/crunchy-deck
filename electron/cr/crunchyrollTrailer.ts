@@ -157,3 +157,30 @@ export async function fetchCrunchyrollYoutubeTrailer(seriesTitle: string): Promi
     return null
   }
 }
+
+/** The YouTube search for one season's trailer. Crunchyroll titles those after the season ("… Swordsmith Village
+ *  Arc | OFFICIAL TRAILER"), but a season title can be bare ("Season 2"), repeat the series name, or carry a dub tag. */
+export function seasonTrailerQuery(seriesTitle: string, seasonTitle: string, seasonNumber: number): string {
+  const season = seasonTitle.replace(/\([^)]*\bdub\b[^)]*\)/gi, '').trim()
+  const seriesNorm = normalizeTitle(seriesTitle)
+  const seasonNorm = normalizeTitle(season)
+  if (!seasonNorm || seasonNorm === seriesNorm) return `${seriesTitle} Season ${seasonNumber}`
+  return seasonNorm.includes(seriesNorm) ? season : `${seriesTitle} ${season}`
+}
+
+// Per app run; a miss isn't kept, so a season looked up while offline is tried again later.
+const seasonTrailers = new Map<string, ReturnType<typeof fetchCrunchyrollYoutubeTrailer>>()
+
+/** The trailer for one season of a series, or null when Crunchyroll's channel has none that matches. */
+export function fetchSeasonTrailer(seriesTitle: string, seasonTitle: string, seasonNumber: number) {
+  const query = seasonTrailerQuery(seriesTitle, seasonTitle, seasonNumber)
+  let hit = seasonTrailers.get(query)
+  if (!hit) {
+    hit = fetchCrunchyrollYoutubeTrailer(query)
+    seasonTrailers.set(query, hit)
+    void hit.then((t) => {
+      if (!t) seasonTrailers.delete(query)
+    })
+  }
+  return hit
+}

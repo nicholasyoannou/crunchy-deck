@@ -205,6 +205,8 @@ interface CrBridge {
     resize(rect: { x: number; y: number; width: number; height: number }): void
     close(): void
     onClosed(cb: () => void): () => void
+    /** One season's trailer from Crunchyroll's YouTube channel; null when none matches. */
+    season(seriesTitle: string, seasonTitle: string, seasonNumber: number): Promise<CrResult<SeriesTrailer | null>>
   }
 }
 

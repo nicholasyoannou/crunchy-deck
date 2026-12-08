@@ -56,7 +56,7 @@ export function startGamepadPoller() {
           // skip is bound to L2/R2.
           if (!feedCapture(i)) {
             let cmd = resolveButton(i)
-            if (!cmd && (location.pathname === '/home' || location.pathname === '/watchlist')) {
+            if (!cmd && (location.pathname === '/home' || location.pathname === '/watchlist' || location.pathname.startsWith('/series/'))) {
               if (i === 4) cmd = 'prev'
               else if (i === 5) cmd = 'next'
             }

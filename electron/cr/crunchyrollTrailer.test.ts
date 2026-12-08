@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { pickBestCrunchyrollTrailer } from './crunchyrollTrailer.js'
+import { pickBestCrunchyrollTrailer, seasonTrailerQuery } from './crunchyrollTrailer.js'
 
 describe('pickBestCrunchyrollTrailer', () => {
   it('prefers the official subbed trailer over dub trailers and sequel trailers', () => {
@@ -27,5 +27,26 @@ describe('pickBestCrunchyrollTrailer', () => {
       { id: 'pkKu9hLT-t8', title: 'JUJUTSU KAISEN | OFFICIAL TRAILER' }
     ])
     expect(best).toBeNull()
+  })
+})
+
+describe('seasonTrailerQuery', () => {
+  it('names the season the way Crunchyroll titles its trailers', () => {
+    const series = 'Demon Slayer: Kimetsu no Yaiba'
+    expect(seasonTrailerQuery(series, 'Demon Slayer: Kimetsu no Yaiba Swordsmith Village Arc', 4)).toBe(
+      'Demon Slayer: Kimetsu no Yaiba Swordsmith Village Arc'
+    )
+    expect(seasonTrailerQuery(series, 'Entertainment District Arc', 3)).toBe('Demon Slayer: Kimetsu no Yaiba Entertainment District Arc')
+    expect(seasonTrailerQuery(series, 'Demon Slayer: Kimetsu no Yaiba (English Dub)', 2)).toBe('Demon Slayer: Kimetsu no Yaiba Season 2')
+    expect(seasonTrailerQuery(series, '', 2)).toBe('Demon Slayer: Kimetsu no Yaiba Season 2')
+  })
+
+  it("finds that season's trailer, not the first season's", () => {
+    const q = seasonTrailerQuery("Frieren: Beyond Journey's End", "Frieren: Beyond Journey's End Season 2", 2)
+    const best = pickBestCrunchyrollTrailer(q, [
+      { id: 'Iwr1aLEDpe4', title: "Frieren: Beyond Journey's End | OFFICIAL TRAILER" },
+      { id: 'n6HZo_33YaQ', title: "Frieren: Beyond Journey's End Season 2 | Official Trailer | Crunchyroll" }
+    ])
+    expect(best?.id).toBe('n6HZo_33YaQ')
   })
 })

@@ -86,6 +86,41 @@
 
   let tracker = $state<TrackerSeriesInfo | null>(null)
   const trailer = $derived(tracker?.trailer ?? null)
+  // "Watch trailer" follows the season chip selected on the series page: that season's own trailer when Crunchyroll
+  // has one, else the series trailer (in practice the first season's), labelled as such.
+  const trailerSeason = $derived.by(() => {
+    const all = $episodeOptions.seasons
+    const cur = all.find((x) => x.number === $episodeOptions.seasonNumber)
+    return all.length > 1 && cur && cur.id !== all[0].id ? cur : null
+  })
+  let seasonTrailer = $state<SeriesTrailer | null | undefined>(undefined) // undefined: still looking
+  $effect(() => {
+    const season = trailerSeason
+    const title = $episodeOptions.seriesTitle
+    seasonTrailer = undefined
+    if (!$episodeOptions.open || !season || !window.cr?.trailer?.season) return
+    let live = true
+    void window.cr.trailer.season(title, season.title, season.number).then((r) => {
+      if (live) seasonTrailer = r.ok ? r.data : null
+    })
+    return () => (live = false)
+  })
+  const shownTrailer = $derived(trailerSeason && seasonTrailer ? seasonTrailer : trailer)
+  // Season titles often repeat the series name ("Frieren … Season 2"); the label only needs the season part.
+  const seasonLabel = $derived.by(() => {
+    const t = trailerSeason?.title ?? ''
+    const series = $episodeOptions.seriesTitle
+    return (series && t.startsWith(series) ? t.slice(series.length).replace(/^[\s:–-]+/, '') : '') || t
+  })
+  const trailerNote = $derived(
+    !trailerSeason
+      ? 'Play official trailer'
+      : seasonTrailer === undefined
+        ? `Looking for the ${seasonLabel} trailer…`
+        : seasonTrailer
+          ? `${seasonLabel} trailer`
+          : 'Series trailer'
+  )
   let trackerLoading = $state(false)
   let trackerBusy = $state<'anilist' | 'mal' | null>(null)
   let dlAllBusy = $state(false)
@@ -308,9 +343,10 @@
   }
 
   function playTrailer() {
-    const t = trailer
+    const t = shownTrailer
     if (!t?.id) return
-    const title = $episodeOptions.seriesTitle || seriesInfo?.title || 'Trailer'
+    const series = $episodeOptions.seriesTitle || seriesInfo?.title || 'Trailer'
+    const title = trailerSeason && seasonTrailer ? trailerSeason.title : series
     const ret = $episodeOptions.returnFocusId
     closeEpisodeOptions()
     openTrailerOverlay({ title, videoId: t.id, url: t.url, returnFocusId: ret })
@@ -455,7 +491,7 @@
               data-focusable
               data-focus-self
               data-scroll
-              data-down={trailer ? '#opt-details-trailer' : '#opt-details-back'}
+              data-down={shownTrailer ? '#opt-details-trailer' : '#opt-details-back'}
               class="min-h-0 flex-1 space-y-4 overflow-y-auto rounded-lg px-3 py-2 outline-none ring-1 ring-transparent transition focus:ring-brand/70"
             >
               {#if seriesInfo?.maturityRating || seriesInfo?.seasonCount || seriesInfo?.episodeCount || seriesInfo?.publisher}
@@ -531,7 +567,7 @@
             </div>
 
             <div class="mt-3 shrink-0 space-y-1 border-t border-white/10 pt-3">
-              {#if trailer}
+              {#if shownTrailer}
                 <button
                   id="opt-details-trailer"
                   data-focusable
@@ -544,14 +580,17 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
                     <path d="M7 4v16l13 -8z" />
                   </svg>
-                  <span>Watch trailer</span>
+                  <span class="min-w-0 flex-1">
+                    <span class="block">Watch trailer</span>
+                    <span class="block truncate text-xs font-normal text-white/45">{trailerNote}</span>
+                  </span>
                 </button>
               {/if}
               <button
                 id="opt-details-back"
                 data-focusable
                 data-focus-self
-                data-up={trailer ? '#opt-details-trailer' : '#opt-details-scroll'}
+                data-up={shownTrailer ? '#opt-details-trailer' : '#opt-details-scroll'}
                 onclick={backEpisodeOptions}
                 class={rowCls}
               >
@@ -613,14 +652,14 @@
             </button>
           {/if}
 
-          {#if trailer}
+          {#if shownTrailer}
             <button id="series-opt-trailer" data-focusable data-focus-self onclick={playTrailer} class={rowCls}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
                 <path d="M7 4v16l13 -8z" />
               </svg>
               <span class="min-w-0 flex-1">
                 <span class="block">Watch trailer</span>
-                <span class="block truncate text-xs font-normal text-white/45">Play official trailer</span>
+                <span class="block truncate text-xs font-normal text-white/45">{trailerNote}</span>
               </span>
             </button>
           {/if}

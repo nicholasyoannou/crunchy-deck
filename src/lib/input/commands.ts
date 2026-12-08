@@ -215,6 +215,10 @@ export function dispatchCommand(cmd: NavCommand) {
         if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: -1 }))
         break
       }
+      if (location.pathname.startsWith('/series/') && !isNavOpen() && !isExitOpen() && !isEpisodeOptionsOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:season-step', { detail: -1 }))
+        break
+      }
       moveFocus('left')
       break
     case 'next':
@@ -225,6 +229,10 @@ export function dispatchCommand(cmd: NavCommand) {
       }
       if (location.pathname === '/watchlist' && !isNavOpen() && !isExitOpen()) {
         if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: 1 }))
+        break
+      }
+      if (location.pathname.startsWith('/series/') && !isNavOpen() && !isExitOpen() && !isEpisodeOptionsOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:season-step', { detail: 1 }))
         break
       }
       moveFocus('right')
