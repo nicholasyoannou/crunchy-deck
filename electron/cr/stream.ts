@@ -3,26 +3,43 @@ import path from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { crFetch, CR, normalizeLicenseUrl } from './client.js'
 import { accessToken, accountId } from './auth.js'
+import { getSyncQueue } from './syncQueue.js'
+import { invalidateSeriesCaches } from './series.js'
 
-// Sync watch progress back to Crunchyroll (seconds), like the official apps — called periodically
-// while watching and on exit, so Continue Watching / resume points stay in sync across devices.
-export async function setPlayhead(contentId: string, playhead: number) {
-  if (!contentId || !(playhead >= 0)) return
+// Push watch progress directly to Crunchyroll (seconds). Returns true if persisted upstream.
+export async function pushPlayheadNow(contentId: string, playhead: number): Promise<boolean> {
+  if (!contentId || !(playhead >= 0)) return true
   try {
     const token = await accessToken()
     await crFetch(`${CR.API}/content/v2/${accountId()}/playheads`, {
       bearer: token,
       json: { content_id: contentId, playhead: Math.floor(playhead) }
     })
+    return true
   } catch {
-    /* best-effort; progress sync must never break playback */
+    return false
   }
+}
+
+// Sync watch progress back to Crunchyroll (seconds), like the official apps — called periodically
+// while watching and on exit, so Continue Watching / resume points stay in sync across devices.
+// Queues locally if offline so progress flushes automatically on reconnect.
+export async function setPlayhead(contentId: string, playhead: number) {
+  if (!contentId || !(playhead >= 0)) return
+  invalidateSeriesCaches()
+  const ok = await pushPlayheadNow(contentId, playhead)
+  const q = getSyncQueue()
+  if (ok) q?.clearPlayhead(contentId)
+  else q?.enqueuePlayhead(contentId, playhead)
 }
 
 // CR caps concurrent streams. A hard-killed player never runs its release (onDestroy), leaking the
 // slot until it idle-expires (~minutes) and eventually 4035s the next license. We track our own play
 // tokens on disk and release any leftovers before opening a new session, so leaks can't pile up.
+// Tokens minted by this running process stay in `liveTokens` so concurrent playback + downloads
+// never release each other's active slots.
 const tokensFile = () => path.join(app.getPath('userData'), 'active-tokens.json')
+const liveTokens = new Set<string>()
 
 function readTokens(): { contentId: string; token: string }[] {
   try {
@@ -52,11 +69,13 @@ async function deleteToken(contentId: string, token: string) {
 }
 
 // Release any play tokens left over from a previous hard-kill, before opening a new session.
+// Live tokens held by the current process (e.g. an active player or download) are left untouched.
 export async function releaseLeakedStreams(): Promise<number> {
   const list = readTokens()
-  if (!list.length) return 0
+  const leaked = list.filter((entry) => !liveTokens.has(entry.token))
+  if (!leaked.length) return 0
   let cleared = 0
-  for (const { contentId, token } of list) {
+  for (const { contentId, token } of leaked) {
     try {
       await deleteToken(contentId, token)
       cleared++
@@ -64,8 +83,9 @@ export async function releaseLeakedStreams(): Promise<number> {
       /* token may already have expired */
     }
   }
-  writeTokens([])
-  console.log('[streams] released', cleared, 'leaked of', list.length)
+  const leakedSet = new Set(leaked.map((entry) => entry.token))
+  writeTokens(readTokens().filter((entry) => !leakedSet.has(entry.token)))
+  console.log('[streams] released', cleared, 'leaked of', leaked.length)
   return cleared
 }
 
@@ -78,16 +98,34 @@ export interface AudioVersion {
 }
 export interface StreamMeta {
   title: string
+  seriesId: string | null
   seriesTitle: string
+  seasonId?: string | null
+  seasonTitle?: string | null
   seasonNumber: number | null
+  seasonSequenceNumber?: number | null
   episodeNumber: number | null
+  episodeRaw?: string | null
+  sequenceNumber?: number | null
+  isClip?: boolean
+  isMovie?: boolean
+  thumbnail: string | null
   durationMs: number | null
   maturityRating: string | null // e.g. "14"
+  description?: string
   maturitySystem: string | null // e.g. "cr-tv"
   descriptors: string[]
 }
 
-export async function resolveStream(episodeId: string) {
+function pickThumbnail(images: any): string | null {
+  const list = images?.thumbnail?.[0]
+  if (!Array.isArray(list) || !list.length) return null
+  // Prefer a crisp 600-960px variant over the full 1920x1080 PNG (10x smaller for cards & offline cache).
+  const sized = list.find((v: any) => typeof v?.width === 'number' && v.width >= 600 && v?.source)
+  return sized?.source ?? list[list.length - 1]?.source ?? list[0]?.source ?? null
+}
+
+export async function resolveStream(episodeId: string, opts: { fetchSoftSubtitles?: boolean } = {}) {
   const released = await releaseLeakedStreams() // free any slot a prior hard-kill leaked before we open a new one
   const token = await accessToken()
   // Play (DRM token + manifest + audio versions + burned-in subtitle variants) and the content object
@@ -97,20 +135,75 @@ export async function resolveStream(episodeId: string) {
     crFetch<any>(`${CR.API}/content/v2/cms/objects/${episodeId}?locale=en-US`, { bearer: token }).catch(() => null)
   ])
   console.log('[play] resolve', episodeId, '| token', String(play.token).slice(0, 16), '| leaksReleased', released)
+  liveTokens.add(play.token)
   writeTokens([...readTokens(), { contentId: episodeId, token: play.token }]) // persist for hard-kill cleanup
 
   const o = obj?.data?.[0] ?? {}
   const em = o.episode_metadata ?? o.movie_metadata ?? {}
+  const isMovie = o.type === 'movie' || (!o.episode_metadata && !!o.movie_metadata)
   const meta: StreamMeta = {
     title: o.title ?? '',
-    seriesTitle: em.series_title ?? '',
+    seriesId: em.series_id ?? em.movie_listing_id ?? null,
+    seriesTitle: em.series_title ?? em.movie_listing_title ?? '',
+    seasonId: em.season_id ?? null,
+    seasonTitle: em.season_title ?? null,
     seasonNumber: em.season_number ?? null,
+    seasonSequenceNumber: em.season_sequence_number ?? null,
     episodeNumber: em.episode_number ?? null,
+    episodeRaw: typeof em.episode === 'string' && em.episode.trim() ? em.episode.trim() : null,
+    sequenceNumber: typeof em.sequence_number === 'number' ? em.sequence_number : null,
+    isClip: !!em.is_clip,
+    isMovie,
+    thumbnail: pickThumbnail(o.images),
     durationMs: em.duration_ms ?? null,
     maturityRating: em.extended_maturity_rating?.rating ?? (em.maturity_ratings ?? [])[0] ?? null,
     maturitySystem: em.extended_maturity_rating?.system ?? null,
-    descriptors: em.content_descriptors ?? []
+    descriptors: em.content_descriptors ?? [],
+    description: o.description ?? ''
   }
+
+  const rawSubs: Record<string, { url: string; language?: string; format?: string }> = {}
+  const collectSubs = (src: any) => {
+    if (!src || typeof src !== 'object') return
+    const items = Array.isArray(src) ? src.map((v) => [v?.language || v?.locale || v?.lang || '', v] as const) : Object.entries<any>(src)
+    for (const [k, v] of items) {
+      if (!v?.url || k === 'none') continue
+      const locale = String(v.language || v.locale || v.lang || k)
+      if (locale && !rawSubs[locale]) rawSubs[locale] = { url: String(v.url), language: locale, format: v.format ? String(v.format) : undefined }
+    }
+  }
+  collectSubs(play.subtitles)
+  collectSubs(play.captions)
+
+  // TV Samsung play often omits soft subtitle maps (returning hardSubs only). For offline downloads,
+  // try the zero-token CMS streams endpoint as a best-effort soft-sub fallback (web/android play
+  // endpoints reject the TV client's OAuth token with 40016 Outdated Token).
+  if (opts.fetchSoftSubtitles && Object.keys(rawSubs).length === 0) {
+    try {
+      const index: any = await crFetch(`${CR.API}/index/v2`, { bearer: token })
+      const cms = index?.cms ?? index?.cms_web
+      if (cms?.bucket && cms?.policy && cms?.signature && cms?.key_pair_id) {
+        const streamsLink = typeof o.streams_link === 'string' ? o.streams_link : ''
+        const m = streamsLink.match(/\/videos\/([^/?]+)/)
+        const ids = [...new Set([m?.[1], episodeId.slice(0, 9), episodeId].filter((x): x is string => !!x))]
+        const query = `Signature=${encodeURIComponent(cms.signature)}&Policy=${encodeURIComponent(cms.policy)}&Key-Pair-Id=${encodeURIComponent(cms.key_pair_id)}`
+        for (const sid of ids) {
+          try {
+            const cmsRes: any = await crFetch(`${CR.API}/cms/v2${cms.bucket}/videos/${sid}/streams?${query}`)
+            const rec = cmsRes?.data?.[0] ?? cmsRes
+            collectSubs(rec?.subtitles)
+            collectSubs(rec?.captions)
+            if (Object.keys(rawSubs).length > 0) break
+          } catch {
+            /* try next candidate id */
+          }
+        }
+      }
+    } catch {
+      /* best effort; downloads fall back to hardSubs if soft subtitles are unavailable */
+    }
+  }
+  console.log('[play] tracks', episodeId, '| softSubs', Object.keys(rawSubs).length, '| hardSubs', Object.keys(play.hardSubs ?? {}).length)
 
   return {
     accessToken: token,
@@ -120,6 +213,7 @@ export async function resolveStream(episodeId: string) {
     licenseUrl: normalizeLicenseUrl(play.drm?.drmUrl),
     manifestUrl: play.url, // raw manifest (no burned-in subtitles)
     audioLocale: play.audioLocale,
+    subtitles: rawSubs,
     hardSubs: (play.hardSubs ?? {}) as Record<string, { url: string }>, // { locale: { url(manifest with subs burned in) } }
     versions: (play.versions ?? []) as AudioVersion[], // alternate audio dubs (each a separate guid)
     meta
@@ -127,8 +221,10 @@ export async function resolveStream(episodeId: string) {
 }
 
 // Free the stream slot when playback ends (CR caps concurrent streams).
+// Deduplicated via `liveTokens` so repeated close/destroy calls never fire duplicate DELETE requests.
 export async function releaseStream(contentId: string, videoToken: string) {
   if (!contentId || !videoToken) return
+  if (!liveTokens.delete(videoToken)) return
   try {
     await deleteToken(contentId, videoToken)
   } catch {

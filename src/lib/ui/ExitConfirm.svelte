@@ -33,6 +33,8 @@
           id="exit-stay"
           data-focusable
           data-focus-self
+          data-left="#exit-stay"
+          data-right="#exit-quit"
           onclick={closeExit}
           class="rounded-card bg-surface-3 px-5 py-2.5 font-bold outline-none transition select:shadow-[0_0_0_2px_#F47521]"
           >Stay</button
@@ -41,6 +43,8 @@
           id="exit-quit"
           data-focusable
           data-focus-self
+          data-left="#exit-stay"
+          data-right="#exit-quit"
           onclick={quit}
           class="rounded-card bg-brand px-5 py-2.5 font-bold text-black outline-none transition select:shadow-[0_0_0_2px_#fff]"
           >Quit</button

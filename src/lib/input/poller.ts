@@ -13,20 +13,19 @@ function createPadState(id: string) {
     skipRepeat: new RepeatTimer({ initialDelay: 350, startInterval: 280, minInterval: 110, ramp: 1800 }),
     prevButtons: new Map<number, boolean>(),
     heldDir: null as Direction | null,
+    heldDirBtn: null as number | null,
     heldSkipBtn: null as number | null,
     heldSkipCmd: null as NavCommand | null
   }
 }
 
+const isDirection = (cmd: NavCommand | null): cmd is Direction =>
+  cmd === 'up' || cmd === 'down' || cmd === 'left' || cmd === 'right'
+
 export function startGamepadPoller() {
   // Edge detection and hold timers belong to a controller, never to the whole frame.
   const states = new Map<number, ReturnType<typeof createPadState>>()
   let raf = 0
-
-  // TEMP input diagnostics — reveals what the Steam Deck emits per physical button so the
-  // back/menu mappings can be fixed against real evidence. Remove once mapping is confirmed.
-  const onKeyLog = (e: KeyboardEvent) => window.cr?.log(`[key] ${e.key}`)
-  window.addEventListener('keydown', onKeyLog)
 
   const now = () => performance.now()
 
@@ -46,23 +45,38 @@ export function startGamepadPoller() {
       const { axis, repeat, skipRepeat, prevButtons } = state
       setInputType('dpad')
 
-      // buttons: fire on rising edge; HOLD a skip button to fast-forward/rewind in the player
+      // buttons: fire on rising edge; HOLD D-pad directions to repeat in menus/lists, and HOLD skip
+      // buttons to fast-forward/rewind in the player.
       pad.buttons.forEach((b, i) => {
         const pressed = b.pressed
         const wasPressed = prevButtons.get(i) ?? false
         if (pressed && !wasPressed) {
           // a Settings rebind capture eats the next press; otherwise resolve (nav map first, then user
-          // skip binds) and dispatch.
+          // skip binds) and dispatch. On /home, L1/R1 (4/5) always cycle the hero banner even when
+          // skip is bound to L2/R2.
           if (!feedCapture(i)) {
-            const cmd = resolveButton(i)
-            window.cr?.log(`[gp] btn=${i} cmd=${cmd ?? 'none'}`) // TEMP diagnostics
+            let cmd = resolveButton(i)
+            if (!cmd && location.pathname === '/home') {
+              if (i === 4) cmd = 'prev'
+              else if (i === 5) cmd = 'next'
+            }
             if (cmd) dispatch(cmd)
-            if ((cmd === 'next' || cmd === 'prev') && location.pathname.startsWith('/watch/')) {
+            if (isDirection(cmd)) {
+              state.heldDirBtn = i
+              state.heldDir = cmd
+              repeat.press(now())
+            } else if ((cmd === 'next' || cmd === 'prev') && location.pathname.startsWith('/watch/')) {
               state.heldSkipBtn = i // start the hold -> continuous scrub
               state.heldSkipCmd = cmd
               skipRepeat.press(now())
             }
           }
+        } else if (pressed && wasPressed && i === state.heldDirBtn) {
+          if (state.heldDir && repeat.tick(now())) dispatch(state.heldDir)
+        } else if (!pressed && wasPressed && i === state.heldDirBtn) {
+          state.heldDirBtn = null
+          state.heldDir = null
+          repeat.release()
         } else if (pressed && wasPressed && i === state.heldSkipBtn) {
           if (skipRepeat.tick(now()) && state.heldSkipCmd) dispatch(state.heldSkipCmd) // repeat while held
         } else if (!pressed && wasPressed && i === state.heldSkipBtn) {
@@ -72,19 +86,21 @@ export function startGamepadPoller() {
         prevButtons.set(i, pressed)
       })
 
-      // left stick -> direction with hysteresis + accelerating repeat
-      const dir = axis.update(pad.axes[0] ?? 0, pad.axes[1] ?? 0)
-      if (dir) {
-        state.heldDir = dir
-        repeat.press(now())
-        dispatch(dir)
+      // left stick -> direction with hysteresis + accelerating repeat (skipped while a D-pad button is held)
+      if (state.heldDirBtn === null) {
+        const dir = axis.update(pad.axes[0] ?? 0, pad.axes[1] ?? 0)
+        if (dir) {
+          state.heldDir = dir
+          repeat.press(now())
+          dispatch(dir)
+        }
+        const mag = Math.hypot(pad.axes[0] ?? 0, pad.axes[1] ?? 0)
+        if (mag < 0.3) {
+          state.heldDir = null
+          repeat.release()
+        }
+        if (state.heldDir && repeat.tick(now())) dispatch(state.heldDir)
       }
-      const mag = Math.hypot(pad.axes[0] ?? 0, pad.axes[1] ?? 0)
-      if (mag < 0.3) {
-        state.heldDir = null
-        repeat.release()
-      }
-      if (state.heldDir && repeat.tick(now())) dispatch(state.heldDir)
     }
     // A disconnected pad must not leave held buttons or repeat timers behind.
     for (const index of states.keys()) {
@@ -95,6 +111,5 @@ export function startGamepadPoller() {
   raf = requestAnimationFrame(loop)
   return () => {
     cancelAnimationFrame(raf)
-    window.removeEventListener('keydown', onKeyLog)
   }
 }

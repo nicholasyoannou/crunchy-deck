@@ -2,6 +2,8 @@ import { app, safeStorage } from 'electron'
 import { writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import { crFetch, CR, CrError } from './client.js'
+import { flushSyncQueue } from './syncQueue.js'
+import { invalidateSeriesCaches } from './series.js'
 
 interface Persisted {
   refresh_token: string
@@ -82,12 +84,30 @@ export interface Profile {
   is_selected?: boolean
 }
 
-// The account's profiles (GET /accounts/v1/me/multiprofile, Bearer-authed).
-export async function getProfiles(): Promise<Profile[]> {
+// The account's profiles (GET /accounts/v1/me/multiprofile, Bearer-authed) and how many the plan allows.
+export async function getProfiles(): Promise<{ profiles: Profile[]; maxProfiles: number }> {
   const token = await accessToken()
   const res: any = await crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token })
-  console.log('[profiles] fields', res?.profiles?.[0] ? Object.keys(res.profiles[0]).join(',') : 'none')
-  return res?.profiles ?? []
+  const profiles: Profile[] = res?.profiles ?? []
+  return { profiles, maxProfiles: Number(res?.max_profiles) || profiles.length }
+}
+
+// Adds a profile (POST /accounts/v1/me/multiprofile), as the Crunchyroll apps do from "Who's watching?".
+export async function createProfile(profile_name: string, avatar: string): Promise<Profile> {
+  const token = await accessToken()
+  return crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token, json: { profile_name, avatar } })
+}
+
+// The avatar catalogue (GET /assets/v2/{locale}/avatar): collections, one per series, of avatar file ids.
+export async function getAvatars(locale = 'en-US'): Promise<{ title: string; avatars: string[] }[]> {
+  const token = await accessToken()
+  const res: any = await crFetch(`${CR.API}/assets/v2/${encodeURIComponent(locale)}/avatar`, { bearer: token })
+  return (res?.items ?? [])
+    .map((c: any) => ({
+      title: String(c?.title ?? ''),
+      avatars: (c?.assets ?? []).map((a: any) => String(a?.id ?? '')).filter(Boolean)
+    }))
+    .filter((c: { avatars: string[] }) => c.avatars.length > 0)
 }
 
 // Re-mint the token scoped to a profile (grant_type=refresh_token_profile_id) and persist it so the
@@ -100,6 +120,7 @@ export async function switchProfile(profile_id: string) {
     form: { refresh_token: state.refresh_token, grant_type: 'refresh_token_profile_id', profile_id, scope: 'offline_access' }
   })
   adoptToken(json)
+  invalidateSeriesCaches()
   return { profile_id, account_id: state.account_id }
 }
 
@@ -137,14 +158,18 @@ export function accountId(): string {
 export async function status() {
   if (!state) {
     const p = loadPersisted()
-    if (!p) return { authenticated: false }
+    if (!p) return { authenticated: false, offline: false }
     try {
       await refresh(p.refresh_token)
-    } catch {
-      return { authenticated: false }
+    } catch (e) {
+      // A revoked token was cleared by refresh(); anything else means a network failure while we
+      // still have a saved session, so the app can offer offline downloads instead of forcing login.
+      const revoked = e instanceof CrError && (e.status === 401 || /invalid_grant|unauthorized/i.test(e.message))
+      return { authenticated: false, offline: !revoked }
     }
   }
-  return { authenticated: true, account_id: state!.account_id, country: state!.country }
+  flushSyncQueue()
+  return { authenticated: true, offline: false, account_id: state!.account_id, country: state!.country }
 }
 
 export function logout() {

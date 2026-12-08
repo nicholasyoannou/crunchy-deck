@@ -2,6 +2,9 @@
   import { onMount, onDestroy } from 'svelte'
   import { goto } from '$app/navigation'
   import QRCode from 'qrcode'
+  import { downloads } from '$lib/downloads/store'
+
+  const hasSavedDownloads = $derived($downloads.items.some((i) => i.state === 'done'))
 
   let mode: 'qr' | 'email' = $state('qr')
 
@@ -166,7 +169,17 @@
         >Try again</button>
       {/if}
 
-      <div class="mt-4 border-t border-white/10 pt-3">
+      <div class="mt-4 space-y-2 border-t border-white/10 pt-3">
+        {#if hasSavedDownloads}
+          <div>
+            <button
+              id="login-offline"
+              data-focusable
+              onclick={() => goto('/downloads')}
+              class="w-full rounded bg-surface-2 px-4 py-2 text-sm font-bold text-white outline-none transition select:bg-brand select:text-black"
+            >Watch offline downloads</button>
+          </div>
+        {/if}
         <button
           data-focusable
           onclick={toEmail}

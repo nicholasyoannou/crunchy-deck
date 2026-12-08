@@ -83,6 +83,12 @@
   onMount(() => {
     raf = requestAnimationFrame(tick)
     banners.forEach((b) => fetchDetail(b.id)) // warm every hero's detail up front so the meta never pops in
+    const onHeroStep = (e: Event) => {
+      const delta = (e as CustomEvent<number>).detail
+      if (typeof delta === 'number') manual(index + delta)
+    }
+    window.addEventListener('cr:hero-step', onHeroStep)
+    return () => window.removeEventListener('cr:hero-step', onHeroStep)
   })
   onDestroy(() => cancelAnimationFrame(raf))
 </script>

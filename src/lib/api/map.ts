@@ -202,7 +202,10 @@ export function mapEpisodes(items: any[]): CrEpisode[] {
       description: e.description ?? '',
       background: safe(() => {
         const v = e.images.thumbnail[0]
-        return v[v.length - 1].source
+        // Episode grid cards are ~280-400px wide; pick the smallest variant >= 600px (~640x360)
+        // instead of the full 1920x1080 PNG to cut VRAM ~9x and network traffic ~10x.
+        const sized = v.find((img: any) => typeof img?.width === 'number' && img.width >= 600 && img?.source)
+        return sized?.source ?? v[v.length - 1].source
       }, placeholder(e.id)),
       duration: e.duration_ms ? Math.round(e.duration_ms / 60000) : undefined,
       premium: !!e.is_premium_only,

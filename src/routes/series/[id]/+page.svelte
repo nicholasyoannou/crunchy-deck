@@ -2,12 +2,14 @@
   import { onMount } from 'svelte'
   import { page } from '$app/stores'
   import { goto } from '$app/navigation'
-  import { mapSeriesInfo, mapSeasons, mapEpisodes } from '$lib/api/map'
+  import { mapSeriesInfo, mapSeasons, mapEpisodes, placeholder } from '$lib/api/map'
+  import { downloads, refreshDownloads, downloadSeriesKey, episodeFromDownload } from '$lib/downloads/store'
   import { authGuard } from '$lib/api/guard'
   import { takeHint, type SeriesHint } from '$lib/api/seriesHint'
   import type { CrSeriesInfo, CrSeason, CrEpisode, CrUpNext } from '$lib/api/types'
   import SeriesHero from '$lib/ui/SeriesHero.svelte'
   import EpisodeGrid from '$lib/ui/EpisodeGrid.svelte'
+  import { openEpisodeOptions, openSeriesOptions } from '$lib/ui/episodeOptions'
 
   const startId = $page.params.id ?? ''
   let hint: SeriesHint | null = $state(takeHint(startId))
@@ -22,8 +24,54 @@
   let wlBusy = false
   let error = $state('')
 
-  async function toggleWatchlist() {
-    if (wlBusy || inWatchlist === null) return
+  // ?downloaded (Downloads › a series): only what is saved on the device, so the page works offline.
+  const downloadedView = $page.url.searchParams.has('downloaded')
+  const saved = $derived(
+    downloadedView
+      ? $downloads.items.filter((i) => i.state === 'done' && downloadSeriesKey(i) === startId)
+      : []
+  )
+  const savedEpisodes = (season: number): CrEpisode[] =>
+    saved
+      .filter((i) => (i.seasonNumber ?? 0) === season)
+      .sort((a, b) => (a.episodeNumber ?? 0) - (b.episodeNumber ?? 0))
+      .map(episodeFromDownload)
+  // Follows the store, so deleting from the options drawer drops the episode here too.
+  $effect(() => {
+    if (downloadedView && seasons[selected]) episodes = savedEpisodes(seasons[selected].number)
+  })
+
+  async function showDownloaded() {
+    const snap = await refreshDownloads()
+    if (!saved.length) {
+      phase = 'error'
+      error = 'No downloaded episodes of this series are left.'
+      return
+    }
+    const s = snap?.series?.[startId]
+    info = {
+      id: startId,
+      title: s?.title || saved[0].seriesTitle,
+      description: s?.description ?? '',
+      background: s?.background ?? saved[0].thumbnail ?? placeholder(startId)
+    }
+    const numbers = [...new Set(saved.map((i) => i.seasonNumber ?? 0))].sort((a, b) => a - b)
+    seasons = numbers.map((n) => ({ id: String(n), number: n, title: s?.seasons.find((x) => x.number === n)?.title ?? `Season ${n}` }))
+    // Resume like the online page: the episode in progress, else the first one not watched yet
+    // (nothing started yet: plain Play from the first season).
+    const all = numbers.flatMap(savedEpisodes)
+    const next = all.find((e) => e.progress && !e.watched) ?? all.find((e) => !e.watched)
+    if (next && all.some((e) => e.progress)) {
+      upNext = { id: next.id, seasonNumber: next.seasonNumber, episodeNumber: next.episodeNumber, playhead: next.playhead ?? 0, fullyWatched: false }
+      selected = numbers.indexOf(next.seasonNumber)
+    }
+    epsLoading = false
+    phase = 'ready'
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-focusable]')?.focus())
+  }
+
+  async function toggleWatchlist(): Promise<boolean | null> {
+    if (wlBusy || inWatchlist === null) return inWatchlist
     const want = !inWatchlist
     inWatchlist = want // optimistic
     wlBusy = true
@@ -35,6 +83,7 @@
       inWatchlist = !want // revert on failure
       authGuard(res)
     }
+    return inWatchlist
   }
 
   async function loadEps(seasonId: string) {
@@ -48,15 +97,44 @@
   async function selectSeason(i: number) {
     if (i === selected && episodes.length) return
     selected = i
-    if (seasons[i]) await loadEps(seasons[i].id)
+    if (seasons[i] && !downloadedView) await loadEps(seasons[i].id)
   }
 
   function play(epId: string, t = 0) {
+    const local = saved.find((i) => i.episodeId === epId)
+    if (local) return goto(`/watch/offline/${local.id}`) // resumes from its own saved playhead
     goto(`/watch/${epId}${t > 0 ? `?t=${Math.floor(t)}` : ''}`)
   }
   function playMain() {
     if (upNext && !upNext.fullyWatched) play(upNext.id, upNext.playhead)
     else if (episodes[0]) play(episodes[0].id)
+  }
+
+  function openOptions(ep: CrEpisode, returnFocusId: string) {
+    const curSeason = seasons[selected]
+    openEpisodeOptions({
+      episode: ep,
+      seriesId: startId,
+      seriesTitle: info?.title ?? hint?.title ?? '',
+      seasonNumber: ep.seasonNumber ?? curSeason?.number ?? null,
+      seasonEpisodes: episodes,
+      returnFocusId,
+      onPlay: play
+    })
+  }
+
+  function openSeriesMenu() {
+    const curSeason = seasons[selected]
+    openSeriesOptions({
+      seriesId: startId,
+      seriesTitle: info?.title ?? hint?.title ?? '',
+      seasons,
+      seasonNumber: curSeason?.number ?? null,
+      seasonEpisodes: episodes,
+      inWatchlist,
+      returnFocusId: 'hero-more',
+      onToggleWatchlist: toggleWatchlist
+    })
   }
 
   onMount(async () => {
@@ -65,6 +143,7 @@
       error = 'Preload bridge unavailable.'
       return
     }
+    if (downloadedView) return showDownloaded()
     const res = await window.cr.api.series(startId)
     if (!res.ok) {
       if (authGuard(res)) return
@@ -94,11 +173,15 @@
   </div>
 {:else}
   <div class="h-screen overflow-y-auto" style="scroll-padding-top:1.5rem">
-    <SeriesHero {hint} {info} {upNext} onplay={playMain} {inWatchlist} ontoggle={toggleWatchlist} />
+    <SeriesHero {hint} {info} {upNext} onplay={playMain}
+      {inWatchlist}
+      ontoggle={downloadedView ? undefined : toggleWatchlist}
+      onmore={downloadedView ? undefined : openSeriesMenu}
+    />
 
     <div class="px-10 pb-16 pt-3">
       {#if info && seasons.length > 1}
-        <div class="mb-6 flex flex-wrap gap-2">
+        <div class="mb-6 flex flex-wrap items-center gap-2">
           {#each seasons as season, i}
             <button
               id={`season-${i}`}
@@ -118,7 +201,7 @@
         </div>
       {/if}
 
-      <EpisodeGrid {episodes} loading={epsLoading} onplay={play} />
+      <EpisodeGrid {episodes} loading={epsLoading} onplay={play} onoptions={openOptions} />
     </div>
   </div>
 {/if}

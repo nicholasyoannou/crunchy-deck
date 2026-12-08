@@ -48,7 +48,12 @@
             class="flex shrink-0 items-center gap-3 rounded-card px-4 py-3 text-left text-[0.9375rem] font-bold outline-none transition select:scale-[1.02] select:bg-brand/15 select:text-white select:shadow-[inset_0_0_0_1.5px_#F47521] {sel
               ? 'text-white'
               : 'text-white/55'}">
-            <span class="flex-1">{opt.label}</span>
+            <span class="min-w-0 flex-1">
+              <span class="block truncate">{opt.label}</span>
+              {#if opt.detail}
+                <span class="mt-0.5 block truncate text-xs font-normal text-white/45">{opt.detail}</span>
+              {/if}
+            </span>
             {#if sel}<span class="h-2 w-2 shrink-0 rounded-full bg-brand"></span>{/if}
           </button>
         {/each}

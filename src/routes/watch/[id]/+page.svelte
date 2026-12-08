@@ -22,9 +22,18 @@
     versions: { audio_locale: string; guid: string; original?: boolean }[]
     meta: {
       title: string
+      seriesId?: string | null
       seriesTitle: string
+      seasonId?: string | null
+      seasonTitle?: string | null
       seasonNumber: number | null
+      seasonSequenceNumber?: number | null
       episodeNumber: number | null
+      episodeRaw?: string | null
+      sequenceNumber?: number | null
+      isClip?: boolean
+      isMovie?: boolean
+      thumbnail?: string | null
       durationMs: number | null
       maturityRating: string | null
       maturitySystem: string | null
@@ -74,6 +83,8 @@
   let next = $state<NextEpisode | null>(null)
   let nextStyle = $state<NextEpStyle>('full') // 'full' card vs 'minimal' (just "Next episode" + number)
   let skipShown = false
+  let skipFresh = $state(false) // Skip button's first few seconds, before it waits for the controls
+  let skipFreshTimer: ReturnType<typeof setTimeout> | null = null
   let nextShown = false
 
   // route-driven episode loading (so "Next episode" + Back re-load without a remount)
@@ -342,8 +353,39 @@
   // apps, so Continue Watching / resume points stay current across devices.
   let syncTimer: ReturnType<typeof setInterval> | null = null
   let destroyed = false
+  let trackerSyncedId = ''
   function syncProgress() {
-    if (s && video && video.currentTime > 1) window.cr.player.setPlayhead(s.contentId, video.currentTime)
+    if (!s || !video || !(video.currentTime > 1)) return
+    window.cr.player.setPlayhead(s.contentId, video.currentTime)
+    const hasTrackableEp =
+      s.meta.episodeNumber != null ||
+      s.meta.sequenceNumber != null ||
+      !!s.meta.episodeRaw ||
+      !!s.meta.isMovie
+    if (
+      trackerSyncedId !== s.contentId &&
+      s.meta.seriesId &&
+      hasTrackableEp &&
+      !s.meta.isClip &&
+      dur > 60 &&
+      (video.currentTime / dur >= 0.85 || video.currentTime >= dur - 90)
+    ) {
+      trackerSyncedId = s.contentId
+      void window.cr.trackers?.syncEpisode(s.meta.seriesId, s.meta.episodeNumber ?? null, {
+        seriesTitle: s.meta.seriesTitle,
+        seasonId: s.meta.seasonId ?? null,
+        seasonTitle: s.meta.seasonTitle ?? null,
+        seasonNumber: s.meta.seasonNumber,
+        seasonSequenceNumber: s.meta.seasonSequenceNumber ?? null,
+        episodeRaw: s.meta.episodeRaw ?? null,
+        sequenceNumber: s.meta.sequenceNumber ?? null,
+        episodeTitle: s.meta.title,
+        durationMs: s.meta.durationMs ?? (dur > 0 ? Math.round(dur * 1000) : null),
+        isClip: s.meta.isClip,
+        isMovie: s.meta.isMovie,
+        watchedAt: Date.now()
+      })
+    }
   }
 
   onMount(async () => {
@@ -433,6 +475,21 @@
         : null
   )
   const skipLabel = $derived(skipBlock?.type === 'recap' ? 'Skip Recap' : 'Skip Intro')
+  // Skip shows for a few seconds when the intro/recap starts, then hides until the controls are brought up.
+  const skipVisible = $derived(!!skipBlock && (skipFresh || overlay))
+  // Intro/outro regions on the progress bar, as a % of the duration.
+  const barSegments = $derived(
+    dur > 0
+      ? (
+          [
+            ['Intro', markers?.intro],
+            ['Outro', markers?.credits]
+          ] as const
+        ).flatMap(([label, b]) =>
+          b && b.start < dur ? [{ label, left: (b.start / dur) * 100, width: ((Math.min(b.end, dur) - b.start) / dur) * 100 }] : []
+        )
+      : []
+  )
   const showNext = $derived(
     !!next &&
       ((!!markers?.credits && cur >= markers.credits.start) || (!markers?.credits && dur > 0 && cur >= dur - 20))
@@ -461,12 +518,16 @@
   $effect(() => {
     if (!!skipBlock && !skipShown && menu === 'none') {
       skipShown = true
-      focusEl('pl-skip')
+      skipFresh = true
+      if (skipFreshTimer) clearTimeout(skipFreshTimer)
+      skipFreshTimer = setTimeout(() => (skipFresh = false), 6000)
+      requestAnimationFrame(() => focusEl('pl-skip'))
     }
     if (!skipBlock && skipShown) {
       skipShown = false
-      restoreFocusFrom('pl-skip')
+      skipFresh = false
     }
+    if (!skipVisible) restoreFocusFrom('pl-skip')
   })
   $effect(() => {
     if (showNext && !nextShown && menu === 'none') {
@@ -482,6 +543,7 @@
   onDestroy(() => {
     destroyed = true
     if (overlayTimer) clearTimeout(overlayTimer)
+    if (skipFreshTimer) clearTimeout(skipFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
     syncProgress() // final progress push on back/exit
@@ -689,8 +751,17 @@
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
             <div class="absolute inset-y-0 left-0 bg-white/30" style="width:{bufferedPct}%"></div>
+            {#each barSegments as seg (seg.label)}
+              <div class="absolute inset-y-0 bg-white/45" style="left:{seg.left}%;width:{seg.width}%"></div>
+            {/each}
             <div class="absolute inset-y-0 left-0 bg-brand" style="width:{progressPct}%"></div>
           </div>
+          {#each barSegments as seg (seg.label)}
+            <span
+              class="pointer-events-none absolute top-0 -translate-x-1/2 text-[10px] font-bold uppercase leading-none tracking-wide text-white/60"
+              style="left:{seg.left + seg.width / 2}%">{seg.label}</span
+            >
+          {/each}
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
             style="left:{progressPct}%"
@@ -771,6 +842,7 @@
           data-focusable
           data-up="#pl-seek"
           data-left={navL('pl-quality')}
+          data-right={navR('pl-quality')}
           onclick={() => openMenu('quality')}
           class="grid h-11 w-11 place-items-center rounded-full text-xl text-white/90 outline-none transition select:bg-white/20"
           aria-label="Quality">⚙</button
@@ -779,8 +851,8 @@
     </div>
   </div>
 
-  <!-- skip intro/recap — floating, appears during the marker even with the controls hidden -->
-  {#if skipBlock}
+  <!-- skip intro/recap — floating: a few seconds when the marker starts, then only with the controls up -->
+  {#if skipVisible}
     <button
       id="pl-skip"
       data-focusable

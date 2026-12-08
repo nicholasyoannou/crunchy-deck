@@ -1,0 +1,102 @@
+import { writable, get } from 'svelte/store'
+import type { CrEpisode, CrSeason } from '$lib/api/types'
+
+export interface EpisodeOptionsState {
+  open: boolean
+  mode: 'episode' | 'series'
+  subview: 'main' | 'lists'
+  episode: CrEpisode | null
+  seriesId: string
+  seriesTitle: string
+  seasonNumber: number | null
+  seasonEpisodes: CrEpisode[]
+  seasons: CrSeason[]
+  inWatchlist: boolean | null
+  returnFocusId: string | null
+  onPlay: ((epId: string, t?: number) => void) | null
+  onToggleWatchlist: (() => Promise<boolean | null> | void) | null
+}
+
+const CLOSED: EpisodeOptionsState = {
+  open: false,
+  mode: 'episode',
+  subview: 'main',
+  episode: null,
+  seriesId: '',
+  seriesTitle: '',
+  seasonNumber: null,
+  seasonEpisodes: [],
+  seasons: [],
+  inWatchlist: null,
+  returnFocusId: null,
+  onPlay: null,
+  onToggleWatchlist: null
+}
+
+export const episodeOptions = writable<EpisodeOptionsState>(CLOSED)
+
+export function openEpisodeOptions(params: {
+  episode: CrEpisode
+  seriesId: string
+  seriesTitle: string
+  seasonNumber: number | null
+  seasonEpisodes: CrEpisode[]
+  returnFocusId: string | null
+  onPlay: ((epId: string, t?: number) => void) | null
+}): void {
+  episodeOptions.set({
+    ...CLOSED,
+    open: true,
+    mode: 'episode',
+    ...params
+  })
+}
+
+export function openSeriesOptions(params: {
+  seriesId: string
+  seriesTitle: string
+  seasons: CrSeason[]
+  seasonNumber: number | null
+  seasonEpisodes: CrEpisode[]
+  inWatchlist: boolean | null
+  returnFocusId: string | null
+  onToggleWatchlist: (() => Promise<boolean | null> | void) | null
+}): void {
+  episodeOptions.set({
+    ...CLOSED,
+    open: true,
+    mode: 'series',
+    ...params
+  })
+}
+
+export function setOptionsSubview(subview: 'main' | 'lists'): void {
+  episodeOptions.update((s) => (s.open ? { ...s, subview } : s))
+}
+
+export function setOptionsWatchlist(inWatchlist: boolean | null): void {
+  episodeOptions.update((s) => (s.open ? { ...s, inWatchlist } : s))
+}
+
+export function backEpisodeOptions(): void {
+  const cur = get(episodeOptions)
+  if (!cur.open) return
+  if (cur.subview !== 'main') {
+    episodeOptions.update((s) => ({ ...s, subview: 'main' }))
+    return
+  }
+  closeEpisodeOptions()
+}
+
+export function closeEpisodeOptions(): void {
+  const prev = get(episodeOptions)
+  episodeOptions.set(CLOSED)
+  if (prev.returnFocusId) {
+    const id = prev.returnFocusId
+    requestAnimationFrame(() => document.getElementById(id)?.focus())
+  }
+}
+
+export function isEpisodeOptionsOpen(): boolean {
+  return get(episodeOptions).open
+}

@@ -31,44 +31,43 @@ function sign(c: CmsCookie): string {
   return `Signature=${c.signature}&Policy=${c.policy}&Key-Pair-Id=${c.key_pair_id}`
 }
 
+const HERO_TTL_MS = 2 * 60_000
+const EPISODES_TTL_MS = 60_000
+const heroCache = new Map<string, { at: number; data: any }>()
+const episodesCache = new Map<string, { at: number; data: any[] }>()
+
+export function invalidateSeriesCaches() {
+  heroCache.clear()
+  episodesCache.clear()
+}
+
+function parseUpNext(un: any) {
+  const item = un?.data?.[0]
+  if (!item?.panel) return null
+  const em = item.panel.episode_metadata ?? {}
+  return {
+    id: item.panel.id as string,
+    seasonNumber: (em.season_number ?? 0) as number,
+    episodeNumber: (em.episode_number ?? 0) as number,
+    playhead: (item.playhead ?? 0) as number,
+    fullyWatched: !!item.fully_watched
+  }
+}
+
 export async function loadSeries(id: string, locale = 'en-US') {
   const token = await accessToken()
-  const obj: any = await crFetch(`${CR.API}/content/v2/cms/objects/${id}?locale=${locale}`, { bearer: token })
+  // Fetch series metadata, seasons, and resume point concurrently (3 sequential RTTs -> 1 RTT).
+  const [obj, seasons, upNext] = await Promise.all([
+    crFetch<any>(`${CR.API}/content/v2/cms/objects/${id}?locale=${locale}`, { bearer: token }),
+    cmsCookie()
+      .then((c) => crFetch<any>(`${CR.API}/cms/v2${c.bucket}/seasons?series_id=${id}&locale=${locale}&${sign(c)}`))
+      .then((s) => (s?.items ?? s?.data ?? []) as any[])
+      .catch(() => [] as any[]),
+    crFetch<any>(`${CR.API}/content/v2/discover/up_next/${id}?locale=${locale}`, { bearer: token })
+      .then(parseUpNext)
+      .catch(() => null)
+  ])
   const series = obj?.data?.[0] ?? null
-
-  let seasons: any[] = []
-  try {
-    const c = await cmsCookie()
-    const s: any = await crFetch(`${CR.API}/cms/v2${c.bucket}/seasons?series_id=${id}&locale=${locale}&${sign(c)}`)
-    seasons = s?.items ?? s?.data ?? []
-  } catch {
-    /* series still usable without seasons */
-  }
-  // Up-next (resume) episode for a "Continue Watching" button.
-  let upNext: {
-    id: string
-    seasonNumber: number
-    episodeNumber: number
-    playhead: number
-    fullyWatched: boolean
-  } | null = null
-  try {
-    const un: any = await crFetch(`${CR.API}/content/v2/discover/up_next/${id}?locale=${locale}`, { bearer: token })
-    const item = un?.data?.[0]
-    if (item?.panel) {
-      const em = item.panel.episode_metadata ?? {}
-      upNext = {
-        id: item.panel.id,
-        seasonNumber: em.season_number ?? 0,
-        episodeNumber: em.episode_number ?? 0,
-        playhead: item.playhead ?? 0,
-        fullyWatched: !!item.fully_watched
-      }
-    }
-  } catch {
-    /* no resume point */
-  }
-
   return { series, seasons, upNext }
 }
 
@@ -83,39 +82,37 @@ function fmtRating(m: any): string | null {
 // Lightweight detail for the home hero card: age rating, sub/dub, genres, and the resume episode
 // (so the hero can show a Continue/Play button). Cheaper than loadSeries (no seasons/episodes).
 export async function loadHeroDetail(id: string, locale = 'en-US') {
+  const key = `${id}:${locale}`
+  const hit = heroCache.get(key)
+  if (hit && Date.now() - hit.at < HERO_TTL_MS) return hit.data
+
   const token = await accessToken()
-  const obj: any = await crFetch(`${CR.API}/content/v2/cms/objects/${id}?locale=${locale}`, { bearer: token })
+  const [obj, upNext] = await Promise.all([
+    crFetch<any>(`${CR.API}/content/v2/cms/objects/${id}?locale=${locale}`, { bearer: token }),
+    crFetch<any>(`${CR.API}/content/v2/discover/up_next/${id}?locale=${locale}`, { bearer: token })
+      .then(parseUpNext)
+      .catch(() => null)
+  ])
   const d = obj?.data?.[0] ?? {}
   const sm = d.series_metadata ?? d.movie_metadata ?? {}
 
-  let upNext: { id: string; seasonNumber: number; episodeNumber: number; playhead: number; fullyWatched: boolean } | null = null
-  try {
-    const un: any = await crFetch(`${CR.API}/content/v2/discover/up_next/${id}?locale=${locale}`, { bearer: token })
-    const item = un?.data?.[0]
-    if (item?.panel) {
-      const em = item.panel.episode_metadata ?? {}
-      upNext = {
-        id: item.panel.id,
-        seasonNumber: em.season_number ?? 0,
-        episodeNumber: em.episode_number ?? 0,
-        playhead: item.playhead ?? 0,
-        fullyWatched: !!item.fully_watched
-      }
-    }
-  } catch {
-    /* no resume point (e.g. a movie or nothing watched) */
-  }
-
-  return {
+  const data = {
     rating: fmtRating(sm),
     isDubbed: !!sm.is_dubbed,
     isSubbed: !!sm.is_subbed,
     genres: (sm.tenant_categories ?? []) as string[],
     upNext
   }
+  if (heroCache.size > 40) heroCache.clear()
+  heroCache.set(key, { at: Date.now(), data })
+  return data
 }
 
 export async function loadEpisodes(seasonId: string, locale = 'en-US') {
+  const key = `${seasonId}:${locale}`
+  const hit = episodesCache.get(key)
+  if (hit && Date.now() - hit.at < EPISODES_TTL_MS) return hit.data
+
   const c = await cmsCookie()
   const e: any = await crFetch(`${CR.API}/cms/v2${c.bucket}/episodes?season_id=${seasonId}&locale=${locale}&${sign(c)}`)
   const items: any[] = e?.items ?? e?.data ?? []
@@ -143,5 +140,7 @@ export async function loadEpisodes(seasonId: string, locale = 'en-US') {
     /* progress optional */
   }
 
+  if (episodesCache.size > 30) episodesCache.clear()
+  episodesCache.set(key, { at: Date.now(), data: items })
   return items
 }

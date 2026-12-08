@@ -22,9 +22,22 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
       - run: pnpm install --frozen-lockfile
+      # Build optional offline media cache helper before build:electron so postbuild-electron.mjs
+      # records its SHA-256 digest in dist-electron/helper-integrity.json. Forks without the secret
+      # skip cleanly; when CR_CACHE_HELPER_REPO is set, a fetch/build error fails the release.
+      - run: |
+          if [ -n "$CR_CACHE_HELPER_REPO" ]; then export CR_CACHE_HELPER_REQUIRED=1; fi
+          pnpm build:sidecar
+        env:
+          CR_CACHE_HELPER_REPO: ${{ secrets.CR_CACHE_HELPER_REPO }}
+          CR_CACHE_HELPER_TOKEN: ${{ secrets.CR_CACHE_HELPER_TOKEN }}
       - run: pnpm build:web
       - run: pnpm build:electron
+        env:
+          CR_ANILIST_CLIENT_ID: ${{ secrets.CR_ANILIST_CLIENT_ID }}
+          CR_MAL_CLIENT_ID: ${{ secrets.CR_MAL_CLIENT_ID }}
       # The tag is the version, so dev tags work without editing package.json.
       - run: pnpm exec electron-builder --linux --publish always -c.extraMetadata.version="${GITHUB_REF_NAME#v}"
         env:

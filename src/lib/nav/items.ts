@@ -19,7 +19,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { key: 'search', label: 'Search', icon: 'search', route: '/search' },
       { key: 'home', label: 'Home', icon: 'home', route: '/home' },
       { key: 'watchlist', label: 'Watchlist', icon: 'bookmark', route: '/watchlist' },
-      { key: 'history', label: 'History', icon: 'history', route: '/history' }
+      { key: 'history', label: 'History', icon: 'history', route: '/history' },
+      { key: 'downloads', label: 'Downloads', icon: 'download', route: '/downloads' }
     ]
   },
   {

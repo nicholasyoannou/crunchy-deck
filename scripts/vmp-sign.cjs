@@ -1,20 +1,43 @@
 const { execFileSync } = require('node:child_process')
+const path = require('node:path')
+const { flipFuses, FuseVersion, FuseV1Options } = require('@electron/fuses')
 
-// electron-builder afterPack hook: production VMP-sign the packaged app with castLabs EVS so the
-// Widevine CDM is accepted by PRODUCTION license servers (Crunchyroll). castLabs' prebuilt Electron
-// is only DEV-signed, which production servers reject (HTTP 400 on the license challenge).
+// electron-builder afterPack hook:
+// 1. Flip Electron Fuses on every target so packaged binaries cannot be run as a bare Node runtime
+//    (`ELECTRON_RUN_AS_NODE=1`) or attached via `--inspect` / `--remote-debugging-port`.
+// 2. Production VMP-sign Windows/macOS builds with castLabs EVS so Widevine L3/VMP works against
+//    production license servers (Linux does not require VMP signing).
 //
-// One-time setup (per machine):
-//   python -m pip install castlabs-evs
-//   python -m castlabs_evs.account signup     # free; creates the EVS account used to sign
-//
-// Set EVS_SKIP=1 to package without signing (the unsigned build will NOT get production licenses).
-module.exports = async function vmpSign(context) {
+// Set EVS_SKIP=1 to skip VMP signing (fuses are still applied).
+function resolveExecutable(context) {
+  const { appOutDir, electronPlatformName, packager } = context
+  if (electronPlatformName === 'darwin') {
+    return path.join(appOutDir, `${packager.appInfo.productFilename}.app`)
+  }
+  if (electronPlatformName === 'win32') {
+    return path.join(appOutDir, `${packager.appInfo.productFilename}.exe`)
+  }
+  return path.join(appOutDir, packager.executableName)
+}
+
+module.exports = async function afterPack(context) {
+  const exePath = resolveExecutable(context)
+  console.log('[fuses] flipping Electron security fuses on', exePath)
+  await flipFuses(exePath, {
+    version: FuseVersion.V1,
+    [FuseV1Options.RunAsNode]: false,
+    [FuseV1Options.EnableCookieEncryption]: true,
+    [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+    [FuseV1Options.EnableNodeCliInspectArguments]: false,
+    [FuseV1Options.OnlyLoadAppFromAsar]: true
+  })
+  console.log('[fuses] applied OK')
+
   if (process.env.EVS_SKIP === '1') {
     console.log('[vmp] EVS_SKIP=1 — skipping VMP signing (no production Widevine licenses)')
     return
   }
-  // Linux doesn't need VMP signing — the base project (crunchyroll-linux) ships unsigned and the
+  // Linux doesn't need VMP signing — the base project ships unsigned and the
   // tv/samsung license works on the Steam Deck. EVS sign-pkg also can't process Linux ELF binaries
   // from a Windows host. So only VMP-sign Windows/macOS packages.
   if (context.electronPlatformName === 'linux') {

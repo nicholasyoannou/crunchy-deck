@@ -8,7 +8,8 @@
     upNext,
     onplay,
     inWatchlist = null,
-    ontoggle
+    ontoggle,
+    onmore
   }: {
     hint: SeriesHint | null
     info: CrSeriesInfo | null
@@ -16,23 +17,12 @@
     onplay: () => void
     inWatchlist?: boolean | null
     ontoggle?: () => void
+    onmore?: () => void
   } = $props()
 
   let bgLoaded = $state(false)
   const title = $derived(info?.title ?? hint?.title ?? '')
 
-  // Snap the scroll container to the top when the play button takes focus, so the full hero shows.
-  function heroFocus(e: FocusEvent) {
-    let p = (e.currentTarget as HTMLElement).parentElement
-    while (p) {
-      const oy = getComputedStyle(p).overflowY
-      if (oy === 'auto' || oy === 'scroll') {
-        p.scrollTo({ top: 0, behavior: 'smooth' })
-        break
-      }
-      p = p.parentElement
-    }
-  }
   const playLabel = $derived(
     upNext && !upNext.fullyWatched
       ? `Continue · S${upNext.seasonNumber} E${upNext.episodeNumber}`
@@ -62,7 +52,10 @@
 
   <div class="absolute bottom-8 left-10 max-w-[55%]">
     {#if title}
-      <h1 class="mb-3 text-4xl font-black drop-shadow-lg">{title}</h1>
+      <!-- Scale long titles down and cap at three lines so they stay clear of the hero art. -->
+      <h1
+        class="mb-3 font-black drop-shadow-lg {title.length > 40 ? 'line-clamp-3 text-[26px] leading-[1.15]' : 'text-4xl'}"
+      >{title}</h1>
     {:else}
       <div class="shimmer mb-3 h-10 w-80 rounded"></div>
     {/if}
@@ -81,8 +74,8 @@
           id="hero-play"
           data-focusable
           data-focus-self
+          data-scroll-top
           onclick={onplay}
-          onfocus={heroFocus}
           class="inline-flex items-center gap-2 rounded-lg bg-brand px-7 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40"
         >
           <span class="text-lg">▶</span>
@@ -93,12 +86,31 @@
             id="hero-watchlist"
             data-focusable
             data-focus-self
+            data-scroll-top
             onclick={ontoggle}
             aria-pressed={inWatchlist}
             class="inline-flex items-center gap-2 rounded-lg bg-surface-2/90 px-5 py-3 font-bold text-white outline-none transition select:ring-4 select:ring-white/30"
           >
             <span class="text-lg">{inWatchlist ? '✓' : '＋'}</span>
             {inWatchlist ? 'In Watchlist' : 'Watchlist'}
+          </button>
+        {/if}
+        {#if onmore}
+          <button
+            id="hero-more"
+            data-focusable
+            data-focus-self
+            data-scroll-top
+            onclick={onmore}
+            aria-label="More options"
+            title="More options"
+            class="inline-flex h-[48px] w-[48px] items-center justify-center rounded-lg bg-surface-2/90 text-white outline-none transition select:ring-4 select:ring-white/30"
+          >
+            <svg viewBox="0 0 24 24" fill="currentColor" class="h-5 w-5" aria-hidden="true">
+              <circle cx="5" cy="12" r="2" />
+              <circle cx="12" cy="12" r="2" />
+              <circle cx="19" cy="12" r="2" />
+            </svg>
           </button>
         {/if}
       </div>
