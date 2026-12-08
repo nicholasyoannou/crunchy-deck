@@ -674,17 +674,17 @@
   {:else if view === 'managepin'}
     {#if manageStep === 'password'}
       <div class="relative z-10 w-full max-w-md px-6 text-center">
-        <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-surface-2 text-brand ring-1 ring-white/10">
-          <Icon name="shield-lock" size={24} />
+        <div class="mx-auto mb-2.5 grid h-10 w-10 place-items-center rounded-xl bg-surface-2 text-brand ring-1 ring-white/10">
+          <Icon name="shield-lock" size={20} />
         </div>
-        <h1 class="text-2xl font-black text-white">Verify your account</h1>
-        <p class="mt-1.5 text-sm text-white/60">
+        <h1 class="text-xl font-black text-white">Verify your account</h1>
+        <p class="mt-1 text-xs text-white/60">
           Enter your Crunchyroll account password to {editingProfile?.is_pin_protected ? 'change or remove' : 'set'} a PIN
           {#if editingProfile}for {label(editingProfile)}{/if}.
         </p>
 
-        <div class="mt-6 text-left">
-          <label for="pin-account-password" class="mb-2 block text-sm font-semibold text-white/60">Account password</label>
+        <div class="mt-4 text-left">
+          <label for="pin-account-password" class="mb-1.5 block text-xs font-semibold text-white/60">Account password</label>
           <input
             id="pin-account-password"
             type="password"
@@ -696,15 +696,15 @@
             onkeydown={(e) => {
               if (e.key === 'Enter') void submitAccountPassword()
             }}
-            class="w-full rounded-card bg-surface-2 px-4 py-3 text-lg outline-none ring-2 ring-transparent select:ring-brand"
+            class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
           />
         </div>
         {#if useOSK}
-          <div class="mt-3"><OnScreenKeyboard value={accountPassword} onchange={(v) => (accountPassword = v)} /></div>
+          <div class="mt-2.5"><OnScreenKeyboard value={accountPassword} onchange={(v) => (accountPassword = v)} /></div>
         {/if}
-        {#if manageError}<p class="mt-3 text-sm font-semibold text-brand">{manageError}</p>{/if}
+        {#if manageError}<p class="mt-2.5 text-xs font-semibold text-brand">{manageError}</p>{/if}
 
-        <div class="mt-6 flex justify-center gap-3">
+        <div class="mt-4 flex justify-center gap-2.5">
           <button
             id="pin-pwd-submit"
             type="button"
@@ -712,7 +712,7 @@
             data-focus-self
             disabled={manageBusy}
             onclick={submitAccountPassword}
-            class="rounded-lg bg-brand px-7 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50 {!accountPassword
+            class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50 {!accountPassword
               ? 'opacity-75'
               : ''}"
           >
@@ -725,24 +725,24 @@
             data-focus-self
             disabled={manageBusy}
             onclick={() => history.back()}
-            class="rounded-lg bg-surface-2 px-6 py-3 font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
+            class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
           >
             Cancel
           </button>
         </div>
       </div>
     {:else if manageStep === 'choose'}
-      <div class="relative z-10 w-full max-w-md px-6 text-center">
-        <div class="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-2xl bg-brand/15 text-brand ring-1 ring-brand/30">
-          <Icon name="lock" size={24} />
+      <div class="relative z-10 w-full max-w-sm px-6 text-center">
+        <div class="mx-auto mb-2.5 grid h-10 w-10 place-items-center rounded-xl bg-brand/15 text-brand ring-1 ring-brand/30">
+          <Icon name="lock" size={20} />
         </div>
-        <h1 class="text-2xl font-black text-white">Manage Profile PIN</h1>
-        <p class="mt-1.5 text-sm text-white/60">
+        <h1 class="text-xl font-black text-white">Manage Profile PIN</h1>
+        <p class="mt-1 text-xs text-white/60">
           PIN protection is enabled{#if editingProfile} for {label(editingProfile)}{/if}.
         </p>
-        {#if manageError}<p class="mt-3 text-sm font-semibold text-brand">{manageError}</p>{/if}
+        {#if manageError}<p class="mt-2.5 text-xs font-semibold text-brand">{manageError}</p>{/if}
 
-        <div class="mt-6 flex flex-col gap-3">
+        <div class="mt-4 flex flex-col gap-2.5">
           <button
             id="pin-action-change"
             type="button"
@@ -750,7 +750,7 @@
             data-focus-self
             disabled={manageBusy}
             onclick={startChangePin}
-            class="rounded-lg bg-brand px-6 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
+            class="rounded-lg bg-brand px-5 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
           >
             Change PIN
           </button>
@@ -762,7 +762,7 @@
             disabled={manageBusy}
             onclick={confirmRemovePin}
             onblur={() => (removeArmed = false)}
-            class="rounded-lg px-6 py-3 font-bold outline-none transition select:ring-4 select:ring-white/30 disabled:opacity-50 {removeArmed
+            class="rounded-lg px-5 py-2.5 text-sm font-bold outline-none transition select:ring-4 select:ring-white/30 disabled:opacity-50 {removeArmed
               ? 'bg-red-600 text-white'
               : 'bg-surface-2 text-red-300/90 select:bg-red-600/25'}"
           >
@@ -775,7 +775,7 @@
             data-focus-self
             disabled={manageBusy}
             onclick={() => history.back()}
-            class="rounded-lg bg-surface-2 px-6 py-3 font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
+            class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
           >
             Back
           </button>
@@ -812,13 +812,13 @@
       />
     {/if}
   {:else if view === 'create' || view === 'edit'}
-    <div class="relative z-10 w-full max-w-xl px-6 text-center">
-      <h1 class="mb-6 text-3xl font-black">{view === 'edit' ? 'Edit Profile' : 'Create Profile'}</h1>
+    <div class="relative z-10 w-full max-w-lg px-6 text-center">
+      <h1 class="mb-3.5 text-2xl font-black">{view === 'edit' ? 'Edit Profile' : 'Create Profile'}</h1>
 
-      <div class="mb-6 flex flex-wrap items-center justify-center gap-6">
+      <div class="mb-4 flex flex-wrap items-center justify-center gap-5">
         <!-- Avatar preview + button -->
-        <div class="flex flex-col items-center gap-2.5">
-          <div class="h-28 w-28 overflow-hidden rounded-2xl bg-surface-2 ring-2 ring-white/15">
+        <div class="flex flex-col items-center gap-2">
+          <div class="h-20 w-20 overflow-hidden rounded-xl bg-surface-2 ring-2 ring-white/15">
             <img src={AVATAR(formAvatar)} alt="Chosen avatar" onerror={onAvatarError} class="h-full w-full object-cover" />
           </div>
           <button
@@ -826,18 +826,18 @@
             data-focusable
             data-focus-self
             onclick={openAvatarPicker}
-            class="rounded-full bg-surface-2 px-4 py-1.5 text-sm font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
+            class="rounded-full bg-surface-2 px-3.5 py-1 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
             >Change avatar</button
           >
         </div>
 
         <!-- Background wallpaper preview + button -->
-        <div class="flex flex-col items-center gap-2.5">
-          <div class="relative h-28 w-52 overflow-hidden rounded-2xl bg-surface-2 ring-2 ring-white/15">
+        <div class="flex flex-col items-center gap-2">
+          <div class="relative h-20 w-40 overflow-hidden rounded-xl bg-surface-2 ring-2 ring-white/15">
             {#if WALLPAPER(formWallpaper)}
               <img src={WALLPAPER(formWallpaper)} alt="Chosen background" class="h-full w-full object-cover" />
             {:else}
-              <div class="grid h-full w-full place-items-center text-xs font-semibold text-white/40">
+              <div class="grid h-full w-full place-items-center px-2 text-[11px] font-semibold text-white/40">
                 Default dark background
               </div>
             {/if}
@@ -847,13 +847,13 @@
             data-focusable
             data-focus-self
             onclick={openWallpaperPicker}
-            class="rounded-full bg-surface-2 px-4 py-1.5 text-sm font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
+            class="rounded-full bg-surface-2 px-3.5 py-1 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
             >Change background</button
           >
         </div>
       </div>
 
-      <label for={view === 'edit' ? 'edit-name' : 'new-name'} class="mb-2 block text-left text-sm font-semibold text-white/60">
+      <label for={view === 'edit' ? 'edit-name' : 'new-name'} class="mb-1.5 block text-left text-xs font-semibold text-white/60">
         Profile name
       </label>
       <input
@@ -863,13 +863,13 @@
         maxlength="50"
         bind:value={formName}
         placeholder="Profile name"
-        class="w-full rounded-card bg-surface-2 px-4 py-3 text-lg outline-none ring-2 ring-transparent select:ring-brand"
+        class="w-full rounded-card bg-surface-2 px-3.5 py-2.5 text-base outline-none ring-2 ring-transparent select:ring-brand"
       />
       {#if useOSK}
-        <div class="mt-3"><OnScreenKeyboard value={formName} onchange={(v) => (formName = v.slice(0, 50))} /></div>
+        <div class="mt-2.5"><OnScreenKeyboard value={formName} onchange={(v) => (formName = v.slice(0, 50))} /></div>
       {/if}
       {#if view === 'create'}
-        <div class="mt-4 flex items-stretch gap-2">
+        <div class="mt-3 flex items-stretch gap-2">
           <button
             id="new-teen"
             data-focusable
@@ -877,14 +877,14 @@
             role="switch"
             aria-checked={formTeen}
             onclick={() => (formTeen = !formTeen)}
-            class="flex min-w-0 flex-1 items-center justify-between gap-4 rounded-card bg-surface-2 px-4 py-3 text-left outline-none transition select:ring-2 select:ring-brand"
+            class="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-card bg-surface-2 px-3.5 py-2.5 text-left outline-none transition select:ring-2 select:ring-brand"
           >
             <span class="min-w-0">
-              <span class="block font-bold text-white/90">Teen profile</span>
-              <span class="block text-xs text-white/50">Only titles rated 14+ or lower. The limit can be changed later.</span>
+              <span class="block text-sm font-bold text-white/90">Teen profile</span>
+              <span class="block text-[11px] text-white/50">Only titles rated 14+ or lower. The limit can be changed later.</span>
             </span>
-            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {formTeen ? 'bg-brand' : 'bg-surface-3'}">
-              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {formTeen ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            <span class="relative h-5 w-10 shrink-0 rounded-full transition-colors {formTeen ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-all {formTeen ? 'left-[1.375rem]' : 'left-0.5'}"></span>
             </span>
           </button>
           <button
@@ -893,31 +893,31 @@
             data-focus-self
             aria-label="About content ratings"
             onclick={openRatingsHelp}
-            class="w-12 shrink-0 rounded-card bg-surface-2 text-lg font-black text-white/80 outline-none transition select:ring-2 select:ring-brand"
+            class="w-11 shrink-0 rounded-card bg-surface-2 text-base font-black text-white/80 outline-none transition select:ring-2 select:ring-brand"
             >?</button
           >
         </div>
       {:else if editingProfile}
-        <div class="mt-4">
+        <div class="mt-3">
           <button
             id="edit-pin"
             type="button"
             data-focusable
             data-focus-self
             onclick={openManagePin}
-            class="flex w-full items-center justify-between gap-4 rounded-card bg-surface-2 px-4 py-3 text-left outline-none transition select:ring-2 select:ring-brand"
+            class="flex w-full items-center justify-between gap-3 rounded-card bg-surface-2 px-3.5 py-2.5 text-left outline-none transition select:ring-2 select:ring-brand"
           >
             <span class="flex min-w-0 items-center gap-3">
               <span
-                class="grid h-9 w-9 shrink-0 place-items-center rounded-xl {editingProfile.is_pin_protected
+                class="grid h-8 w-8 shrink-0 place-items-center rounded-lg {editingProfile.is_pin_protected
                   ? 'bg-brand/20 text-brand'
                   : 'bg-surface-3 text-white/60'}"
               >
-                <Icon name="lock" size={18} />
+                <Icon name="lock" size={16} />
               </span>
               <span class="min-w-0">
-                <span class="block font-bold text-white/90">Profile PIN</span>
-                <span class="block text-xs text-white/50">
+                <span class="block text-sm font-bold text-white/90">Profile PIN</span>
+                <span class="block text-[11px] text-white/50">
                   {editingProfile.is_pin_protected
                     ? '4-digit PIN enabled — change or remove PIN'
                     : 'Lock this profile with a 4-digit PIN'}
@@ -930,15 +930,15 @@
                 : 'text-white/60'}"
             >
               {editingProfile.is_pin_protected ? 'On' : 'Off'}
-              <Icon name="chevron-right" size={16} />
+              <Icon name="chevron-right" size={15} />
             </span>
           </button>
         </div>
       {/if}
-      {#if pinStatusMsg}<p class="mt-3 text-sm font-semibold text-emerald-400">{pinStatusMsg}</p>{/if}
-      {#if formError}<p class="mt-3 text-sm text-brand">{formError}</p>{/if}
+      {#if pinStatusMsg}<p class="mt-2 text-xs font-semibold text-emerald-400">{pinStatusMsg}</p>{/if}
+      {#if formError}<p class="mt-2 text-xs text-brand">{formError}</p>{/if}
 
-      <div class="mt-6 flex flex-wrap justify-center gap-3">
+      <div class="mt-4 flex flex-wrap justify-center gap-2.5">
         {#if view === 'create'}
           <button
             id="new-create"
@@ -946,7 +946,7 @@
             data-focus-self
             disabled={saving || !formName.trim()}
             onclick={submitCreate}
-            class="rounded-lg bg-brand px-7 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
+            class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
             >{saving ? 'Creating…' : 'Create Profile'}</button
           >
           <button
@@ -954,7 +954,7 @@
             data-focusable
             data-focus-self
             onclick={() => history.back()}
-            class="rounded-lg bg-surface-2 px-6 py-3 font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
+            class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
             >Cancel</button
           >
         {:else}
@@ -964,7 +964,7 @@
             data-focus-self
             disabled={saving || !formName.trim()}
             onclick={submitEdit}
-            class="rounded-lg bg-brand px-7 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
+            class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
             >{saving ? 'Saving…' : 'Save Changes'}</button
           >
           <button
@@ -972,7 +972,7 @@
             data-focusable
             data-focus-self
             onclick={() => history.back()}
-            class="rounded-lg bg-surface-2 px-6 py-3 font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
+            class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
             >Cancel</button
           >
           {#if editingProfile && !editingProfile.is_primary && profiles.length > 1}
@@ -983,7 +983,7 @@
               disabled={deleting}
               onclick={confirmDeleteProfile}
               onblur={() => (deleteArmed = false)}
-              class="rounded-lg px-5 py-3 font-bold outline-none transition select:ring-4 select:ring-white/30 disabled:opacity-50 {deleteArmed
+              class="rounded-lg px-4 py-2.5 text-sm font-bold outline-none transition select:ring-4 select:ring-white/30 disabled:opacity-50 {deleteArmed
                 ? 'bg-red-600 text-white'
                 : 'bg-surface-2 text-red-300/90 select:bg-red-600/25'}"
               >{deleting ? 'Deleting…' : deleteArmed ? 'Press again to delete' : 'Delete Profile'}</button
