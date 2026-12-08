@@ -821,9 +821,9 @@
         <h1 class="text-xl font-black text-white">{view === 'forgotpin' ? 'Forgot Profile PIN?' : 'Verify your account'}</h1>
         <p class="mt-1 text-xs text-white/60">
           {#if view === 'forgotpin'}
-            Enter your Crunchyroll account password to reset or remove the PIN{#if pinTargetProfile} for {label(pinTargetProfile)}{/if}.
+            Enter your Crunchyroll account password to reset or remove the PIN{pinTargetProfile ? ` for ${label(pinTargetProfile)}` : ''}.
           {:else}
-            Enter your Crunchyroll account password to {pinTargetProfile?.is_pin_protected ? 'change or remove' : 'set'} a PIN{#if pinTargetProfile} for {label(pinTargetProfile)}{/if}.
+            Enter your Crunchyroll account password to {pinTargetProfile?.is_pin_protected ? 'change or remove' : 'set'} a PIN{pinTargetProfile ? ` for ${label(pinTargetProfile)}` : ''}.
           {/if}
         </p>
 
@@ -919,7 +919,7 @@
         </div>
         <h1 class="text-xl font-black text-white">{view === 'forgotpin' ? 'Reset Profile PIN' : 'Manage Profile PIN'}</h1>
         <p class="mt-1 text-xs text-white/60">
-          PIN protection is enabled{#if pinTargetProfile} for {label(pinTargetProfile)}{/if}.
+          PIN protection is enabled{pinTargetProfile ? ` for ${label(pinTargetProfile)}` : ''}.
         </p>
         {#if manageError}<p class="mt-2.5 text-xs font-semibold text-brand">{manageError}</p>{/if}
 
