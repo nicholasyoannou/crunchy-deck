@@ -7,6 +7,7 @@ export const TRAILER_COMMANDS = ['toggle', 'back', 'forward', 'show', 'captions'
 export type TrailerCommand = (typeof TRAILER_COMMANDS)[number]
 
 export const TRAILER_CLOSE_SIGNAL = '__cd_trailer_close__'
+export const TRAILER_RECOVER_SIGNAL = '__cd_trailer_recover__:'
 
 export const TRAILER_CSS = `
 /* Hide every sibling of #player (YouTube's #player-controls header, center pause button, "More videos"
@@ -94,6 +95,7 @@ export function trailerUiScript(title: string, channel = ''): string {
   const fallbackTitle = ${JSON.stringify(title)}
   const fallbackChannel = ${JSON.stringify(channel)}
   const closeSignal = ${JSON.stringify(TRAILER_CLOSE_SIGNAL)}
+  const recoverSignal = ${JSON.stringify(TRAILER_RECOVER_SIGNAL)}
 
   const root = el('div')
   root.id = 'cd-trailer'
@@ -142,6 +144,9 @@ export function trailerUiScript(title: string, channel = ''): string {
   let scrubTimer = 0
   let seekingUntil = 0
   let seekExpected = null
+  let lastAdvanceTime = -1
+  let stalledSince = 0
+  let recoverySent = false
   let segments = []
   let renderedSegDur = 0
 
@@ -279,11 +284,9 @@ export function trailerUiScript(title: string, channel = ''): string {
           }, delay))
         }
       } else {
+        // Never call unloadModule('captions') / unloadModule('cc'): in YouTube's SABR embed player,
+        // unloading caption modules corrupts the MSE segment scheduler and stalls playback past 60s.
         if (typeof p.setOption === 'function') p.setOption('captions', 'track', {})
-        if (typeof p.unloadModule === 'function') {
-          p.unloadModule('captions')
-          p.unloadModule('cc')
-        }
       }
     } catch {}
   }
@@ -321,13 +324,29 @@ export function trailerUiScript(title: string, channel = ''): string {
 
   const render = () => {
     updateMeta()
-    const { playing, ended, buffering } = getPlaybackFlags()
+    const { playing, paused, ended, buffering } = getPlaybackFlags()
     const dur = getDuration()
     const liveTime = getTime()
     if (seekExpected !== null && (Date.now() > seekingUntil || Math.abs(liveTime - seekExpected) < 1.5)) {
       seekExpected = null
     }
     const cur = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : liveTime)
+
+    // Watchdog for YouTube's SABR 60s stall: if buffering/unstarted with zero playback advance for >= 3.5s
+    // while not paused/ended/scrubbing, ask main.ts to reload the embed cleanly at the exact target timestamp.
+    if (paused || ended || scrubTarget !== null) {
+      stalledSince = 0
+    } else if (lastAdvanceTime < 0 || Math.abs(liveTime - lastAdvanceTime) >= 0.15) {
+      lastAdvanceTime = liveTime
+      stalledSince = 0
+    } else if (buffering && !recoverySent && dur > 5) {
+      if (stalledSince === 0) stalledSince = Date.now()
+      else if (Date.now() - stalledSince >= 2800) {
+        recoverySent = true
+        const target = Math.max(0, Math.min(dur - 2, seekExpected !== null ? seekExpected : liveTime))
+        console.log(recoverSignal + Math.floor(target))
+      }
+    }
     const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0
     const bufPct = dur > 0 ? Math.max(0, Math.min(100, (getBufferedEnd() / dur) * 100)) : 0
 

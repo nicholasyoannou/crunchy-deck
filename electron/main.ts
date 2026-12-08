@@ -4,9 +4,8 @@ import path from 'node:path'
 import http from 'node:http'
 import dns from 'node:dns'
 import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type WriteStream } from 'node:fs'
-import { readFile, writeFile } from 'node:fs/promises'
-import { ElectronBlocker } from '@ghostery/adblocker-electron'
-import { TRAILER_COMMANDS, TRAILER_CSS, TRAILER_CLOSE_SIGNAL, trailerUiScript, type TrailerCommand } from './trailerUi.js'
+import { readFile } from 'node:fs/promises'
+import { TRAILER_COMMANDS, TRAILER_CSS, TRAILER_CLOSE_SIGNAL, TRAILER_RECOVER_SIGNAL, trailerUiScript, type TrailerCommand } from './trailerUi.js'
 import { fetchSponsorBlockSegments, type TrailerSegment } from './cr/sponsorBlock.js'
 
 // Prefer IPv4: the Steam runtime / gamescope network namespace often has broken IPv6, so Node's default
@@ -52,6 +51,8 @@ const onGamescope = !!(
 // Capture Chromium/GPU-process failures too. These can occur before the JS logger is installed and are
 // otherwise invisible when Steam starts the packaged app without a terminal.
 app.commandLine.appendSwitch('enable-logging', 'file')
+// Allow trailer embeds (including automatic SABR stall recovery reloads) to autoplay without a gesture.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
 // Steam Gaming Mode is an XWayland client inside gamescope. Electron 38+ may auto-select native Wayland,
 // which is a materially different compositor path from Desktop Mode and can produce a black window or
@@ -503,13 +504,12 @@ app.whenReady().then(async () => {
   app.exit(1)
 })
 
-// Isolated, ephemeral (cookie-free) WebContentsView for YouTube No-Cookie trailers.
+// Isolated, ephemeral (in-memory) WebContentsView for YouTube No-Cookie trailers.
 // The main BrowserWindow uses Crunchyroll's Tizen SMART-TV User-Agent, which causes YouTube's
 // embed JS to display "YouTube is not available". Running the embed in its own WebContentsView
-// gives it a standard Linux Chrome UA (both HTTP and navigator.userAgent) and a clean HTTPS
-// Referer without touching defaultSession's Crunchyroll media header rules.
-const TRAILER_UA =
-  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+// gives it a standard Linux Chrome UA matching Electron's Chromium version (avoiding Sec-CH-UA
+// mismatches that trigger BotGuard 60s SABR caps) and a clean HTTPS Referer on main-frame loads.
+const TRAILER_UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome || '144.0.0.0'} Safari/537.36`
 let trailerHost: BrowserWindow | null = null
 let trailerView: WebContentsView | null = null
 let trailerIpcRegistered = false
@@ -546,35 +546,46 @@ function destroyTrailerView(notifyRenderer = false) {
   }
 }
 
-// The trailer's own in-memory session: standard Chrome UA and an https Referer (YouTube refuses the Tizen UA and
-// empty referrers), Ghostery's ad and tracker blocking, and no cookies kept at all.
+// The trailer's own in-memory session (not `persist:` — cleared on close so nothing outlives a trailer):
+// matching Chrome UA, main-frame HTTPS Referer, and a surgical ad-only filter that blocks ad networks
+// without blocking YouTube's BotGuard / SABR attestation endpoints (which would stall playback at 60s).
 function trailerSession(): Promise<void> {
   const ses = session.fromPartition('trailer-nocookie')
-  trailerSessionReady ??= (async () => {
+  trailerSessionReady ??= Promise.resolve().then(() => {
+    ses.setUserAgent(TRAILER_UA)
+    ses.webRequest.onBeforeRequest(
+      {
+        urls: [
+          '*://*.doubleclick.net/*',
+          '*://*.googleadservices.com/*',
+          '*://*.youtube-nocookie.com/pagead/*',
+          '*://*.youtube.com/pagead/*',
+          '*://*.youtube-nocookie.com/api/stats/ads*',
+          '*://*.youtube.com/api/stats/ads*',
+          '*://*.youtube-nocookie.com/get_midroll_info*',
+          '*://*.youtube.com/get_midroll_info*',
+          '*://*.youtube-nocookie.com/youtubei/v1/player/ad_break*',
+          '*://*.youtube.com/youtubei/v1/player/ad_break*'
+        ]
+      },
+      (_details, cb) => cb({ cancel: true })
+    )
     ses.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube-nocookie.com/*', '*://*.youtube.com/*'] }, (details, cb) => {
       const headers = { ...details.requestHeaders }
       for (const k of Object.keys(headers)) {
         const lk = k.toLowerCase()
-        if (lk === 'referer' || lk === 'user-agent' || lk === 'accept-language' || lk === 'cookie') delete headers[k]
+        if (lk === 'user-agent' || lk === 'accept-language' || (details.resourceType === 'mainFrame' && lk === 'referer')) {
+          delete headers[k]
+        }
       }
       headers['User-Agent'] = TRAILER_UA
-      headers['Referer'] = 'https://nicholasyoannou.github.io/crunchy-deck/'
       headers['Accept-Language'] = 'en-US,en;q=0.9'
+      if (details.resourceType === 'mainFrame') {
+        headers['Referer'] = 'https://nicholasyoannou.github.io/crunchy-deck/'
+      }
       cb({ requestHeaders: headers })
     })
-    ses.cookies.on('changed', (_e, cookie, _cause, removed) => {
-      if (removed) return
-      const host = (cookie.domain ?? '').replace(/^\./, '')
-      void ses.cookies.remove(`https://${host}${cookie.path ?? '/'}`, cookie.name)
-    })
-    try {
-      const cache = path.join(app.getPath('userData'), 'trailer-adblock.bin')
-      const blocker = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetch, { path: cache, read: readFile, write: writeFile })
-      blocker.enableBlockingInSession(ses)
-    } catch (e) {
-      console.warn('[trailer] ad blocker unavailable:', e) // lists not cached yet and no network
-    }
-  })()
+  })
   return trailerSessionReady
 }
 
@@ -603,13 +614,40 @@ function initTrailerPlayer(win: BrowserWindow) {
         sandbox: true
       }
     })
+    let allowNextNav = false
+    let recoveries = 0
+    const loadEmbedAt = (startSec = 0) => {
+      if (trailerView !== view || view.webContents.isDestroyed()) return
+      allowNextNav = true
+      const startParam = startSec > 0 ? `&start=${Math.floor(startSec)}` : ''
+      const embedUrl =
+        `https://www.youtube-nocookie.com/embed/${encodeURIComponent(cleanId)}` +
+        `?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=0&hl=en${startParam}`
+      void view.webContents.loadURL(embedUrl, {
+        httpReferrer: 'https://nicholasyoannou.github.io/crunchy-deck/',
+        userAgent: TRAILER_UA
+      })
+    }
     view.setBackgroundColor('#000000')
     view.webContents.setUserAgent(TRAILER_UA)
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    view.webContents.on('will-navigate', (e) => e.preventDefault()) // YouTube's own links stay inert
+    view.webContents.on('will-navigate', (e) => {
+      if (allowNextNav) {
+        allowNextNav = false
+        return
+      }
+      e.preventDefault() // YouTube's own links stay inert
+    })
     view.webContents.on('console-message', (ev: any, _lvl?: number, legacyMsg?: string) => {
       const msg = typeof ev?.message === 'string' ? ev.message : legacyMsg
-      if (msg === TRAILER_CLOSE_SIGNAL) destroyTrailerView(true)
+      if (msg === TRAILER_CLOSE_SIGNAL) {
+        destroyTrailerView(true)
+      } else if (typeof msg === 'string' && msg.startsWith(TRAILER_RECOVER_SIGNAL) && recoveries < 8) {
+        const sec = Math.max(0, Number(msg.slice(TRAILER_RECOVER_SIGNAL.length)) || 0)
+        recoveries++
+        console.log(`[trailer] SABR stall recovery #${recoveries} -> start=${sec}s (${cleanId})`)
+        loadEmbedAt(sec)
+      }
     })
     view.webContents.on('before-input-event', (e, input) => {
       if (input.type !== 'keyDown') return
@@ -661,13 +699,7 @@ function initTrailerPlayer(win: BrowserWindow) {
     trailerHost.contentView.addChildView(view)
     fitTrailerView()
     trailerHost.webContents.focus()
-    const embedUrl =
-      `https://www.youtube-nocookie.com/embed/${encodeURIComponent(cleanId)}` +
-      `?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=0&hl=en`
-    void view.webContents.loadURL(embedUrl, {
-      httpReferrer: 'https://nicholasyoannou.github.io/crunchy-deck/',
-      userAgent: TRAILER_UA
-    })
+    loadEmbedAt(0)
     return true
   })
 
