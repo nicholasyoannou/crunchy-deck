@@ -41,7 +41,13 @@
         document.getElementById(`nav-${cur?.key ?? visibleItems[0].key}`)?.focus()
       })
     } else if (!open && wasOpen) {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('#app-content [data-focusable]')?.focus())
+      requestAnimationFrame(() => {
+        const next =
+          Array.from(document.querySelectorAll<HTMLElement>('#app-content [data-focusable]')).find(
+            (e) => e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA'
+          ) ?? null
+        next?.focus()
+      })
     }
     wasOpen = open
   })

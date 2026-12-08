@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { focusables, moveFocus } from './navigate'
+import { focusables, moveFocus, ensureFocus } from './navigate'
 
 function el(id: string, x: number, y: number) {
   const d = document.createElement('button')
@@ -41,5 +41,21 @@ describe('navigate (dom)', () => {
     a.focus()
     moveFocus('down')
     expect(document.activeElement?.id).toBe('Z')
+  })
+
+  it('ensureFocus does not re-focus text inputs (prevents Steam OSK double-open on Search)', () => {
+    const input = document.createElement('input')
+    input.id = 'search-input'
+    input.setAttribute('data-focusable', '')
+    document.body.appendChild(input)
+    input.blur()
+
+    ensureFocus()
+    expect(document.activeElement).not.toBe(input)
+
+    // When a non-input focusable exists (e.g. a search result card), ensureFocus picks it instead.
+    const card = el('search-0', 0, 120)
+    ensureFocus()
+    expect(document.activeElement).toBe(card)
   })
 })

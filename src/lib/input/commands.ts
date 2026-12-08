@@ -169,8 +169,20 @@ export function dispatchCommand(cmd: NavCommand) {
         break
       }
       // Back at a top-level route would otherwise dead-end; confirm exit instead.
-      if (location.pathname === '/home' || location.pathname === '/') openExit()
-      else history.back()
+      if (location.pathname === '/home' || location.pathname === '/') {
+        openExit()
+      } else {
+        // Blur any focused text input and yield one frame before history.back() so Chromium flushes
+        // TEXT_INPUT_TYPE_NONE to SteamOS before unmounting the input (prevents Steam OSK re-opening).
+        const active = document.activeElement as HTMLElement | null
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+          ;(active as HTMLInputElement | HTMLTextAreaElement).readOnly = true
+          active.blur()
+          requestAnimationFrame(() => history.back())
+        } else {
+          history.back()
+        }
+      }
       break
     case 'prev':
       if (playerSkip(-getSkipSeconds())) break // L1/L2 -> rewind by the configured interval

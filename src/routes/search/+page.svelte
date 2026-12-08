@@ -16,7 +16,25 @@
   // Steam launch -> rely on the Steam OSK over the native field; bare launch -> in-app keyboard.
   let useOSK = $state(false)
 
+  let inputEl: HTMLInputElement | undefined = $state()
+  let windowBlurred = false
+
+  function onWinBlur() {
+    windowBlurred = true
+  }
+  function onWinFocus() {
+    // In Steam Gaming Mode, closing the Steam OSK returns focus to the Electron window while
+    // #search-input still holds DOM focus; blurring immediately tells Chromium typing has ended
+    // so SteamOS does not re-open the keyboard on subsequent Back navigation.
+    if (windowBlurred && document.activeElement === inputEl) {
+      inputEl?.blur()
+    }
+    windowBlurred = false
+  }
+
   onMount(async () => {
+    window.addEventListener('blur', onWinBlur)
+    window.addEventListener('focus', onWinFocus)
     if (!window.cr) {
       phase = 'error'
       error = 'Preload bridge unavailable (window.cr missing).'
@@ -32,7 +50,12 @@
     requestAnimationFrame(() => document.getElementById(useOSK ? 'key-1-0' : 'search-input')?.focus())
   })
 
-  onDestroy(() => clearTimeout(timer))
+  onDestroy(() => {
+    clearTimeout(timer)
+    window.removeEventListener('blur', onWinBlur)
+    window.removeEventListener('focus', onWinFocus)
+    if (document.activeElement === inputEl) inputEl?.blur()
+  })
 
   // Called both by the on-screen keyboard and a physical keyboard typing in the box.
   function onQuery(v: string) {
@@ -69,6 +92,7 @@
     <span class="text-lg text-white/40">🔍</span>
     <input
       id="search-input"
+      bind:this={inputEl}
       data-focusable
       data-focus-self
       bind:value={query}

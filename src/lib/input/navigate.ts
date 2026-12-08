@@ -76,6 +76,12 @@ export function ensureFocus() {
   if (location.pathname === '/home') return
   const a = document.activeElement
   if (!a || a === document.body) {
-    firstFocusable()?.focus()
+    // Never auto-focus text inputs from the background guard: on Steam Deck Gaming Mode, dismissing
+    // the Steam on-screen keyboard blurs the input, and re-focusing it immediately re-opens the OSK.
+    const next =
+      Array.from(document.querySelectorAll<HTMLElement>('[data-focusable]')).find(
+        (e) => !e.closest('[inert]') && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA'
+      ) ?? null
+    next?.focus()
   }
 }
