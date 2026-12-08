@@ -29,13 +29,13 @@
   )
   const visibleItems = $derived(NAV_ITEMS.filter((i) => i.key !== 'downloads' || showDownloads))
 
-  // On open: refresh the footer profile + drop focus on the current page's item (or the first).
+  // On open: ensure the footer profile is loaded (instant from cache, silent refresh if empty) + focus current item.
   // On close: hand focus back to the page content.
   let wasOpen = false
   $effect(() => {
     const open = $navOpen
     if (open && !wasOpen) {
-      loadCurrentProfile()
+      if (!$currentProfile) void loadCurrentProfile()
       requestAnimationFrame(() => {
         const cur = visibleItems.find((i) => isCurrent(i.route))
         document.getElementById(`nav-${cur?.key ?? visibleItems[0].key}`)?.focus()

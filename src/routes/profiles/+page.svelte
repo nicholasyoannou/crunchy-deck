@@ -4,7 +4,7 @@
   import { page } from '$app/stores'
   import { prefetchHome, clearHome } from '$lib/api/homeStore'
   import { loadPrefs } from '$lib/api/prefsStore'
-  import { avatarUrl as AVATAR, loadCurrentProfile, onAvatarError } from '$lib/api/profileStore'
+  import { avatarUrl as AVATAR, loadCurrentProfile, setCurrentProfile, onAvatarError } from '$lib/api/profileStore'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
   import PinPad from '$lib/ui/PinPad.svelte'
   import Icon from '$lib/ui/Icon.svelte'
@@ -95,8 +95,8 @@
       return
     }
     clearHome() // the home feed is profile-specific
+    setCurrentProfile(p)
     await loadPrefs(true) // set this profile's display-language locale BEFORE warming home (so it localises)
-    void loadCurrentProfile()
     prefetchHome() // warm the chosen profile's home while we navigate
     goto('/home')
   }
@@ -154,8 +154,9 @@
       return
     }
     clearHome()
+    if (pinProfile) setCurrentProfile(pinProfile)
+    else void loadCurrentProfile(true)
     await loadPrefs(true)
-    void loadCurrentProfile()
     prefetchHome()
     goto('/home')
   }
@@ -462,7 +463,7 @@
       return
     }
     await reload()
-    void loadCurrentProfile()
+    void loadCurrentProfile(true)
     saving = false
     const i = profiles.findIndex((p) => p.profile_id === editId)
     focusAfterPick = `profile-${i >= 0 ? i : 0}`
@@ -574,8 +575,8 @@
       const sw = await window.cr.auth.switchProfile(profiles[0].profile_id)
       if (sw.ok) {
         clearHome()
+        setCurrentProfile(profiles[0])
         await loadPrefs(true)
-        void loadCurrentProfile()
         prefetchHome()
         goto('/home')
         return

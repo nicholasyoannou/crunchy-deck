@@ -19,7 +19,7 @@
     DEFAULT_SKIP_FORWARD
   } from '$lib/input/bindings'
   import { prefs, loadPrefs, savePref } from '$lib/api/prefsStore'
-  import { avatarUrl, onAvatarError } from '$lib/api/profileStore'
+  import { avatarUrl, onAvatarError, setCurrentProfile } from '$lib/api/profileStore'
   import { openPicker } from '$lib/ui/picker'
   import {
     pickerOptions,
@@ -403,6 +403,7 @@
     if (busy) return
     busy = true
     await window.cr.auth.logout()
+    setCurrentProfile(null)
     clearHome() // drop the signed-in user's cached home feed
     goto('/login')
   }

@@ -12,6 +12,7 @@
   import { picker } from '$lib/ui/picker'
   import { episodeOptions } from '$lib/ui/episodeOptions'
   import { loadPrefs } from '$lib/api/prefsStore'
+  import { loadCurrentProfile } from '$lib/api/profileStore'
   import { downloads, watchDownloads } from '$lib/downloads/store'
   import NavMenu from '$lib/ui/NavMenu.svelte'
   import ExitConfirm from '$lib/ui/ExitConfirm.svelte'
@@ -37,6 +38,7 @@
     const stopSteam = startSteamChordTracker() // detect held Steam button so its chords don't act in-app
     const stopOsk = startOskAvoidance() // lift lower text inputs above the bottom-docked Steam OSK
     loadPrefs() // current profile's CR prefs -> playback defaults + content-metadata locale (no-op if signed out)
+    loadCurrentProfile() // warm current profile + avatar image cache so the sidebar footer renders instantly
     const id = setInterval(ensureFocus, 500)
 
     const onSearch = () => goto('/search')
