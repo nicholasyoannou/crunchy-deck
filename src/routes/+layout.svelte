@@ -5,6 +5,7 @@
   import { startGamepadPoller } from '$lib/input/poller'
   import { startDragScroll } from '$lib/input/dragScroll'
   import { startSteamChordTracker } from '$lib/input/steamChord'
+  import { startOskAvoidance } from '$lib/input/oskAvoidance'
   import { ensureFocus } from '$lib/input/navigate'
   import { dispatchCommand } from '$lib/input/commands'
   import { navOpen, exitOpen } from '$lib/nav/overlays'
@@ -34,6 +35,7 @@
     const stop = startGamepadPoller()
     const stopDrag = startDragScroll() // touch/trackpad drag-to-scroll (gamescope delivers touch as a pointer)
     const stopSteam = startSteamChordTracker() // detect held Steam button so its chords don't act in-app
+    const stopOsk = startOskAvoidance() // lift lower text inputs above the bottom-docked Steam OSK
     loadPrefs() // current profile's CR prefs -> playback defaults + content-metadata locale (no-op if signed out)
     const id = setInterval(ensureFocus, 500)
 
@@ -77,6 +79,7 @@
       stop()
       stopDrag()
       stopSteam()
+      stopOsk()
       clearInterval(id)
       window.removeEventListener('keydown', onKey)
       window.removeEventListener('cr:search', onSearch)
