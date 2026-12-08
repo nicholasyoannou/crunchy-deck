@@ -90,7 +90,7 @@ export interface TrackerSeriesInfo {
   trailer: SeriesTrailer | null
 }
 
-const TRAILER_CACHE_VERSION = 3
+const TRAILER_CACHE_VERSION = 4
 
 interface CachedMatch {
   anilistId: number | null
@@ -394,15 +394,16 @@ async function malAuthedFetch(store: TrackerStoreData, cfg: TrackerBucket, url: 
 
 function pickYoutubeTrailer(graph: FranchiseGraph | null | undefined): SeriesTrailer | null {
   if (!graph) return null
-  for (const entry of [...graph.chain, ...graph.extras]) {
-    const t = entry.trailer
-    if (t?.site === 'youtube' && t.id && /^[A-Za-z0-9_-]{6,20}$/.test(t.id)) {
-      return {
-        id: t.id,
-        site: 'youtube',
-        url: `https://www.youtube-nocookie.com/embed/${t.id}`,
-        thumbnail: t.thumbnail ?? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg`
-      }
+  // Only check the root Season 1 entry (or standalone movie if there is no TV chain) so a Season 1
+  // page never falls back to a movie or later-season trailer.
+  const root = graph.chain[0] ?? graph.extras[0] ?? null
+  const t = root?.trailer
+  if (t?.site === 'youtube' && t.id && /^[A-Za-z0-9_-]{6,20}$/.test(t.id)) {
+    return {
+      id: t.id,
+      site: 'youtube',
+      url: `https://www.youtube-nocookie.com/embed/${t.id}`,
+      thumbnail: t.thumbnail ?? `https://i.ytimg.com/vi/${t.id}/hqdefault.jpg`
     }
   }
   return null

@@ -28,6 +28,70 @@ describe('pickBestCrunchyrollTrailer', () => {
     ])
     expect(best).toBeNull()
   })
+
+  it('rejects movies, spin-offs, later-season arcs, games, and crossovers for a base series', () => {
+    expect(
+      pickBestCrunchyrollTrailer('That Time I Got Reincarnated as a Slime', [
+        { id: 'qnFfPdaZJO4', title: 'That Time I Got Reincarnated as a Slime The Movie: Tears of the Azure Sea | Official Trailer' },
+        { id: '0FwonLrjji8', title: 'That Time I Got Reincarnated as a Slime Tears of the Azure Sea | Dub Trailer' },
+        { id: 'uOzwqb74K34', title: 'That Time I Got Reincarnated as a Slime | OFFICIAL PREVIEW' }
+      ])?.id
+    ).toBe('uOzwqb74K34')
+
+    expect(
+      pickBestCrunchyrollTrailer('My Hero Academia', [
+        { id: 'tU092KyDmco', title: 'My Hero Academia: Vigilantes | Official Trailer | Crunchyroll' },
+        { id: 'ax7LZMzpdF4', title: 'My Hero Academia | DARK HERO ARC TRAILER' },
+        { id: 'zz37nGym3OQ', title: 'My Hero Academia FINAL SEASON | Official Trailer | Crunchyroll' }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('Classroom of the Elite', [
+        { id: '7Kh57Ff2wL0', title: 'Classroom of the Elite | Official Trailer | Crunchyroll Game Vault' },
+        { id: 'a84AQbBnZGM', title: 'Classroom of the Elite II | OFFICIAL TRAILER' }
+      ])
+    ).toBeNull()
+
+    expect(
+      pickBestCrunchyrollTrailer('Fire Force', [
+        { id: '_AT3Infi0xQ', title: 'Fire Force x The Eminence in Shadow: Master of Garden Collaboration | Official Trailer' },
+        { id: 'fzM43HZ6oeg', title: 'Fire Force | OFFICIAL PREVIEW' }
+      ])?.id
+    ).toBe('fzM43HZ6oeg')
+
+    expect(
+      pickBestCrunchyrollTrailer('Attack on Titan', [
+        { id: '3xNH23QkNpk', title: 'Attack on Titan: THE LAST ATTACK | OFFICIAL TRAILER | In Theaters February 10' },
+        { id: 'MUCN-JwUvbY', title: 'Attack on Titan Final Season | OFFICIAL TRAILER' }
+      ])
+    ).toBeNull()
+  })
+
+  it('matches spaceless titles, Directors Cut S1, and verified official publishers only on fallback', () => {
+    expect(
+      pickBestCrunchyrollTrailer('BLUELOCK', [
+        { id: 'IYeipQNZFxE', title: 'BLUE LOCK | Official Trailer | Crunchyroll' }
+      ])?.id
+    ).toBe('IYeipQNZFxE')
+
+    expect(
+      pickBestCrunchyrollTrailer('Re:ZERO -Starting Life in Another World-', [
+        { id: '65BiDF9YdGg', title: "Re:ZERO -Starting Life in Another World- Director's Cut | OFFICIAL TRAILER" }
+      ])?.id
+    ).toBe('65BiDF9YdGg')
+
+    expect(
+      pickBestCrunchyrollTrailer(
+        'Overlord',
+        [
+          { id: 'USPd0vX2sdc', title: 'OVERLORD (2018)- Official Trailer - Paramount Pictures', channel: 'Paramount Pictures' },
+          { id: 'uhlBqFj9kDw', title: 'Overlord - Trailer', channel: 'All the Anime' }
+        ],
+        { requireOfficialPublisher: true }
+      )?.id
+    ).toBe('uhlBqFj9kDw')
+  })
 })
 
 describe('seasonTrailerQuery', () => {
