@@ -807,7 +807,14 @@
                   bind:value={contentPassword}
                   placeholder="Account password"
                   onblur={() => {
-                    if (!useOSK) editingContentPwd = false
+                    if (!useOSK) {
+                      editingContentPwd = false
+                      requestAnimationFrame(() => {
+                        if (!document.activeElement || document.activeElement === document.body) {
+                          document.getElementById('content-pwd-btn')?.focus()
+                        }
+                      })
+                    }
                   }}
                   onkeydown={(e) => {
                     if (e.key === 'Enter') {

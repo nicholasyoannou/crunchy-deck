@@ -339,6 +339,56 @@ function createWindow(loadUrl: string) {
     if (!win.isDestroyed()) win.webContents.send('app:windowFocus', true)
   })
 
+  // Under gamescope (--xwayland-count 2), Steam's OSK and overlay run on XWayland :0 without
+  // blurring our X11 window on :1. Watch GAMESCOPE_FOCUSED_APP on :0 via line-buffered `xprop -spy`
+  // (event-driven, zero polling) so the renderer learns the exact millisecond the Steam OSK opens
+  // (appId 769) and closes (back to our SteamAppId).
+  if (onGamescope) {
+    const myAppId = (process.env.SteamAppId ?? '').trim()
+    let lastFocused: boolean | null = null
+    let buf = ''
+    let spy: ReturnType<typeof spawn> | null = null
+    try {
+      spy = spawn('stdbuf', ['-oL', 'xprop', '-display', ':0', '-root', '-spy', 'GAMESCOPE_FOCUSED_APP'], {
+        stdio: ['ignore', 'pipe', 'ignore']
+      })
+      spy.on('error', () => {
+        spy = null
+      })
+      spy.stdout?.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf8')
+        let nl: number
+        while ((nl = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nl).trim()
+          buf = buf.slice(nl + 1)
+          const m = /GAMESCOPE_FOCUSED_APP\(CARDINAL\)\s*=\s*(\d+)/.exec(line)
+          if (!m) continue
+          const appId = m[1]
+          const focused = myAppId ? appId === myAppId : appId !== '769'
+          if (focused !== lastFocused) {
+            lastFocused = focused
+            console.log('[gamescope] focused=' + focused, 'app=' + appId)
+            if (!win.isDestroyed()) win.webContents.send('app:windowFocus', focused)
+          }
+        }
+      })
+    } catch {
+      spy = null
+    }
+    const stopSpy = () => {
+      if (spy && !spy.killed) {
+        try {
+          spy.kill()
+        } catch {
+          /* ignore */
+        }
+      }
+      spy = null
+    }
+    win.on('closed', stopSpy)
+    app.once('will-quit', stopSpy)
+  }
+
   // Blank-screen diagnostics: pinpoint WHERE the load dies (start -> dom-ready -> finish), surface a
   // renderer crash / failed load / its console errors. All land in app.log.
   win.webContents.on('did-start-loading', () => boot('did-start-loading'))

@@ -106,7 +106,14 @@
         bind:value={query}
         oninput={() => onQuery(query)}
         onblur={() => {
-          if (!useOSK) editingSearch = false
+          if (!useOSK) {
+            editingSearch = false
+            requestAnimationFrame(() => {
+              if (!document.activeElement || document.activeElement === document.body) {
+                document.getElementById('search-input-btn')?.focus()
+              }
+            })
+          }
         }}
         onkeydown={(e) => {
           if (!useOSK && (e.key === 'Enter' || e.key === 'Escape')) {

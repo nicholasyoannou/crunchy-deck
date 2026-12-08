@@ -841,7 +841,14 @@
               bind:value={accountPassword}
               placeholder="Account password"
               onblur={() => {
-                if (!useOSK) editingAccountPwd = false
+                if (!useOSK) {
+                  editingAccountPwd = false
+                  requestAnimationFrame(() => {
+                    if (!document.activeElement || document.activeElement === document.body) {
+                      document.getElementById('pin-account-password-btn')?.focus()
+                    }
+                  })
+                }
               }}
               onkeydown={(e) => {
                 if (e.key === 'Enter') {
@@ -1048,7 +1055,14 @@
           bind:value={formName}
           placeholder="Profile name"
           onblur={() => {
-            if (!useOSK) editingName = false
+            if (!useOSK) {
+              editingName = false
+              requestAnimationFrame(() => {
+                if (!document.activeElement || document.activeElement === document.body) {
+                  document.getElementById(view === 'edit' ? 'edit-name-btn' : 'new-name-btn')?.focus()
+                }
+              })
+            }
           }}
           onkeydown={(e) => {
             if (!useOSK && (e.key === 'Enter' || e.key === 'Escape')) {
