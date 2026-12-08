@@ -3,6 +3,7 @@ import { resolveButton, feedCapture } from './bindings'
 import { RepeatTimer } from './repeat'
 import { setInputType } from './inputType'
 import { dispatchCommand } from './commands'
+import { isTrailerOpen } from '$lib/ui/trailerOverlay'
 
 function createPadState(id: string) {
   return {
@@ -61,11 +62,18 @@ export function startGamepadPoller() {
               else if (i === 5) cmd = 'next'
             }
             if (cmd) dispatch(cmd)
+            const inTrailer = isTrailerOpen()
             if (isDirection(cmd)) {
-              state.heldDirBtn = i
-              state.heldDir = cmd
-              repeat.press(now())
-            } else if ((cmd === 'next' || cmd === 'prev') && location.pathname.startsWith('/watch/')) {
+              if (inTrailer && (cmd === 'left' || cmd === 'right')) {
+                state.heldSkipBtn = i
+                state.heldSkipCmd = cmd
+                skipRepeat.press(now())
+              } else {
+                state.heldDirBtn = i
+                state.heldDir = cmd
+                repeat.press(now())
+              }
+            } else if ((cmd === 'next' || cmd === 'prev') && (location.pathname.startsWith('/watch/') || inTrailer)) {
               state.heldSkipBtn = i // start the hold -> continuous scrub
               state.heldSkipCmd = cmd
               skipRepeat.press(now())

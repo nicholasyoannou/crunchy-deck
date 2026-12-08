@@ -1,7 +1,7 @@
 // Our own controls for the fullscreen trailer, injected into the sealed youtube-nocookie embed page (main.ts).
-// YouTube's player keeps doing the streaming; its chrome is hidden and the <video> element is driven directly.
-// Both the main window (commands.ts) and a focus-gated gamepad fallback here drive window.__cdTrailer(cmd),
-// so Deck controls always respond even if the trailer view holds focus after a screen tap.
+// YouTube's player keeps doing the streaming; its chrome is hidden and #movie_player is driven directly.
+// Features: Crunchyroll loading/buffering spinner, reactive debounced scrubbing, display-only SponsorBlock
+// segment markers on the progress bar, and reliable Steam Deck controller input regardless of focus.
 
 export const TRAILER_COMMANDS = ['toggle', 'back', 'forward', 'show'] as const
 export type TrailerCommand = (typeof TRAILER_COMMANDS)[number]
@@ -25,9 +25,16 @@ html, body, *, #cd-trailer, #cd-trailer * {
   user-select: none !important;
   -webkit-user-select: none !important;
 }
+@keyframes cd-spin-kf { to { transform: rotate(360deg); } }
 #cd-trailer { position: fixed; inset: 0; z-index: 2147483647; font-family: system-ui, sans-serif; color: #fff;
-  display: flex; flex-direction: column; justify-content: space-between; transition: opacity .25s; }
-#cd-trailer.cd-hidden { opacity: 0; }
+  display: flex; flex-direction: column; justify-content: space-between; }
+#cd-trailer .cd-top, #cd-trailer .cd-bottom { transition: opacity .25s; }
+#cd-trailer.cd-hidden .cd-top, #cd-trailer.cd-hidden .cd-bottom { opacity: 0; }
+#cd-trailer .cd-spin-wrap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  pointer-events: none; opacity: 0; transition: opacity .15s; }
+#cd-trailer .cd-spin-wrap.cd-loading { opacity: 1; }
+#cd-trailer .cd-spin { width: 42px; height: 42px; border-radius: 9999px;
+  border: 3px solid rgba(255, 255, 255, 0.2); border-top-color: #F47521; animation: cd-spin-kf .7s linear infinite; }
 #cd-trailer .cd-top { padding: 28px 40px 60px; background: linear-gradient(#000d, #0000); }
 #cd-trailer .cd-eyebrow { font-size: 12px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: #F47521; }
 #cd-trailer .cd-title { margin-top: 4px; font-size: 22px; font-weight: 800; line-height: 1.25; }
@@ -35,14 +42,27 @@ html, body, *, #cd-trailer, #cd-trailer * {
 #cd-trailer .cd-row { display: flex; align-items: center; gap: 16px; }
 #cd-trailer .cd-play { width: 28px; height: 28px; flex: 0 0 28px; display: inline-flex; align-items: center; justify-content: center; color: #fff; }
 #cd-trailer .cd-play svg { width: 22px; height: 22px; display: block; fill: currentColor; }
-#cd-trailer .cd-bar-hit { flex: 1; padding: 10px 0; display: flex; align-items: center; }
-#cd-trailer .cd-bar { width: 100%; height: 5px; border-radius: 3px; background: #ffffff40; overflow: hidden; }
-#cd-trailer .cd-fill { height: 100%; width: 0; background: #F47521; }
+#cd-trailer .cd-bar-hit { flex: 1; padding: 12px 0; display: flex; align-items: center; position: relative; }
+#cd-trailer .cd-bar { position: relative; width: 100%; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.22); overflow: hidden; transition: height .12s; }
+#cd-trailer.cd-scrubbing .cd-bar { height: 9px; border-radius: 5px; }
+#cd-trailer .cd-buf { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255, 255, 255, 0.30); }
+#cd-trailer .cd-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: #F47521; z-index: 1; }
+#cd-trailer .cd-segs { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+#cd-trailer .cd-seg { position: absolute; top: 0; bottom: 0; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45); opacity: 0.9; }
+#cd-trailer .cd-thumb { position: absolute; top: 50%; left: 0; width: 14px; height: 14px; border-radius: 9999px;
+  background: #F47521; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.55); transform: translate(-50%, -50%) scale(0);
+  transition: transform .12s; z-index: 3; pointer-events: none; }
+#cd-trailer.cd-scrubbing .cd-thumb { transform: translate(-50%, -50%) scale(1); }
 #cd-trailer .cd-time { font: 600 14px ui-monospace, monospace; color: #ffffffcc; white-space: nowrap; }
-#cd-trailer .cd-hints { display: flex; gap: 22px; margin-top: 10px; font-size: 14px; font-weight: 600; color: #ffffffb0; }
+#cd-trailer .cd-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 10px; }
+#cd-trailer .cd-hints { display: flex; gap: 22px; font-size: 14px; font-weight: 600; color: #ffffffb0; }
 #cd-trailer .cd-hints i { font-style: normal; }
 #cd-trailer .cd-hints b { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;
   margin-right: 6px; border-radius: 11px; background: #fff; color: #000; font-size: 12px; }
+#cd-trailer .cd-seg-pill { display: none; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 9999px;
+  background: rgba(20, 21, 25, 0.85); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 12px; font-weight: 700; color: #ffffffe6; }
+#cd-trailer .cd-seg-pill.cd-on { display: inline-flex; }
+#cd-trailer .cd-seg-dot { width: 8px; height: 8px; border-radius: 9999px; flex: 0 0 8px; }
 `
 
 /** The overlay script for one trailer; falls back to `title`/`channel` until YouTube's player reports the live video title & channel. */
@@ -75,6 +95,8 @@ export function trailerUiScript(title: string, channel = ''): string {
 
   const root = el('div')
   root.id = 'cd-trailer'
+  const spinWrap = el('div', 'cd-spin-wrap cd-loading', '', root)
+  el('div', 'cd-spin', '', spinWrap)
   const top = el('div', 'cd-top', '', root)
   const eyebrowEl = el('div', 'cd-eyebrow', fallbackChannel ? 'Trailer \\u00b7 ' + fallbackChannel : 'Trailer', top)
   const titleEl = el('div', 'cd-title', fallbackTitle, top)
@@ -84,14 +106,21 @@ export function trailerUiScript(title: string, channel = ''): string {
   playBtn.appendChild(pauseSvg)
   const barHit = el('div', 'cd-bar-hit', '', row)
   const barEl = el('div', 'cd-bar', '', barHit)
+  const bufEl = el('div', 'cd-buf', '', barEl)
   const fillEl = el('div', 'cd-fill', '', barEl)
+  const segsEl = el('div', 'cd-segs', '', barEl)
+  const thumbEl = el('div', 'cd-thumb', '', barHit)
   const timeEl = el('span', 'cd-time', '', row)
-  const hints = el('div', 'cd-hints', '', bottom)
+  const foot = el('div', 'cd-foot', '', bottom)
+  const hints = el('div', 'cd-hints', '', foot)
   const hint = (key, label) => { const h = el('span', '', '', hints); el('b', '', key, h); return el('i', '', label, h) }
   const actEl = hint('A', 'Pause')
   actEl.className = 'cd-act'
-  hint('\\u25c0 \\u25b6', '10s')
+  hint('\\u25c0 \\u25b6', '5s')
   hint('B', 'Close')
+  const segPill = el('span', 'cd-seg-pill', '', foot)
+  const segDot = el('span', 'cd-seg-dot', '', segPill)
+  const segText = el('span', '', '', segPill)
   document.documentElement.appendChild(root)
 
   const video = () => document.querySelector('video')
@@ -99,8 +128,15 @@ export function trailerUiScript(title: string, channel = ''): string {
   const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0') }
   let hideTimer = 0
   let showingPause = true
-  let pendingSeek = null
-  let pendingAt = 0
+
+  // Reactive debounced scrubbing: UI moves immediately on every tap/hold; movie_player.seekTo
+  // fires once ~200ms after the user stops scrubbing so YouTube's MSE decoder never gets flooded.
+  let scrubTarget = null
+  let scrubTimer = 0
+  let seekingUntil = 0
+  let seekExpected = null
+  let segments = []
+  let renderedSegDur = 0
 
   const getDuration = () => {
     const p = player(), v = video()
@@ -114,24 +150,68 @@ export function trailerUiScript(title: string, channel = ''): string {
     return Number.isFinite(t) && t >= 0 ? t : 0
   }
 
+  const getBufferedEnd = () => {
+    const p = player(), v = video()
+    const dur = getDuration()
+    if (p && typeof p.getVideoLoadedFraction === 'function' && dur > 0) {
+      const f = Number(p.getVideoLoadedFraction())
+      if (Number.isFinite(f) && f >= 0) return Math.min(dur, f * dur)
+    }
+    if (v && v.buffered && v.buffered.length) {
+      try { return v.buffered.end(v.buffered.length - 1) } catch {}
+    }
+    return 0
+  }
+
   const getPlaybackFlags = () => {
     const p = player(), v = video()
     const st = (p && typeof p.getPlayerState === 'function') ? p.getPlayerState() : -1
     const ended = st === 0 || (!!v && v.ended)
-    const playing = !ended && (st !== -1 ? (st === 1 || st === 3) : (!!v && !v.paused))
-    return { playing, ended }
+    const paused = st === 2 || (st === -1 && !!v && v.paused && !ended)
+    const playing = !ended && !paused && (st === 1 || st === 3 || (st === -1 && !!v && !v.paused))
+    const buffering =
+      !ended &&
+      !paused &&
+      (st === -1 || st === 3 || st === 5 || !v || v.readyState < 3 || (seekExpected !== null && Date.now() < seekingUntil))
+    return { playing, paused, ended, buffering, st }
   }
 
-  // Always seek via YouTube's movie_player.seekTo so its MSE scheduler fetches unbuffered chunks.
-  const seekTo = (sec) => {
+  const commitSeek = (sec) => {
+    clearTimeout(scrubTimer)
+    scrubTimer = 0
     const dur = getDuration()
     const next = Math.max(0, dur > 0 ? Math.min(dur - 0.5, sec) : sec)
-    pendingSeek = next
-    pendingAt = Date.now()
+    scrubTarget = null
+    seekExpected = next
+    seekingUntil = Date.now() + 1800
+    root.classList.remove('cd-scrubbing')
     const p = player(), v = video()
     if (p && typeof p.seekTo === 'function') p.seekTo(next, true)
     else if (v) v.currentTime = next
-    return next
+    render()
+  }
+
+  const renderSegmentsOnBar = (dur) => {
+    if (!dur || !segments.length) return
+    if (Math.abs(dur - renderedSegDur) < 0.5 && segsEl.childElementCount === segments.length) return
+    renderedSegDur = dur
+    segsEl.replaceChildren()
+    for (const s of segments) {
+      if (s.start >= dur) continue
+      const end = Math.min(s.end, dur)
+      if (end <= s.start) continue
+      const segNode = el('div', 'cd-seg', '', segsEl)
+      segNode.style.left = (s.start / dur) * 100 + '%'
+      segNode.style.width = Math.max(0.4, ((end - s.start) / dur) * 100) + '%'
+      segNode.style.backgroundColor = s.color
+    }
+  }
+
+  window.__cdTrailerSegments = (list) => {
+    if (!Array.isArray(list)) return
+    segments = list
+    renderedSegDur = 0
+    render()
   }
 
   const updateMeta = () => {
@@ -148,36 +228,57 @@ export function trailerUiScript(title: string, channel = ''): string {
 
   const render = () => {
     updateMeta()
-    const { playing, ended } = getPlaybackFlags()
+    const { playing, ended, buffering } = getPlaybackFlags()
     const dur = getDuration()
     const liveTime = getTime()
-    if (pendingSeek !== null && (Date.now() - pendingAt > 900 || Math.abs(liveTime - pendingSeek) < 2)) {
-      pendingSeek = null
+    if (seekExpected !== null && (Date.now() > seekingUntil || Math.abs(liveTime - seekExpected) < 1.5)) {
+      seekExpected = null
     }
-    const cur = pendingSeek !== null ? pendingSeek : liveTime
+    const cur = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : liveTime)
+    const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0
+    const bufPct = dur > 0 ? Math.max(0, Math.min(100, (getBufferedEnd() / dur) * 100)) : 0
+
     if (playing !== showingPause) {
       showingPause = playing
       playBtn.replaceChildren(playing ? pauseSvg : playSvg)
     }
     actEl.textContent = ended ? 'Replay' : playing ? 'Pause' : 'Play'
-    fillEl.style.width = dur > 0 ? (cur / dur) * 100 + '%' : '0'
+    bufEl.style.width = bufPct + '%'
+    fillEl.style.width = pct + '%'
+    thumbEl.style.left = pct + '%'
     timeEl.textContent = dur > 0 ? fmt(cur) + ' / ' + fmt(dur) : ''
-    if (!playing) root.classList.remove('cd-hidden') // paused or finished: controls stay up
+    spinWrap.classList.toggle('cd-loading', buffering && scrubTarget === null)
+    renderSegmentsOnBar(dur)
+
+    const activeSeg = segments.find((s) => cur >= s.start && cur <= s.end)
+    if (activeSeg) {
+      segDot.style.backgroundColor = activeSeg.color
+      segText.textContent = activeSeg.label
+      segPill.classList.add('cd-on')
+    } else {
+      segPill.classList.remove('cd-on')
+    }
+
+    if (!playing || scrubTarget !== null) root.classList.remove('cd-hidden')
   }
 
   const show = () => {
     root.classList.remove('cd-hidden')
     clearTimeout(hideTimer)
-    hideTimer = setTimeout(() => { if (getPlaybackFlags().playing) root.classList.add('cd-hidden') }, 3000)
+    hideTimer = setTimeout(() => {
+      if (scrubTarget === null && getPlaybackFlags().playing) root.classList.add('cd-hidden')
+    }, 3000)
   }
 
   window.__cdTrailer = (cmd) => {
     const p = player(), v = video()
     if (cmd === 'toggle') {
+      if (scrubTarget !== null) {
+        commitSeek(scrubTarget)
+      }
       const { playing, ended } = getPlaybackFlags()
-      pendingSeek = null
       if (p && typeof p.playVideo === 'function' && typeof p.pauseVideo === 'function') {
-        if (ended) { p.seekTo?.(0, true); p.playVideo() }
+        if (ended) { seekExpected = 0; seekingUntil = Date.now() + 1200; p.seekTo?.(0, true); p.playVideo() }
         else if (playing) p.pauseVideo()
         else p.playVideo()
       } else if (v) {
@@ -186,14 +287,21 @@ export function trailerUiScript(title: string, channel = ''): string {
       }
     }
     if (cmd === 'back' || cmd === 'forward') {
-      const base = pendingSeek !== null && Date.now() - pendingAt <= 900 ? pendingSeek : getTime()
-      seekTo(base + (cmd === 'forward' ? 10 : -10))
+      const dur = getDuration()
+      const base = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : getTime())
+      const step = cmd === 'forward' ? 5 : -5
+      scrubTarget = Math.max(0, dur > 0 ? Math.min(dur - 0.5, base + step) : base + step)
+      root.classList.add('cd-scrubbing')
+      clearTimeout(scrubTimer)
+      scrubTimer = setTimeout(() => {
+        if (scrubTarget !== null) commitSeek(scrubTarget)
+      }, 200)
     }
     show()
     render()
   }
 
-  // Tap progress bar to seek; tap anywhere else to play/pause.
+  // Tap progress bar to seek immediately; tap anywhere else to play/pause.
   barHit.addEventListener('click', (e) => {
     e.stopPropagation()
     const dur = getDuration()
@@ -201,20 +309,47 @@ export function trailerUiScript(title: string, channel = ''): string {
     const r = barEl.getBoundingClientRect()
     if (r.width <= 0) return
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
-    seekTo(ratio * dur)
+    commitSeek(ratio * dur)
     show()
     render()
   })
   root.addEventListener('click', () => window.__cdTrailer('toggle'))
 
-  // Focus-gated gamepad fallback: if this WebContentsView holds focus (e.g. on Steam Deck/gamescope
-  // or after a touchscreen tap), Chromium delivers gamepads here instead of the main window.
+  // Focus-gated gamepad poller with hold-to-repeat: seamlessly handles Deck input whenever this
+  // WebContentsView holds focus (e.g. after tapping the touchscreen), without swallowing presses on focus changes.
   const prevBtn = new Map()
+  let heldCmd = null
+  let heldBtn = null
+  let nextRepeatAt = 0
   let stickDir = 0
+  let stickNextAt = 0
   let seeded = false
+  const btnToCmd = (i) => {
+    if (i === 0) return 'toggle'
+    if (i === 1 || i === 9) return 'close'
+    if (i === 14 || i === 4 || i === 6) return 'back'
+    if (i === 15 || i === 5 || i === 7) return 'forward'
+    if (i === 12 || i === 13) return 'show'
+    return null
+  }
+  const fire = (cmd) => {
+    if (cmd === 'close') console.log(closeSignal)
+    else window.__cdTrailer(cmd)
+  }
   setInterval(() => {
-    if (!document.hasFocus()) { seeded = false; prevBtn.clear(); stickDir = 0; return }
     const pads = navigator.getGamepads ? navigator.getGamepads() : []
+    if (!document.hasFocus()) {
+      heldCmd = null
+      heldBtn = null
+      stickDir = 0
+      // Keep prevBtn synced with current pressed state so gaining focus never drops or double-fires.
+      for (const pad of pads) {
+        if (!pad || !pad.connected) continue
+        pad.buttons.forEach((b, i) => prevBtn.set(pad.index + ':' + i, !!b.pressed))
+      }
+      return
+    }
+    const now = performance.now()
     for (const pad of pads) {
       if (!pad || !pad.connected) continue
       if (!seeded) {
@@ -227,21 +362,39 @@ export function trailerUiScript(title: string, channel = ''): string {
         const down = !!b.pressed
         const was = prevBtn.get(key) === true
         prevBtn.set(key, down)
-        if (!down || was) return
-        if (i === 0) window.__cdTrailer('toggle')
-        else if (i === 1 || i === 9) console.log(closeSignal)
-        else if (i === 14 || i === 4 || i === 6) window.__cdTrailer('back')
-        else if (i === 15 || i === 5 || i === 7) window.__cdTrailer('forward')
-        else if (i === 12 || i === 13) window.__cdTrailer('show')
+        const cmd = btnToCmd(i)
+        if (!cmd) return
+        if (down && !was) {
+          fire(cmd)
+          if (cmd === 'back' || cmd === 'forward') {
+            heldCmd = cmd
+            heldBtn = key
+            nextRepeatAt = now + 260
+          }
+        } else if (down && was && heldBtn === key && heldCmd && now >= nextRepeatAt) {
+          fire(heldCmd)
+          nextRepeatAt = now + 110
+        } else if (!down && was && heldBtn === key) {
+          heldCmd = null
+          heldBtn = null
+        }
       })
-      const ax = pad.axes && pad.axes.length ? pad.axes[0] : 0
-      if (ax < -0.55 && stickDir !== -1) { stickDir = -1; window.__cdTrailer('back') }
-      else if (ax > 0.55 && stickDir !== 1) { stickDir = 1; window.__cdTrailer('forward') }
-      else if (Math.abs(ax) < 0.3) stickDir = 0
+      if (!heldBtn) {
+        const ax = pad.axes && pad.axes.length ? pad.axes[0] : 0
+        if (ax < -0.55) {
+          if (stickDir !== -1) { stickDir = -1; fire('back'); stickNextAt = now + 260 }
+          else if (now >= stickNextAt) { fire('back'); stickNextAt = now + 110 }
+        } else if (ax > 0.55) {
+          if (stickDir !== 1) { stickDir = 1; fire('forward'); stickNextAt = now + 260 }
+          else if (now >= stickNextAt) { fire('forward'); stickNextAt = now + 110 }
+        } else if (Math.abs(ax) < 0.3) {
+          stickDir = 0
+        }
+      }
     }
   }, 16)
 
-  setInterval(render, 250)
+  setInterval(render, 120)
   show()
   render()
 })()`

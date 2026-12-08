@@ -7,6 +7,7 @@ import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type
 import { readFile, writeFile } from 'node:fs/promises'
 import { ElectronBlocker } from '@ghostery/adblocker-electron'
 import { TRAILER_COMMANDS, TRAILER_CSS, TRAILER_CLOSE_SIGNAL, trailerUiScript, type TrailerCommand } from './trailerUi.js'
+import { fetchSponsorBlockSegments, type TrailerSegment } from './cr/sponsorBlock.js'
 
 // Prefer IPv4: the Steam runtime / gamescope network namespace often has broken IPv6, so Node's default
 // "try IPv6 first" makes every auth/profiles/home request stall on a timeout -> minute-long launches.
@@ -606,33 +607,52 @@ function initTrailerPlayer(win: BrowserWindow) {
     view.webContents.setUserAgent(TRAILER_UA)
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     view.webContents.on('will-navigate', (e) => e.preventDefault()) // YouTube's own links stay inert
-    const refocusHost = () => {
-      setTimeout(() => {
-        if (trailerView === view && trailerHost && !trailerHost.isDestroyed()) {
-          trailerHost.webContents.focus()
-        }
-      }, 0)
-    }
-    // Hand keyboard and controller focus back to the app after load/tap (trailerUi.ts also has a focus-gated gamepad fallback).
-    view.webContents.on('focus', refocusHost)
     view.webContents.on('console-message', (ev: any, _lvl?: number, legacyMsg?: string) => {
       const msg = typeof ev?.message === 'string' ? ev.message : legacyMsg
       if (msg === TRAILER_CLOSE_SIGNAL) destroyTrailerView(true)
     })
     view.webContents.on('before-input-event', (e, input) => {
-      if (input.type === 'keyDown' && (input.key === 'Escape' || input.key === 'Backspace')) {
+      if (input.type !== 'keyDown') return
+      if (input.key === 'Escape' || input.key === 'Backspace') {
         e.preventDefault()
         destroyTrailerView(true)
+      } else if (input.key === ' ' || input.key === 'Enter') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('toggle')`).catch(() => {})
+      } else if (input.key === 'ArrowLeft') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('back')`).catch(() => {})
+      } else if (input.key === 'ArrowRight') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('forward')`).catch(() => {})
       }
+    })
+    let sbSegments: TrailerSegment[] | null = null
+    const pushSegments = () => {
+      if (!sbSegments?.length || trailerView !== view || view.webContents.isDestroyed()) return
+      void view.webContents
+        .executeJavaScript(`window.__cdTrailerSegments && window.__cdTrailerSegments(${JSON.stringify(sbSegments)})`)
+        .catch(() => {})
+    }
+    void fetchSponsorBlockSegments(cleanId).then((segs) => {
+      sbSegments = segs
+      pushSegments()
     })
     const injectOverlay = () => {
       if (view.webContents.isDestroyed()) return
       void view.webContents.insertCSS(TRAILER_CSS).catch(() => {})
-      void view.webContents.executeJavaScript(trailerUiScript(String(title ?? ''), String(channel ?? ''))).catch(() => {})
-      refocusHost()
+      void view.webContents
+        .executeJavaScript(trailerUiScript(String(title ?? ''), String(channel ?? '')))
+        .then(pushSegments)
+        .catch(() => {})
     }
     view.webContents.on('dom-ready', injectOverlay)
-    view.webContents.on('did-finish-load', injectOverlay)
+    view.webContents.on('did-finish-load', () => {
+      injectOverlay()
+      if (trailerView === view && trailerHost && !trailerHost.isDestroyed()) {
+        trailerHost.webContents.focus()
+      }
+    })
 
     trailerView = view
     trailerHost.contentView.addChildView(view)
