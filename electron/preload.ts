@@ -34,8 +34,13 @@ contextBridge.exposeInMainWorld('cr', {
     status: () => ipcRenderer.invoke('auth:status'),
     profiles: () => ipcRenderer.invoke('auth:profiles'),
     switchProfile: (profile_id: string) => ipcRenderer.invoke('auth:switchProfile', { profile_id }),
-    createProfile: (name: string, avatar: string) => ipcRenderer.invoke('auth:createProfile', { name, avatar }),
-    avatars: (locale = appLocale) => ipcRenderer.invoke('auth:avatars', { locale })
+    createProfile: (name: string, avatar: string, wallpaper?: string) =>
+      ipcRenderer.invoke('auth:createProfile', { name, avatar, wallpaper }),
+    updateProfile: (profile_id: string, patch: { profile_name?: string; avatar?: string; wallpaper?: string }) =>
+      ipcRenderer.invoke('auth:updateProfile', { profile_id, patch }),
+    deleteProfile: (profile_id: string) => ipcRenderer.invoke('auth:deleteProfile', { profile_id }),
+    avatars: (locale = appLocale) => ipcRenderer.invoke('auth:avatars', { locale }),
+    wallpapers: (locale = appLocale) => ipcRenderer.invoke('auth:wallpapers', { locale })
   },
   account: {
     membership: () => ipcRenderer.invoke('account:membership'),

@@ -1,5 +1,17 @@
 import { ipcMain, shell } from 'electron'
-import { login, logout, status, getProfiles, switchProfile, createProfile, getAvatars } from './cr/auth.js'
+import {
+  login,
+  logout,
+  status,
+  getProfiles,
+  switchProfile,
+  createProfile,
+  updateProfile,
+  deleteProfile,
+  getAvatars,
+  getWallpapers,
+  type ProfilePatch
+} from './cr/auth.js'
 import { loadHome, loadRow, type RowDescriptor } from './cr/home.js'
 import { loadSeries, loadEpisodes, loadHeroDetail } from './cr/series.js'
 import { loadSearch } from './cr/search.js'
@@ -55,10 +67,17 @@ export function registerIpc() {
   ipcMain.handle('auth:logout', () => wrap(async () => logout()))
   ipcMain.handle('auth:status', () => wrap(() => status()))
   ipcMain.handle('auth:profiles', () => wrap(() => getProfiles()))
-  ipcMain.handle('auth:createProfile', (_e, { name, avatar }: { name: string; avatar: string }) =>
-    wrap(() => createProfile(name, avatar))
+  ipcMain.handle('auth:createProfile', (_e, { name, avatar, wallpaper }: { name: string; avatar: string; wallpaper?: string }) =>
+    wrap(() => createProfile(name, avatar, wallpaper))
+  )
+  ipcMain.handle('auth:updateProfile', (_e, { profile_id, patch }: { profile_id: string; patch: ProfilePatch }) =>
+    wrap(() => updateProfile(profile_id, patch))
+  )
+  ipcMain.handle('auth:deleteProfile', (_e, { profile_id }: { profile_id: string }) =>
+    wrap(() => deleteProfile(profile_id))
   )
   ipcMain.handle('auth:avatars', (_e, { locale }: { locale?: string }) => wrap(() => getAvatars(locale)))
+  ipcMain.handle('auth:wallpapers', (_e, { locale }: { locale?: string }) => wrap(() => getWallpapers(locale)))
   ipcMain.handle('auth:switchProfile', (_e, { profile_id }: { profile_id: string }) => wrap(() => switchProfile(profile_id)))
   ipcMain.handle('account:membership', () => wrap(() => getMembership()))
   ipcMain.handle('account:getPrefs', () => wrap(() => getProfilePrefs()))

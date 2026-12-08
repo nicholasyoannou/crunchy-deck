@@ -85,6 +85,13 @@ export interface Profile {
   avatar?: string
   wallpaper?: string
   is_selected?: boolean
+  is_primary?: boolean
+}
+
+export interface ProfilePatch {
+  profile_name?: string
+  avatar?: string
+  wallpaper?: string
 }
 
 // The account's profiles (GET /accounts/v1/me/multiprofile, Bearer-authed) and how many the plan allows.
@@ -96,9 +103,35 @@ export async function getProfiles(): Promise<{ profiles: Profile[]; maxProfiles:
 }
 
 // Adds a profile (POST /accounts/v1/me/multiprofile), as the Crunchyroll apps do from "Who's watching?".
-export async function createProfile(profile_name: string, avatar: string): Promise<Profile> {
+export async function createProfile(profile_name: string, avatar: string, wallpaper?: string): Promise<Profile> {
   const token = await accessToken()
-  return crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token, json: { profile_name, avatar } })
+  const body: Record<string, string> = { profile_name, avatar }
+  if (wallpaper) body.wallpaper = wallpaper
+  return crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token, json: body })
+}
+
+// Updates a profile's name, avatar, and/or wallpaper (PATCH /accounts/v1/me/multiprofile/{id}).
+export async function updateProfile(profile_id: string, patch: ProfilePatch): Promise<Profile> {
+  const token = await accessToken()
+  const body: Record<string, string> = {}
+  if (typeof patch.profile_name === 'string' && patch.profile_name.trim()) body.profile_name = patch.profile_name.trim()
+  if (typeof patch.avatar === 'string') body.avatar = patch.avatar
+  if (typeof patch.wallpaper === 'string') body.wallpaper = patch.wallpaper
+  return crFetch(`${CR.API}/accounts/v1/me/multiprofile/${encodeURIComponent(profile_id)}`, {
+    bearer: token,
+    method: 'PATCH',
+    json: body
+  })
+}
+
+// Deletes a non-primary profile (DELETE /accounts/v1/me/multiprofile/{id}).
+export async function deleteProfile(profile_id: string): Promise<boolean> {
+  const token = await accessToken()
+  await crFetch(`${CR.API}/accounts/v1/me/multiprofile/${encodeURIComponent(profile_id)}`, {
+    bearer: token,
+    method: 'DELETE'
+  })
+  return true
 }
 
 // The avatar catalogue (GET /assets/v2/{locale}/avatar): collections, one per series, of avatar file ids.
@@ -111,6 +144,23 @@ export async function getAvatars(locale = 'en-US'): Promise<{ title: string; ava
       avatars: (c?.assets ?? []).map((a: any) => String(a?.id ?? '')).filter(Boolean)
     }))
     .filter((c: { avatars: string[] }) => c.avatars.length > 0)
+}
+
+// The profile background wallpaper catalogue (GET /assets/v2/{locale}/wallpaper).
+export async function getWallpapers(locale = 'en-US'): Promise<{ title: string; wallpapers: string[] }[]> {
+  const token = await accessToken()
+  const res: any = await crFetch(`${CR.API}/assets/v2/${encodeURIComponent(locale)}/wallpaper`, { bearer: token })
+  const items: any[] = res?.items ?? res?.data ?? []
+  const grouped = items
+    .map((c: any) => ({
+      title: String(c?.title ?? ''),
+      wallpapers: (c?.assets ?? []).map((a: any) => String(a?.id ?? '')).filter(Boolean)
+    }))
+    .filter((c: { wallpapers: string[] }) => c.wallpapers.length > 0)
+  if (grouped.length > 0) return grouped
+  // Fallback if CR returns a flat array of wallpaper assets.
+  const flat = items.map((a: any) => String(a?.id ?? '')).filter(Boolean)
+  return flat.length ? [{ title: 'Wallpapers', wallpapers: flat }] : []
 }
 
 // Re-mint the token scoped to a profile (grant_type=refresh_token_profile_id) and persist it so the

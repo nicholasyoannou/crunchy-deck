@@ -218,6 +218,8 @@ export function dispatchCommand(cmd: NavCommand) {
       const a = document.activeElement as HTMLElement | null
       if (a && a.dataset.episodeOptions !== undefined) {
         window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
+      } else if (a && a.dataset.profileOptions !== undefined) {
+        window.dispatchEvent(new CustomEvent('cr:profile-options', { detail: { profileId: a.dataset.profileOptions } }))
       }
       break
     }
@@ -225,6 +227,10 @@ export function dispatchCommand(cmd: NavCommand) {
       const a = document.activeElement as HTMLElement | null
       if (!isNavOpen() && a && a.dataset.episodeOptions !== undefined) {
         window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
+        break
+      }
+      if (!isNavOpen() && a && a.dataset.profileOptions !== undefined) {
+        window.dispatchEvent(new CustomEvent('cr:profile-options', { detail: { profileId: a.dataset.profileOptions } }))
         break
       }
       if (isNavOpen()) closeNav()

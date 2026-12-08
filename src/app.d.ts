@@ -23,8 +23,14 @@ interface CrBridge {
     status(): Promise<CrResult<{ authenticated: boolean; offline?: boolean; account_id?: string; country?: string }>>
     profiles(): Promise<CrResult<{ profiles: CrProfile[]; maxProfiles: number }>>
     switchProfile(profile_id: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
-    createProfile(name: string, avatar: string): Promise<CrResult<CrProfile>>
+    createProfile(name: string, avatar: string, wallpaper?: string): Promise<CrResult<CrProfile>>
+    updateProfile(
+      profile_id: string,
+      patch: { profile_name?: string; avatar?: string; wallpaper?: string }
+    ): Promise<CrResult<CrProfile>>
+    deleteProfile(profile_id: string): Promise<CrResult<boolean>>
     avatars(locale?: string): Promise<CrResult<{ title: string; avatars: string[] }[]>> // collections of avatar file ids
+    wallpapers(locale?: string): Promise<CrResult<{ title: string; wallpapers: string[] }[]>> // collections of wallpaper file ids
   }
   api: {
     home(
@@ -321,7 +327,15 @@ declare global {
     audioDescription: boolean
   }
   type SkipBlock = { start: number; end: number; type?: string }
-  type CrProfile = { profile_id: string; profile_name?: string; username?: string; avatar?: string; wallpaper?: string; is_selected?: boolean }
+  type CrProfile = {
+    profile_id: string
+    profile_name?: string
+    username?: string
+    avatar?: string
+    wallpaper?: string
+    is_selected?: boolean
+    is_primary?: boolean
+  }
   type NextEpisode = {
     id: string
     title: string
