@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('cr', {
   steam: launchedViaSteam,
   log: (m: string) => ipcRenderer.send('cr:log', m),
   quit: () => ipcRenderer.send('app:quit'),
+  openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', { url }),
   cdm: {
     ready: () => ipcRenderer.invoke('cdm:ready')
   },
@@ -32,7 +33,9 @@ contextBridge.exposeInMainWorld('cr', {
     logout: () => ipcRenderer.invoke('auth:logout'),
     status: () => ipcRenderer.invoke('auth:status'),
     profiles: () => ipcRenderer.invoke('auth:profiles'),
-    switchProfile: (profile_id: string) => ipcRenderer.invoke('auth:switchProfile', { profile_id })
+    switchProfile: (profile_id: string) => ipcRenderer.invoke('auth:switchProfile', { profile_id }),
+    createProfile: (name: string, avatar: string) => ipcRenderer.invoke('auth:createProfile', { name, avatar }),
+    avatars: (locale = appLocale) => ipcRenderer.invoke('auth:avatars', { locale })
   },
   account: {
     membership: () => ipcRenderer.invoke('account:membership'),
@@ -51,6 +54,10 @@ contextBridge.exposeInMainWorld('cr', {
     watchlistCheck: (contentId: string, locale = appLocale) => ipcRenderer.invoke('api:watchlistCheck', { contentId, locale }),
     watchlistAdd: (contentId: string, locale = appLocale) => ipcRenderer.invoke('api:watchlistAdd', { contentId, locale }),
     watchlistRemove: (contentId: string, locale = appLocale) => ipcRenderer.invoke('api:watchlistRemove', { contentId, locale }),
+    lists: (contentId?: string, locale = appLocale) => ipcRenderer.invoke('api:lists', { contentId, locale }),
+    listAdd: (listId: string, contentId: string) => ipcRenderer.invoke('api:listAdd', { listId, contentId }),
+    listRemove: (listId: string, contentId: string) => ipcRenderer.invoke('api:listRemove', { listId, contentId }),
+    listCreate: (title: string, initialContentId?: string) => ipcRenderer.invoke('api:listCreate', { title, initialContentId }),
     browse: (
       opts: { sortBy?: string; type?: string; categories?: string; seasonalTag?: string; n?: number; start?: number } = {},
       locale = appLocale
@@ -81,5 +88,38 @@ contextBridge.exposeInMainWorld('cr', {
     check: () => ipcRenderer.invoke('update:check'),
     getState: () => ipcRenderer.invoke('update:getState'),
     setChannel: (channel: 'stable' | 'dev') => ipcRenderer.invoke('update:setChannel', channel)
+  },
+  downloads: {
+    snapshot: () => ipcRenderer.invoke('downloads:snapshot'),
+    start: (episodeId: string, hint?: Record<string, unknown>, opts?: Record<string, unknown>) =>
+      ipcRenderer.invoke('downloads:start', { episodeId, hint, opts }),
+    cancel: (id: string) => ipcRenderer.invoke('downloads:cancel', { id }),
+    remove: (id: string, deleteFile = false) => ipcRenderer.invoke('downloads:remove', { id, deleteFile }),
+    clearAll: () => ipcRenderer.invoke('downloads:clearAll'),
+    setPlayhead: (id: string, playhead: number) => ipcRenderer.invoke('downloads:setPlayhead', { id, playhead }),
+    mediaUrl: (id: string) => ipcRenderer.invoke('downloads:mediaUrl', { id }),
+    setup: () => ipcRenderer.invoke('downloads:setup'),
+    acceptModule: () => ipcRenderer.invoke('downloads:acceptModule'),
+    declineModule: () => ipcRenderer.invoke('downloads:declineModule'),
+    setSettings: (patch: { dir?: string; maxHeight?: number | null }) => ipcRenderer.invoke('downloads:setSettings', { patch }),
+    storageLocations: () => ipcRenderer.invoke('downloads:storageLocations'),
+    chooseFolder: () => ipcRenderer.invoke('downloads:chooseFolder'),
+    onChange: (cb: (d: any) => void) => ipcRenderer.on('downloads:changed', (_e, d) => cb(d))
+  },
+  trackers: {
+    status: () => ipcRenderer.invoke('trackers:status'),
+    pairAniList: (clientId?: string, viaPhone?: boolean) => ipcRenderer.invoke('trackers:pairAniList', { clientId, viaPhone }),
+    connectAniList: (token: string) => ipcRenderer.invoke('trackers:connectAniList', { token }),
+    disconnectAniList: () => ipcRenderer.invoke('trackers:disconnectAniList'),
+    pairMal: (clientId?: string, viaPhone?: boolean) => ipcRenderer.invoke('trackers:pairMal', { clientId, viaPhone }),
+    phoneLinkUrl: () => ipcRenderer.invoke('trackers:phoneLinkUrl'),
+    cancelPhone: () => ipcRenderer.invoke('trackers:cancelPhone'),
+    connectMal: (token: string) => ipcRenderer.invoke('trackers:connectMal', { token }),
+    disconnectMal: () => ipcRenderer.invoke('trackers:disconnectMal'),
+    resolveSeries: (seriesId: string, title: string) => ipcRenderer.invoke('trackers:resolveSeries', { seriesId, title }),
+    toggleSeries: (provider: 'anilist' | 'mal', seriesId: string, title: string) =>
+      ipcRenderer.invoke('trackers:toggleSeries', { provider, seriesId, title }),
+    syncEpisode: (seriesId: string, episodeNumber: number | null, meta?: Record<string, unknown>) =>
+      ipcRenderer.invoke('trackers:syncEpisode', { seriesId, episodeNumber, meta })
   }
 })

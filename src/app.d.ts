@@ -10,6 +10,7 @@ interface CrBridge {
     ready(): Promise<boolean> // settles once the Widevine component check is done (even if it failed)
   }
   quit(): void // quit the app (app.quit() in main)
+  openExternal(url: string): Promise<CrResult<void>>
   setLocale(locale: string): void // content-metadata locale for subsequent api:* calls (follows the display-language pref)
   account: {
     membership(): Promise<CrResult<{ premium: boolean | null; benefits: string[] }>>
@@ -19,13 +20,11 @@ interface CrBridge {
   auth: {
     login(username: string, password: string): Promise<CrResult<{ authenticated: boolean; account_id?: string; country?: string }>>
     logout(): Promise<CrResult<void>>
-    status(): Promise<CrResult<{ authenticated: boolean; account_id?: string; country?: string }>>
-    profiles(): Promise<
-      CrResult<
-        { profile_id: string; profile_name?: string; username?: string; avatar?: string; wallpaper?: string; is_selected?: boolean }[]
-      >
-    >
+    status(): Promise<CrResult<{ authenticated: boolean; offline?: boolean; account_id?: string; country?: string }>>
+    profiles(): Promise<CrResult<{ profiles: CrProfile[]; maxProfiles: number }>>
     switchProfile(profile_id: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
+    createProfile(name: string, avatar: string): Promise<CrResult<CrProfile>>
+    avatars(locale?: string): Promise<CrResult<{ title: string; avatars: string[] }[]>> // collections of avatar file ids
   }
   api: {
     home(
@@ -62,6 +61,10 @@ interface CrBridge {
     watchlistCheck(contentId: string, locale?: string): Promise<CrResult<boolean>>
     watchlistAdd(contentId: string, locale?: string): Promise<CrResult<boolean>>
     watchlistRemove(contentId: string, locale?: string): Promise<CrResult<boolean>>
+    lists(contentId?: string, locale?: string): Promise<CrResult<CustomList[]>>
+    listAdd(listId: string, contentId: string): Promise<CrResult<boolean>>
+    listRemove(listId: string, contentId: string): Promise<CrResult<boolean>>
+    listCreate(title: string, initialContentId?: string): Promise<CrResult<CustomList>>
     browse(
       opts?: { sortBy?: string; type?: string; categories?: string; seasonalTag?: string; n?: number; start?: number },
       locale?: string
@@ -99,9 +102,18 @@ interface CrBridge {
         versions: { audio_locale: string; guid: string; original?: boolean }[]
         meta: {
           title: string
+          seriesId?: string | null
           seriesTitle: string
+          seasonId?: string | null
+          seasonTitle?: string | null
           seasonNumber: number | null
+          seasonSequenceNumber?: number | null
           episodeNumber: number | null
+          episodeRaw?: string | null
+          sequenceNumber?: number | null
+          isClip?: boolean
+          isMovie?: boolean
+          thumbnail?: string | null
           durationMs: number | null
           maturityRating: string | null
           maturitySystem: string | null
@@ -128,6 +140,40 @@ interface CrBridge {
     getState(): Promise<UpdateState>
     setChannel(channel: 'stable' | 'dev'): Promise<{ available: boolean; version?: string; error?: string }>
   }
+  downloads: {
+    snapshot(): Promise<CrResult<DownloadSnapshot>>
+    start(
+      episodeId: string,
+      hint?: DownloadStartHint,
+      opts?: DownloadStartOptions
+    ): Promise<CrResult<string>>
+    cancel(id: string): Promise<CrResult<void>>
+    remove(id: string, deleteFile?: boolean): Promise<CrResult<void>>
+    clearAll(): Promise<CrResult<number>>
+    setPlayhead(id: string, playhead: number): Promise<CrResult<void>>
+    mediaUrl(id: string): Promise<CrResult<string>>
+    setup(): Promise<CrResult<void>>
+    acceptModule(): Promise<CrResult<void>>
+    declineModule(): Promise<CrResult<void>>
+    setSettings(patch: { dir?: string; maxHeight?: number | null }): Promise<CrResult<DownloadSettings & { moved?: number; failed?: number }>>
+    storageLocations(): Promise<CrResult<StorageLocation[]>>
+    chooseFolder(): Promise<CrResult<DownloadSettings & { moved?: number; failed?: number }>>
+    onChange(cb: (d: DownloadChange) => void): void
+  }
+  trackers: {
+    status(): Promise<CrResult<TrackerStatus>>
+    pairAniList(clientId?: string, viaPhone?: boolean): Promise<CrResult<TrackerAccountStatus>>
+    connectAniList(token: string): Promise<CrResult<TrackerAccountStatus>>
+    disconnectAniList(): Promise<CrResult<TrackerAccountStatus>>
+    pairMal(clientId?: string, viaPhone?: boolean): Promise<CrResult<TrackerAccountStatus>>
+    phoneLinkUrl(): Promise<string> // QR target of the phone pairing in progress
+    cancelPhone(): Promise<void>
+    connectMal(token: string): Promise<CrResult<TrackerAccountStatus>>
+    disconnectMal(): Promise<CrResult<TrackerAccountStatus>>
+    resolveSeries(seriesId: string, title: string): Promise<CrResult<TrackerSeriesInfo>>
+    toggleSeries(provider: 'anilist' | 'mal', seriesId: string, title: string): Promise<CrResult<TrackerSeriesInfo>>
+    syncEpisode(seriesId: string, episodeNumber: number | null, meta?: TrackerEpisodeMeta): Promise<CrResult<void>>
+  }
 }
 
 declare global {
@@ -135,6 +181,127 @@ declare global {
   interface Window {
     cr: CrBridge
   }
+  type DownloadState = 'queued' | 'preparing' | 'downloading' | 'done' | 'failed' | 'cancelled'
+  type DownloadStage = 'manifest' | 'keys' | 'download' | 'mux'
+  type DownloadStartHint = {
+    title?: string
+    seriesTitle?: string
+    seriesId?: string | null
+    seasonNumber?: number | null
+    episodeNumber?: number | null
+    thumbnail?: string | null
+    durationMs?: number | null
+  }
+  type DownloadStartOptions = {
+    subtitleLocale?: string | null
+    audioLocale?: string | null
+    explicitGuid?: boolean
+  }
+  type SavedSubtitle = { locale: string; file: string }
+  type DownloadItem = {
+    id: string
+    episodeId: string
+    seriesId?: string | null
+    title: string
+    description?: string | null
+    seriesTitle: string
+    seasonId?: string | null
+    seasonTitle?: string | null
+    seasonNumber: number | null
+    seasonSequenceNumber?: number | null
+    episodeNumber: number | null
+    episodeRaw?: string | null
+    sequenceNumber?: number | null
+    isMovie?: boolean
+    thumbnail?: string | null
+    durationMs?: number | null
+    audioLocale?: string | null
+    subtitleLocale?: string | null
+    subtitles?: SavedSubtitle[]
+    state: DownloadState
+    stage?: DownloadStage | null
+    received: number
+    total: number | null
+    bytesPerSecond: number | null
+    height: number | null
+    file: string | null
+    fileSize?: number | null
+    playhead?: number
+    error: string | null
+    authExpired: boolean
+    addedAt: number
+  }
+  /** The Widevine module waiting for the user's consent to download and accept. */
+  type ModuleConsent = { version: string; browserCopy: string | null }
+  type CustomList = { id: string; title: string; total: number; hasItem: boolean }
+  type TrackerAccountStatus = {
+    connected: boolean
+    user: string | null
+    clientId: string
+    redirectUri: string
+  }
+  type TrackerStatus = {
+    anilist: TrackerAccountStatus
+    mal: TrackerAccountStatus
+  }
+  type TrackerEpisodeMeta = {
+    seriesTitle?: string | null
+    seasonId?: string | null
+    seasonTitle?: string | null
+    seasonNumber?: number | null
+    seasonSequenceNumber?: number | null
+    episodeRaw?: string | null
+    sequenceNumber?: number | null
+    episodeTitle?: string | null
+    durationMs?: number | null
+    isClip?: boolean
+    isMovie?: boolean
+    watchedAt?: number
+  }
+  type TrackerSeriesInfo = {
+    seriesId: string
+    anilistId: number | null
+    malId: number | null
+    anilistUrl: string | null
+    malUrl: string | null
+    trackedAniList: boolean
+    trackedMal: boolean
+    anilistConnected: boolean
+    malConnected: boolean
+    episodes: number | null
+  }
+  /** What the downloader says about the build and the machine. */
+  type ToolStatus = {
+    engines: string[]
+    module: { supported: boolean; browserCopy: string | null; installed: string | null; consented: boolean }
+    ffmpeg: string | null
+  }
+  type DownloadSettings = { dir: string; maxHeight: number | null } // null: the tallest rung there is
+  type StorageLocation = { label: string; path: string; freeBytes: number | null; kind: 'internal' | 'sd' | 'external' | 'custom' }
+  type DownloadSnapshot = {
+    available: boolean
+    used?: boolean
+    tool: ToolStatus | null
+    settings: DownloadSettings
+    items: DownloadItem[]
+    consent: ModuleConsent | null
+    setupBusy?: boolean
+    setupError?: string | null
+    diskFreeBytes?: number | null
+    cacheBytes?: number
+    series?: Record<string, OfflineSeries>
+  }
+  /** A downloaded series' text and art (art as offline vault URLs), for its page offline. */
+  type OfflineSeries = {
+    id: string
+    title: string
+    description: string
+    seasons: { number: number; title: string }[]
+    poster: string | null
+    background: string | null
+  }
+  /** What the main process sends while downloads run. */
+  type DownloadChange = Partial<DownloadSnapshot> & { items: DownloadItem[]; consent: ModuleConsent | null; settings: DownloadSettings }
   type UpdateState = {
     channel: 'stable' | 'dev'
     lastChecked: number | null
@@ -151,6 +318,7 @@ declare global {
     audioDescription: boolean
   }
   type SkipBlock = { start: number; end: number; type?: string }
+  type CrProfile = { profile_id: string; profile_name?: string; username?: string; avatar?: string; wallpaper?: string; is_selected?: boolean }
   type NextEpisode = {
     id: string
     title: string

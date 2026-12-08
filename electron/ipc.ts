@@ -1,9 +1,25 @@
-import { ipcMain } from 'electron'
-import { login, logout, status, getProfiles, switchProfile } from './cr/auth.js'
+import { ipcMain, shell } from 'electron'
+import { login, logout, status, getProfiles, switchProfile, createProfile, getAvatars } from './cr/auth.js'
 import { loadHome, loadRow, type RowDescriptor } from './cr/home.js'
 import { loadSeries, loadEpisodes, loadHeroDetail } from './cr/series.js'
 import { loadSearch } from './cr/search.js'
 import { loadWatchlist, checkWatchlist, addWatchlist, removeWatchlist } from './cr/watchlist.js'
+import { loadCustomLists, addToCustomList, removeFromCustomList, createCustomList } from './cr/lists.js'
+import {
+  getTrackerStatus,
+  phoneLinkUrl,
+  cancelPhonePairing,
+  pairAniList,
+  connectAniListToken,
+  disconnectAniList,
+  pairMal,
+  connectMalToken,
+  disconnectMal,
+  resolveSeriesTracker,
+  toggleTrackSeries,
+  syncTrackerEpisode,
+  type EpisodeSyncContext
+} from './cr/trackers.js'
 import { loadBrowse, type BrowseOpts } from './cr/browse.js'
 import { loadCategories } from './cr/categories.js'
 import { loadSeasons } from './cr/seasons.js'
@@ -15,7 +31,7 @@ import { getMembership, getProfilePrefs, setProfilePrefs, type ProfilePrefsPatch
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string; authExpired?: boolean }
 
-async function wrap<T>(fn: () => Promise<T>): Promise<Result<T>> {
+export async function wrap<T>(fn: () => Promise<T>): Promise<Result<T>> {
   try {
     return { ok: true, data: await fn() }
   } catch (e: any) {
@@ -31,6 +47,10 @@ export function registerIpc() {
   ipcMain.handle('auth:logout', () => wrap(async () => logout()))
   ipcMain.handle('auth:status', () => wrap(() => status()))
   ipcMain.handle('auth:profiles', () => wrap(() => getProfiles()))
+  ipcMain.handle('auth:createProfile', (_e, { name, avatar }: { name: string; avatar: string }) =>
+    wrap(() => createProfile(name, avatar))
+  )
+  ipcMain.handle('auth:avatars', (_e, { locale }: { locale?: string }) => wrap(() => getAvatars(locale)))
   ipcMain.handle('auth:switchProfile', (_e, { profile_id }: { profile_id: string }) => wrap(() => switchProfile(profile_id)))
   ipcMain.handle('account:membership', () => wrap(() => getMembership()))
   ipcMain.handle('account:getPrefs', () => wrap(() => getProfilePrefs()))
@@ -56,4 +76,61 @@ export function registerIpc() {
   ipcMain.handle('api:nextEpisode', (_e, { id, locale }: { id: string; locale?: string }) => wrap(() => nextEpisode(id, locale)))
   ipcMain.handle('device:code', () => wrap(() => requestDeviceCode()))
   ipcMain.handle('device:poll', (_e, { device_code }: { device_code: string }) => wrap(() => pollDeviceToken(device_code)))
+  ipcMain.handle('app:openExternal', (_e, { url }: { url: string }) =>
+    wrap(async () => {
+      if (typeof url !== 'string' || !/^https:\/\//i.test(url)) throw new Error('Invalid URL')
+      await shell.openExternal(url)
+    })
+  )
+  ipcMain.handle('api:lists', (_e, { contentId, locale }: { contentId?: string; locale?: string }) =>
+    wrap(() => loadCustomLists(contentId, locale))
+  )
+  ipcMain.handle('api:listAdd', (_e, { listId, contentId }: { listId: string; contentId: string }) =>
+    wrap(() => addToCustomList(listId, contentId))
+  )
+  ipcMain.handle('api:listRemove', (_e, { listId, contentId }: { listId: string; contentId: string }) =>
+    wrap(() => removeFromCustomList(listId, contentId))
+  )
+  ipcMain.handle('api:listCreate', (_e, { title, initialContentId }: { title: string; initialContentId?: string }) =>
+    wrap(() => createCustomList(title, initialContentId))
+  )
+  ipcMain.handle('trackers:status', () => wrap(() => getTrackerStatus()))
+  ipcMain.handle('trackers:pairAniList', (_e, { clientId, viaPhone }: { clientId?: string; viaPhone?: boolean }) =>
+    wrap(() => pairAniList(clientId, viaPhone))
+  )
+  ipcMain.handle('trackers:connectAniList', (_e, { token }: { token: string }) => wrap(() => connectAniListToken(token)))
+  ipcMain.handle('trackers:disconnectAniList', () => wrap(() => disconnectAniList()))
+  ipcMain.handle('trackers:pairMal', (_e, { clientId, viaPhone }: { clientId?: string; viaPhone?: boolean }) =>
+    wrap(() => pairMal(clientId, viaPhone))
+  )
+  ipcMain.handle('trackers:phoneLinkUrl', () => phoneLinkUrl())
+  ipcMain.handle('trackers:cancelPhone', () => cancelPhonePairing())
+  ipcMain.handle('trackers:connectMal', (_e, { token }: { token: string }) => wrap(() => connectMalToken(token)))
+  ipcMain.handle('trackers:disconnectMal', () => wrap(() => disconnectMal()))
+  ipcMain.handle('trackers:resolveSeries', (_e, { seriesId, title }: { seriesId: string; title: string }) =>
+    wrap(() => resolveSeriesTracker(seriesId, title))
+  )
+  ipcMain.handle(
+    'trackers:toggleSeries',
+    (_e, { provider, seriesId, title }: { provider: 'anilist' | 'mal'; seriesId: string; title: string }) =>
+      wrap(() => toggleTrackSeries(provider, seriesId, title))
+  )
+  ipcMain.handle(
+    'trackers:syncEpisode',
+    (
+      _e,
+      payload: {
+        seriesId: string
+        episodeNumber: number | null
+        meta?: Omit<EpisodeSyncContext, 'seriesId' | 'episodeNumber'>
+      }
+    ) =>
+      wrap(() =>
+        syncTrackerEpisode({
+          ...(payload.meta ?? {}),
+          seriesId: payload.seriesId,
+          episodeNumber: payload.episodeNumber
+        })
+      )
+  )
 }

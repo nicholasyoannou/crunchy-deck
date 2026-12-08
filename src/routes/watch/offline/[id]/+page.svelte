@@ -1,0 +1,596 @@
+<script lang="ts">
+  import { onMount, onDestroy } from 'svelte'
+  import { get } from 'svelte/store'
+  import { page } from '$app/stores'
+  import { downloads, refreshDownloads } from '$lib/downloads/store'
+  import { prefs } from '$lib/api/prefsStore'
+  import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+
+  const downloadId = $derived($page.params.id ?? '')
+
+  let video: HTMLVideoElement
+  let status = $state<'loading' | 'playing' | 'error'>('loading')
+  let errorMsg = $state('')
+  let mediaUrl = $state('')
+  let item = $state<DownloadItem | null>(null)
+
+  let paused = $state(false)
+  let cur = $state(0)
+  let dur = $state(0)
+  let scrubbing = $state(false)
+  let scrubTime = $state(0)
+  let seekTimer: ReturnType<typeof setTimeout> | null = null
+  let seeking = $state(false)
+  let seekTarget = $state(0)
+
+  let overlay = $state(true)
+  let overlayTimer: ReturnType<typeof setTimeout> | null = null
+  let syncTimer: ReturnType<typeof setInterval> | null = null
+  let resumed = false
+
+  // Audio & Subtitles submenus
+  let menu = $state<'none' | 'audio' | 'subtitle'>('none')
+  let menuOpener = ''
+  let curSub = $state<string>('off')
+  let activeCueLines = $state<string[]>([])
+
+  const subTracks = $derived(item?.subtitles ?? [])
+  const subBaseUrl = $derived(mediaUrl ? mediaUrl.replace('/media/', '/sub/') : '')
+  const audioDisplay = $derived(
+    item?.audioLocale ? langLabel(AUDIO_LANGUAGES, item.audioLocale, item.audioLocale) : 'Default audio'
+  )
+
+  function fmt(t: number): string {
+    if (!t || !isFinite(t)) return '0:00'
+    const h = Math.floor(t / 3600)
+    const m = Math.floor((t % 3600) / 60)
+    const sec = Math.floor(t % 60)
+    return h > 0
+      ? `${h}:${m.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`
+      : `${m}:${sec.toString().padStart(2, '0')}`
+  }
+
+  function focusEl(id: string) {
+    requestAnimationFrame(() => document.getElementById(id)?.focus())
+  }
+
+  function showOverlay() {
+    overlay = true
+    if (overlayTimer) clearTimeout(overlayTimer)
+    if (menu === 'none' && video && !video.paused) overlayTimer = setTimeout(() => (overlay = false), 3500)
+  }
+
+  function openMenu(which: 'audio' | 'subtitle') {
+    menuOpener = which === 'audio' ? 'pl-audio' : 'pl-subs'
+    menu = menu === which ? 'none' : which
+    showOverlay()
+  }
+
+  function closeMenu() {
+    menu = 'none'
+    showOverlay()
+    if (menuOpener) focusEl(menuOpener)
+  }
+
+  function applySubtitleTrack(locale: string) {
+    curSub = locale
+    activeCueLines = []
+    if (!video) return
+    const tracks = video.textTracks
+    for (let i = 0; i < tracks.length; i++) {
+      const tr = tracks[i]
+      if (locale !== 'off' && tr.language === locale) {
+        tr.mode = 'hidden'
+        tr.oncuechange = () => {
+          const cues = tr.activeCues
+          const lines: string[] = []
+          if (cues) {
+            for (let j = 0; j < cues.length; j++) {
+              const text = (cues[j] as VTTCue).text
+              if (text) lines.push(text.replace(/<[^>]+>/g, ''))
+            }
+          }
+          activeCueLines = lines
+        }
+        // Trigger initial cue snapshot right away
+        tr.oncuechange(new Event('cuechange'))
+      } else {
+        tr.oncuechange = null
+        tr.mode = 'disabled'
+      }
+    }
+  }
+
+  function chooseSub(locale: string) {
+    applySubtitleTrack(locale)
+    closeMenu()
+  }
+
+  function togglePlay() {
+    if (!video) return
+    if (video.paused) void video.play()
+    else video.pause()
+    showOverlay()
+  }
+
+  function skip(delta: number) {
+    if (!dur) return
+    if (!scrubbing) scrubTime = cur
+    scrubbing = true
+    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta))
+    showOverlay()
+    if (seekTimer) clearTimeout(seekTimer)
+    seekTimer = setTimeout(commitSeek, 280)
+  }
+
+  function commitSeek() {
+    if (!video) {
+      scrubbing = false
+      return
+    }
+    seekTarget = scrubTime
+    seeking = true
+    video.currentTime = scrubTime
+    scrubbing = false
+  }
+
+  let bar: HTMLElement
+  let suppressClick = false
+  function barTime(e: PointerEvent): number {
+    const r = bar.getBoundingClientRect()
+    return Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * dur
+  }
+  function onBarDown(e: PointerEvent) {
+    if (!dur) return
+    bar.setPointerCapture(e.pointerId)
+    scrubbing = true
+    scrubTime = barTime(e)
+    showOverlay()
+  }
+  function onBarMove(e: PointerEvent) {
+    if (!scrubbing) return
+    scrubTime = barTime(e)
+    showOverlay()
+  }
+  function onBarUp() {
+    if (!scrubbing) return
+    commitSeek()
+    suppressClick = true
+    setTimeout(() => (suppressClick = false), 60)
+  }
+  function onBarClick() {
+    if (suppressClick) return
+    togglePlay()
+  }
+
+  let trackerSyncedId = ''
+  function savePlayhead() {
+    if (!item || !video || !isFinite(video.currentTime)) return
+    // Save full duration on completion so local UI marks the episode watched and Crunchyroll's
+    // queued playhead sync marks it fully watched on reconnect (onloadedmetadata still restarts
+    // from 0:00 when playhead >= dur - 15).
+    const t = dur > 15 && video.currentTime >= dur - 10 ? dur : video.currentTime
+    if (t >= 0) void window.cr?.downloads?.setPlayhead(item.id, t)
+    const hasTrackableEp =
+      item.episodeNumber != null ||
+      item.sequenceNumber != null ||
+      !!item.episodeRaw ||
+      !!item.isMovie
+    if (
+      trackerSyncedId !== item.id &&
+      item.seriesId &&
+      hasTrackableEp &&
+      dur > 60 &&
+      (video.currentTime / dur >= 0.85 || video.currentTime >= dur - 90)
+    ) {
+      trackerSyncedId = item.id
+      const seasonNum = item.seasonNumber
+      const fallbackSeasonTitle =
+        item.seasonTitle ??
+        ($downloads.series?.[item.seriesId]?.seasons?.find((s) => s.number === seasonNum)?.title || null)
+      void window.cr?.trackers?.syncEpisode(item.seriesId, item.episodeNumber ?? null, {
+        seriesTitle: item.seriesTitle,
+        seasonId: item.seasonId ?? null,
+        seasonTitle: fallbackSeasonTitle,
+        seasonNumber: item.seasonNumber,
+        seasonSequenceNumber: item.seasonSequenceNumber ?? null,
+        episodeRaw: item.episodeRaw ?? null,
+        sequenceNumber: item.sequenceNumber ?? null,
+        episodeTitle: item.title,
+        durationMs: item.durationMs ?? (dur > 0 ? Math.round(dur * 1000) : null),
+        isMovie: item.isMovie,
+        watchedAt: Date.now()
+      })
+    }
+  }
+
+  function back() {
+    savePlayhead()
+    history.back()
+  }
+
+  function onSeekEvent(e: Event) {
+    skip((e as CustomEvent).detail as number)
+  }
+
+  function onCloseMenu() {
+    if (menu !== 'none') closeMenu()
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === ' ') {
+      e.preventDefault()
+      togglePlay()
+    } else {
+      showOverlay()
+    }
+  }
+
+  $effect(() => {
+    if (menu !== 'none') {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('#pl-menu [data-focusable]')?.focus())
+    }
+  })
+
+  onMount(async () => {
+    window.addEventListener('cr:seek', onSeekEvent)
+    window.addEventListener('cr:closemenu', onCloseMenu)
+    if (!window.cr?.downloads) {
+      status = 'error'
+      errorMsg = 'Offline playback is unavailable.'
+      return
+    }
+    let found = $downloads.items.find((i) => i.id === downloadId) ?? null
+    if (!found) {
+      const snap = await refreshDownloads()
+      found = snap?.items.find((i) => i.id === downloadId) ?? null
+    }
+    if (!found || found.state !== 'done') {
+      status = 'error'
+      errorMsg = 'This downloaded episode could not be found.'
+      return
+    }
+    item = found
+    const res = await window.cr.downloads.mediaUrl(found.id)
+    if (!res.ok) {
+      status = 'error'
+      errorMsg = res.error
+      return
+    }
+    mediaUrl = res.data
+    // Pick the initial soft subtitle track from user prefs (or display language for non-English audio).
+    const subs = found.subtitles ?? []
+    if (subs.length > 0) {
+      const p = get(prefs)
+      const want =
+        p?.subtitleLanguage ||
+        (found.audioLocale && !found.audioLocale.startsWith('en') ? p?.displayLanguage || 'en-US' : '')
+      const hit = want ? subs.find((s) => s.locale === want) : null
+      curSub = hit ? hit.locale : 'off'
+    }
+    status = 'playing'
+    showOverlay()
+    focusEl('pl-play')
+    syncTimer = setInterval(() => {
+      if (video && !video.paused) savePlayhead()
+    }, 15_000)
+  })
+
+  onDestroy(() => {
+    window.removeEventListener('cr:seek', onSeekEvent)
+    window.removeEventListener('cr:closemenu', onCloseMenu)
+    if (overlayTimer) clearTimeout(overlayTimer)
+    if (seekTimer) clearTimeout(seekTimer)
+    if (syncTimer) clearInterval(syncTimer)
+    savePlayhead()
+  })
+
+  const shownTime = $derived(scrubbing ? scrubTime : seeking ? seekTarget : cur)
+  const progressPct = $derived(dur ? (shownTime / dur) * 100 : 0)
+  const epLine = $derived(
+    item
+      ? [item.seasonNumber ? `S${item.seasonNumber}` : '', item.episodeNumber ? `E${item.episodeNumber}` : '']
+          .filter(Boolean)
+          .join(' ')
+      : ''
+  )
+</script>
+
+<svelte:window onkeydown={onKey} />
+
+<div class="relative h-screen w-screen overflow-hidden bg-black">
+  <!-- svelte-ignore a11y_media_has_caption -->
+  <video
+    bind:this={video}
+    src={mediaUrl || undefined}
+    crossorigin="anonymous"
+    autoplay
+    class="h-full w-full"
+    onloadedmetadata={() => {
+      dur = video.duration || 0
+      if (!resumed && item?.playhead && item.playhead > 5 && (!dur || item.playhead < dur - 15)) {
+        resumed = true
+        video.currentTime = item.playhead
+        cur = item.playhead
+      }
+      if (curSub !== 'off') applySubtitleTrack(curSub)
+    }}
+    ontimeupdate={() => {
+      if (seeking) {
+        if (Math.abs(video.currentTime - seekTarget) < 0.5) seeking = false
+        else return
+      }
+      cur = video.currentTime
+      dur = video.duration || dur
+    }}
+    onseeking={() => (seeking = true)}
+    onseeked={() => {
+      seeking = false
+      cur = video.currentTime
+    }}
+    onplay={() => {
+      paused = false
+      showOverlay()
+    }}
+    onpause={() => {
+      paused = true
+      savePlayhead()
+    }}
+    onended={() => {
+      paused = true
+      savePlayhead()
+      showOverlay()
+    }}
+    onerror={() => {
+      status = 'error'
+      errorMsg = 'The saved video file could not be played.'
+    }}
+  >
+    {#each subTracks as tr (tr.locale)}
+      <track
+        kind="subtitles"
+        srclang={tr.locale}
+        label={langLabel(SUBTITLE_LANGUAGES, tr.locale, tr.locale)}
+        src={`${subBaseUrl}/${encodeURIComponent(tr.locale)}`}
+      />
+    {/each}
+  </video>
+
+  <!-- Crisp TV-grade subtitle cue overlay -->
+  {#if curSub !== 'off' && activeCueLines.length > 0}
+    <div
+      class="pointer-events-none absolute inset-x-10 z-[5] flex flex-col items-center gap-1 text-center transition-[bottom] duration-200 {overlay
+        ? 'bottom-28'
+        : 'bottom-10'}"
+    >
+      {#each activeCueLines as line}
+        <span
+          class="whitespace-pre-line rounded bg-black/70 px-3 py-1 text-2xl font-bold leading-snug text-white drop-shadow-[0_2px_4px_rgba(0,0,0,0.95)]"
+        >{line}</span>
+      {/each}
+    </div>
+  {/if}
+
+  <button
+    type="button"
+    tabindex="-1"
+    aria-label={paused ? 'Play' : 'Pause'}
+    onclick={togglePlay}
+    class="absolute inset-0 z-0 h-full w-full cursor-default bg-transparent outline-none"
+  ></button>
+
+  {#if status === 'error'}
+    <div class="absolute inset-0 z-20 grid place-items-center bg-black/80 text-center">
+      <div>
+        <p class="mb-2 font-bold text-brand">Offline playback error</p>
+        <p class="mx-auto max-w-md break-words text-sm text-white/60">{errorMsg}</p>
+        <button
+          data-focusable
+          data-focus-self
+          onclick={back}
+          class="mt-4 rounded bg-brand px-5 py-2 font-bold text-black outline-none select:ring-4 select:ring-white/40"
+        >Go back</button>
+      </div>
+    </div>
+  {/if}
+
+  <div
+    class="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between transition-opacity duration-300"
+    style="opacity:{overlay || menu !== 'none' ? 1 : 0}"
+    inert={menu !== 'none'}
+  >
+    <div class="flex items-start gap-4 bg-gradient-to-b from-black/80 to-transparent p-6 pb-12">
+      <button
+        id="pl-back"
+        data-focusable
+        data-down="#pl-seek"
+        onclick={back}
+        class:pointer-events-auto={overlay}
+        class="grid h-11 w-11 shrink-0 place-items-center rounded-full bg-black/40 text-xl text-white outline-none transition select:bg-brand select:text-black"
+        aria-label="Back">‹</button
+      >
+      <div class="min-w-0 pt-0.5">
+        <div class="flex items-center gap-2">
+          <span class="truncate text-xl font-black drop-shadow">{item?.seriesTitle || ''}</span>
+          <span class="shrink-0 rounded bg-brand/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-brand">Offline</span>
+        </div>
+        <div class="truncate text-sm text-white/70">
+          {#if epLine}<span class="font-semibold text-brand">{epLine}</span><span class="px-1.5 text-white/40">·</span>{/if}{item?.title || ''}
+        </div>
+      </div>
+    </div>
+
+    <div
+      class="bg-gradient-to-t from-black/90 via-black/60 to-transparent px-8 pb-6 pt-16"
+      class:pointer-events-auto={overlay || menu !== 'none'}
+    >
+      <div class="mb-3 flex items-center gap-3">
+        <span class="w-16 text-right font-mono text-xs text-white/80">{fmt(shownTime)}</span>
+        <!-- svelte-ignore a11y_click_events_have_key_events -->
+        <div
+          id="pl-seek"
+          bind:this={bar}
+          data-focusable
+          data-focus-self
+          data-player-seek
+          data-up="#pl-back"
+          data-down="#pl-play"
+          role="slider"
+          aria-label="Seek"
+          aria-valuemin="0"
+          aria-valuemax={Math.floor(dur)}
+          aria-valuenow={Math.floor(shownTime)}
+          tabindex="0"
+          onpointerdown={onBarDown}
+          onpointermove={onBarMove}
+          onpointerup={onBarUp}
+          onclick={onBarClick}
+          class="group relative h-8 grow cursor-pointer outline-none"
+        >
+          <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
+            <div class="absolute inset-y-0 left-0 bg-brand" style="width:{progressPct}%"></div>
+          </div>
+          <div
+            class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
+            style="left:{progressPct}%"
+          ></div>
+        </div>
+        <span class="w-16 font-mono text-xs text-white/60">{fmt(dur)}</span>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <button
+          id="pl-play"
+          data-focusable
+          data-focus-self
+          data-up="#pl-seek"
+          data-right="#pl-back10"
+          onclick={togglePlay}
+          class="grid h-12 w-12 place-items-center rounded-full text-white outline-none transition select:bg-brand select:text-black"
+          aria-label={paused ? 'Play' : 'Pause'}
+        >
+          {#if paused}
+            <svg viewBox="0 0 24 24" fill="currentColor" class="h-6 w-6"><path d="M8 5v14l11-7z" /></svg>
+          {:else}
+            <svg viewBox="0 0 24 24" fill="currentColor" class="h-6 w-6"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
+          {/if}
+        </button>
+        <button
+          id="pl-back10"
+          data-focusable
+          data-up="#pl-seek"
+          data-left="#pl-play"
+          data-right="#pl-fwd10"
+          onclick={() => skip(-10)}
+          class="grid h-11 w-11 place-items-center rounded-full text-lg text-white/90 outline-none transition select:bg-white/20"
+          aria-label="Back 10 seconds">⟲</button
+        >
+        <button
+          id="pl-fwd10"
+          data-focusable
+          data-up="#pl-seek"
+          data-left="#pl-back10"
+          data-right="#pl-audio"
+          onclick={() => skip(10)}
+          class="grid h-11 w-11 place-items-center rounded-full text-lg text-white/90 outline-none transition select:bg-white/20"
+          aria-label="Forward 10 seconds">⟳</button
+        >
+
+        <div class="grow"></div>
+
+        <button
+          id="pl-audio"
+          data-focusable
+          data-up="#pl-seek"
+          data-left="#pl-fwd10"
+          data-right="#pl-subs"
+          onclick={() => openMenu('audio')}
+          class="rounded-md px-3 py-2 text-sm font-semibold text-white/90 outline-none transition select:bg-white/20"
+        >Audio</button>
+        <button
+          id="pl-subs"
+          data-focusable
+          data-up="#pl-seek"
+          data-left="#pl-audio"
+          onclick={() => openMenu('subtitle')}
+          class="rounded-md px-3 py-2 text-sm font-semibold text-white/90 outline-none transition select:bg-white/20"
+        >Subtitles</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Audio / Subtitles popup menu (matches the online player) -->
+  {#if menu !== 'none' && item}
+    <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-72 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
+      <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">
+        {menu === 'audio' ? 'Audio' : 'Subtitles'}
+      </div>
+      <div class="max-h-72 overflow-y-auto py-1">
+        {#if menu === 'audio'}
+          <button
+            id="pl-aud-0"
+            data-focusable
+            data-focus-self
+            onclick={closeMenu}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-brand outline-none transition select:bg-white/15"
+          >
+            <span>{audioDisplay}</span>
+            <span>✓</span>
+          </button>
+          <p class="px-4 py-2 text-xs text-white/45">
+            Offline episodes include the audio language saved when downloaded.
+          </p>
+        {:else if subTracks.length > 0}
+          <button
+            id="pl-sub-off"
+            data-focusable
+            data-focus-self
+            onclick={() => chooseSub('off')}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+            'off'
+              ? 'font-bold text-brand'
+              : 'text-white/85'}"
+          >
+            <span>Off</span>{#if curSub === 'off'}<span>✓</span>{/if}
+          </button>
+          {#each subTracks as tr, i (tr.locale)}
+            <button
+              id={`pl-sub-${i}`}
+              data-focusable
+              data-focus-self
+              onclick={() => chooseSub(tr.locale)}
+              class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+              tr.locale
+                ? 'font-bold text-brand'
+                : 'text-white/85'}"
+            >
+              <span>{langLabel(SUBTITLE_LANGUAGES, tr.locale, tr.locale)}</span>
+              {#if curSub === tr.locale}<span>✓</span>{/if}
+            </button>
+          {/each}
+        {:else if item.subtitleLocale}
+          <button
+            id="pl-sub-burned"
+            data-focusable
+            data-focus-self
+            onclick={closeMenu}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-brand outline-none transition select:bg-white/15"
+          >
+            <span>{langLabel(SUBTITLE_LANGUAGES, item.subtitleLocale, item.subtitleLocale)} (Burned in)</span>
+            <span>✓</span>
+          </button>
+        {:else}
+          <button
+            id="pl-sub-none"
+            data-focusable
+            data-focus-self
+            onclick={closeMenu}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm text-white/60 outline-none transition select:bg-white/15"
+          >
+            <span>No subtitle tracks saved</span>
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+</div>

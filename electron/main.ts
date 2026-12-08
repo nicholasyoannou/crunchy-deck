@@ -1,18 +1,37 @@
-import { app, BrowserWindow, components, session, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, components, session, ipcMain, protocol, screen } from 'electron'
 import path from 'node:path'
 import http from 'node:http'
 import dns from 'node:dns'
-import { readFileSync, existsSync, appendFileSync } from 'node:fs'
+import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type WriteStream } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 
 // Prefer IPv4: the Steam runtime / gamescope network namespace often has broken IPv6, so Node's default
 // "try IPv6 first" makes every auth/profiles/home request stall on a timeout -> minute-long launches.
 dns.setDefaultResultOrder('ipv4first')
 import { registerIpc } from './ipc.js'
 import { initUpdater } from './updater.js'
+import { initDownloads, OFFLINE_PROTOCOL } from './downloads.js'
+import { initSyncQueue, flushSyncQueue } from './cr/syncQueue.js'
+import { pushPlayheadNow } from './cr/stream.js'
+import { pushTrackerEpisodeNow } from './cr/trackers.js'
 import { CR } from './cr/client.js'
 import { rewriteRendererRequestHeaders } from './cr/requestHeaders.js'
 
 const isDev = !!process.env.ELECTRON_RENDERER_URL
+
+// Register the in-process offline media scheme before app ready so <video> Range streaming and
+// encrypted WebVTT/thumbnail fetches stay purely inside Electron with zero listening TCP ports.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: OFFLINE_PROTOCOL,
+    privileges: {
+      standard: true,
+      secure: true,
+      corsEnabled: true,
+      stream: true
+    }
+  }
+])
 
 // Boot timing — surfaces where launch time goes (Steam reports ~1min sometimes). T0 ≈ main start.
 const T0 = Date.now()
@@ -75,21 +94,57 @@ function calculateUiScale(win?: BrowserWindow): number {
   }
 }
 
-// Mirror console output to a file so the packaged (windowed, no-stdout) app is debuggable.
+// Mirror console output to a size-capped rotating log file using an async write stream so
+// packaged builds stay debuggable without blocking the main event loop on disk I/O.
+const MAX_LOG_BYTES = 1024 * 1024
 function installFileLogger() {
   try {
     const logPath = path.join(app.getPath('userData'), 'app.log')
+    const rotate = () => {
+      try {
+        if (existsSync(logPath) && statSync(logPath).size >= MAX_LOG_BYTES) {
+          renameSync(logPath, `${logPath}.old`)
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    rotate()
+    let stream: WriteStream = createWriteStream(logPath, { flags: 'a' })
+    stream.on('error', () => {})
+    let written = 0
+    try {
+      written = existsSync(logPath) ? statSync(logPath).size : 0
+    } catch {
+      written = 0
+    }
     const orig = console.log.bind(console)
     const write = (...a: any[]) => {
       orig(...a)
       try {
-        appendFileSync(logPath, a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ') + '\n')
+        const line = a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' ') + '\n'
+        written += Buffer.byteLength(line)
+        if (written > MAX_LOG_BYTES * 2) {
+          stream.end()
+          rotate()
+          stream = createWriteStream(logPath, { flags: 'a' })
+          stream.on('error', () => {})
+          written = Buffer.byteLength(line)
+        }
+        stream.write(line)
       } catch {
         /* ignore */
       }
     }
     console.log = write
     console.error = write
+    app.once('will-quit', () => {
+      try {
+        stream.end()
+      } catch {
+        /* ignore */
+      }
+    })
   } catch {
     /* ignore */
   }
@@ -118,6 +173,8 @@ const MIME: Record<string, string> = {
 // Fixed loopback port for the bundled SPA so the origin (and its localStorage) is stable across launches.
 const STABLE_PORT = 43547
 function serveStatic(dir: string): Promise<number> {
+  // Cache built SPA assets in memory after first read so route transitions never stall on disk I/O.
+  const cache = new Map<string, { data: Buffer; mime: string; immutable: boolean }>()
   const server = http.createServer((req, res) => {
     let pathname = '/'
     try {
@@ -125,17 +182,36 @@ function serveStatic(dir: string): Promise<number> {
     } catch {
       /* default */
     }
+    const respond = (entry: { data: Buffer; mime: string; immutable: boolean }) => {
+      res.writeHead(200, {
+        'Content-Type': entry.mime,
+        'Content-Length': entry.data.length,
+        'Cache-Control': entry.immutable ? 'public, max-age=31536000, immutable' : 'no-cache'
+      })
+      res.end(entry.data)
+    }
     let file = path.join(dir, pathname)
     if (!existsSync(file) || pathname === '/') file = path.join(dir, 'index.html')
     if (!existsSync(file)) file = path.join(dir, 'index.html') // SPA fallback for client routes
-    try {
-      const data = readFileSync(file)
-      res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream' })
-      res.end(data)
-    } catch {
-      res.writeHead(404)
-      res.end('not found')
+    const hit = cache.get(file)
+    if (hit) {
+      respond(hit)
+      return
     }
+    void readFile(file)
+      .then((data) => {
+        const entry = {
+          data,
+          mime: MIME[path.extname(file)] || 'application/octet-stream',
+          immutable: pathname.startsWith('/_app/immutable/')
+        }
+        if (data.length <= 2 * 1024 * 1024 && cache.size < 256) cache.set(file, entry)
+        respond(entry)
+      })
+      .catch(() => {
+        res.writeHead(404)
+        res.end('not found')
+      })
   })
   // Listen on a STABLE port so the page origin (http://127.0.0.1:PORT) is the same every launch.
   // localStorage / IndexedDB are scoped to the exact origin, so a random port (listen 0) silently wiped
@@ -199,6 +275,7 @@ function createWindow(loadUrl: string) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      devTools: isDev,
       // Shaka fetches CR's DASH manifest/segments + the Widevine license cross-origin from the
       // renderer (all Bearer-authed); CR's media servers don't answer CORS preflights, so disable
       // web security. Safe here: we only ever load our own bundled SvelteKit app, never remote content.
@@ -213,10 +290,27 @@ function createWindow(loadUrl: string) {
   }
 
   win.webContents.setUserAgent(CR.UA) // Tizen-TV UA to match the cr_smart_tv client
+  if (!isDev) {
+    win.webContents.on('before-input-event', (e, input) => {
+      const k = input.key.toLowerCase()
+      if (k === 'f12' || ((input.control || input.meta) && input.shift && (k === 'i' || k === 'j' || k === 'c'))) {
+        e.preventDefault()
+      }
+    })
+  }
   win.on('page-title-updated', (e) => e.preventDefault()) // keep the OS window titled "Crunchy Deck"
 
   // Scale the UI for the current display. Pin the zoom on every load so SPA reloads / HMR can't
   // reset it, and clamp pinch-zoom so the layout can't drift off this baseline.
+  win.webContents.once('did-finish-load', () => {
+    app
+      .getGPUInfo('basic')
+      .then((i) => {
+        console.log('[gpu]', JSON.stringify(i))
+        console.log('[gpu-features]', JSON.stringify(app.getGPUFeatureStatus()))
+      })
+      .catch((err) => console.log('[gpu] info error', String(err)))
+  })
   win.webContents.on('did-finish-load', () => {
     boot('did-finish-load')
     win.webContents.setVisualZoomLevelLimits(1, 1)
@@ -275,13 +369,6 @@ app.whenReady().then(async () => {
       hardwareAcceleration: app.isHardwareAccelerationEnabled()
     })
   )
-  app
-    .getGPUInfo('basic')
-    .then((i) => {
-      console.log('[gpu]', JSON.stringify(i))
-      console.log('[gpu-features]', JSON.stringify(app.getGPUFeatureStatus()))
-    })
-    .catch((err) => console.log('[gpu] info error', String(err)))
   // CastLabs recommends waiting for the component updater before PLAYBACK, not before the window: a first run
   // that has to download the CDM can take minutes. Only the player awaits this (cdm:ready IPC). It never
   // rejects, so a failed update (for example, offline) still lets playback try the installed CDM.
@@ -292,7 +379,12 @@ app.whenReady().then(async () => {
     .then(() => boot('components-ready'))
   ipcMain.handle('cdm:ready', () => cdmReady.then(() => true))
   installMediaHeaderRules()
+  initSyncQueue({ pushPlayhead: pushPlayheadNow, pushTracker: pushTrackerEpisodeNow })
+  // Flush any offline-watched playheads/trackers shortly after launch (auth:status also flushes on sign-in).
+  const startupFlush = setTimeout(() => flushSyncQueue(), 5000)
+  startupFlush.unref?.()
   registerIpc()
+  initDownloads() // optional on-device offline media cache
   const url = isDev
     ? process.env.ELECTRON_RENDERER_URL!
     : `http://127.0.0.1:${await serveStatic(path.join(__dirname, '../build'))}/`

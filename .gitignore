@@ -6,7 +6,11 @@ release/
 .DS_Store
 *.log
 .env
+.env.local
+.env.*.local
 _research/
 .claude/
 playwright-report/
 test-results/
+resources/sidecar/
+.sidecar-build/
