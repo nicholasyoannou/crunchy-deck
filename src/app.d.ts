@@ -13,7 +13,7 @@ interface CrBridge {
   openExternal(url: string): Promise<CrResult<void>>
   setLocale(locale: string): void // content-metadata locale for subsequent api:* calls (follows the display-language pref)
   account: {
-    membership(): Promise<CrResult<{ premium: boolean | null; benefits: string[] }>>
+    membership(): Promise<CrResult<AccountMembership>>
     getPrefs(): Promise<CrResult<CrProfilePrefs>>
     setPrefs(patch: Partial<CrProfilePrefs>): Promise<CrResult<{ ok: true }>>
   }
@@ -317,6 +317,24 @@ declare global {
     lastUpdated: { version: string; at: number } | null
     currentVersion: string
     packaged: boolean
+  }
+  type AccountMembership = {
+    premium: boolean | null
+    benefits: string[]
+    planName?: string | null
+    planType?: string | null
+    status?: string | null
+    biller?: string | null
+    nextRenewalDate?: string | null
+    concurrentStreams?: number | null
+    perks?: string[]
+    email?: string | null
+    emailVerified?: boolean | null
+    username?: string | null
+    profileName?: string | null
+    avatar?: string | null
+    createdAt?: string | null
+    subscriptionCountry?: string | null
   }
   type CrProfilePrefs = {
     audioLanguage: string

@@ -19,6 +19,7 @@
     DEFAULT_SKIP_FORWARD
   } from '$lib/input/bindings'
   import { prefs, loadPrefs, savePref } from '$lib/api/prefsStore'
+  import { avatarUrl, onAvatarError } from '$lib/api/profileStore'
   import { openPicker } from '$lib/ui/picker'
   import {
     pickerOptions,
@@ -38,7 +39,7 @@
   // list through the normal back path.
   // `points` preview what's inside a category beside the list while its row is focused.
   const SECTIONS = [
-    { id: 'account', label: 'Account', icon: 'user', points: ['Membership and region', 'Account ID', 'Switch or add profiles', 'Log out'] },
+    { id: 'account', label: 'Account', icon: 'user', points: ['Plan, billing and perks', 'Email, region and member info', 'Switch or add profiles', 'Log out'] },
     { id: 'languages', label: 'Languages', icon: 'language', points: ['Display language', 'Audio language', 'Subtitle language'] },
     { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Show or hide 17+ titles'] },
     { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style'] },
@@ -224,7 +225,16 @@
   })
 
   let account = $state<{ account_id?: string; country?: string } | null>(null)
-  let membership = $state<{ premium: boolean | null } | null>(null)
+  let membership = $state<AccountMembership | null>(null)
+  function fmtDate(iso: string | null | undefined, monthOnly = false): string {
+    if (!iso) return '—'
+    const d = new Date(iso)
+    if (Number.isNaN(d.getTime())) return '—'
+    return d.toLocaleDateString(
+      'en-GB',
+      monthOnly ? { month: 'short', year: 'numeric' } : { day: 'numeric', month: 'short', year: 'numeric' }
+    )
+  }
   let phase = $state<'loading' | 'ready' | 'error'>('loading')
   let error = $state('')
   let busy = $state(false)
@@ -485,23 +495,134 @@
           {/if}
         </div>
       {:else if section.id === 'account'}
-      <section>
-        <div class="rounded-card bg-surface-1 p-4 text-sm">
-          <div class="mb-3 flex items-center justify-between">
-            <span class="text-white/70">Membership</span>
-            {#if membership?.premium === true}
-              <span class="font-bold text-brand">Crunchyroll Premium</span>
-            {:else if membership?.premium === false}
-              <span class="font-bold text-white/80">Free</span>
-            {:else}
-              <span class="text-white/40">—</span>
+      <section class="space-y-4">
+        <div class="overflow-hidden rounded-card bg-surface-1 text-sm">
+          <!-- Profile & plan banner -->
+          <div class="flex items-center justify-between gap-4 border-b border-white/5 p-4">
+            <div class="flex min-w-0 items-center gap-3.5">
+              <img
+                src={avatarUrl(membership?.avatar ?? undefined)}
+                alt=""
+                onerror={onAvatarError}
+                class="h-12 w-12 shrink-0 rounded-xl bg-surface-2 object-cover ring-1 ring-white/10"
+              />
+              <div class="min-w-0">
+                <p class="truncate text-base font-extrabold text-white">
+                  {membership?.profileName || membership?.username || 'Crunchyroll Account'}
+                </p>
+                {#if membership?.email}
+                  <p class="truncate text-xs text-white/50">{membership.email}</p>
+                {/if}
+              </div>
+            </div>
+            {#if membership?.planName}
+              <span
+                class="shrink-0 rounded-full px-3 py-1 text-xs font-extrabold {membership.premium
+                  ? 'bg-brand/15 text-brand ring-1 ring-brand/30'
+                  : 'bg-white/10 text-white/75'}"
+              >
+                {membership.planName}
+              </span>
+            {:else if membership?.premium === true}
+              <span class="shrink-0 rounded-full bg-brand/15 px-3 py-1 text-xs font-extrabold text-brand ring-1 ring-brand/30">
+                Premium
+              </span>
             {/if}
           </div>
-          <div class="flex items-center justify-between text-white/70">
-            <span>Region</span><span class="text-white">{account?.country ?? '—'}</span>
-          </div>
-          <div class="mt-1 flex items-center justify-between text-white/70">
-            <span>Account ID</span><span class="break-all text-white/40">{account?.account_id ?? '—'}</span>
+
+          <!-- Plan & subscription details -->
+          <div class="divide-y divide-white/5 px-4">
+            <div class="flex items-center justify-between py-3">
+              <span class="text-white/60">Plan</span>
+              {#if membership?.planName}
+                <span class="font-bold {membership.premium ? 'text-brand' : 'text-white'}">{membership.planName}</span>
+              {:else if membership?.premium === true}
+                <span class="font-bold text-brand">Crunchyroll Premium</span>
+              {:else if membership?.premium === false}
+                <span class="font-bold text-white/80">Free</span>
+              {:else}
+                <span class="text-white/40">—</span>
+              {/if}
+            </div>
+
+            {#if membership?.planType}
+              <div class="flex items-center justify-between py-3">
+                <span class="text-white/60">Plan type</span>
+                <span class="font-semibold text-white">{membership.planType}</span>
+              </div>
+            {/if}
+
+            {#if membership?.status}
+              <div class="flex items-center justify-between py-3">
+                <span class="text-white/60">Status</span>
+                <span class="font-semibold text-white">{membership.status}</span>
+              </div>
+            {/if}
+
+            {#if membership?.nextRenewalDate}
+              <div class="flex items-center justify-between py-3">
+                <span class="text-white/60">Next renewal</span>
+                <span class="font-semibold text-white">{fmtDate(membership.nextRenewalDate)}</span>
+              </div>
+            {/if}
+
+            {#if membership?.biller}
+              <div class="flex items-center justify-between py-3">
+                <span class="text-white/60">Billed via</span>
+                <span class="font-semibold text-white">{membership.biller}</span>
+              </div>
+            {/if}
+
+            {#if membership?.concurrentStreams}
+              <div class="flex items-center justify-between py-3">
+                <span class="text-white/60">Concurrent streams</span>
+                <span class="font-semibold text-white">
+                  {membership.concurrentStreams} {membership.concurrentStreams === 1 ? 'stream' : 'streams'}
+                </span>
+              </div>
+            {/if}
+
+            {#if membership?.perks?.length}
+              <div class="flex flex-wrap items-center justify-between gap-2 py-3">
+                <span class="text-white/60">Included perks</span>
+                <div class="flex flex-wrap justify-end gap-1.5">
+                  {#each membership.perks as perk}
+                    <span class="rounded-md bg-white/8 px-2 py-0.5 text-xs font-semibold text-white/80">{perk}</span>
+                  {/each}
+                </div>
+              </div>
+            {/if}
+
+            {#if membership?.email}
+              <div class="flex items-center justify-between gap-3 py-3">
+                <span class="text-white/60">Email</span>
+                <span class="flex items-center gap-2 text-white">
+                  <span class="truncate">{membership.email}</span>
+                  {#if membership.emailVerified}
+                    <span class="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-400">
+                      Verified
+                    </span>
+                  {/if}
+                </span>
+              </div>
+            {/if}
+
+            <div class="flex items-center justify-between py-3">
+              <span class="text-white/60">Region</span>
+              <span class="font-semibold text-white">{membership?.subscriptionCountry || account?.country || '—'}</span>
+            </div>
+
+            {#if membership?.createdAt}
+              <div class="flex items-center justify-between py-3">
+                <span class="text-white/60">Member since</span>
+                <span class="font-semibold text-white">{fmtDate(membership.createdAt, true)}</span>
+              </div>
+            {/if}
+
+            <div class="flex items-center justify-between gap-4 py-3">
+              <span class="shrink-0 text-white/60">Account ID</span>
+              <span class="truncate font-mono text-xs text-white/40">{account?.account_id ?? '—'}</span>
+            </div>
           </div>
         </div>
       </section>
