@@ -874,6 +874,7 @@
             id="new-teen"
             data-focusable
             data-focus-self
+            data-right="#new-teen-help"
             role="switch"
             aria-checked={formTeen}
             onclick={() => (formTeen = !formTeen)}
@@ -891,6 +892,7 @@
             id="new-teen-help"
             data-focusable
             data-focus-self
+            data-left="#new-teen"
             aria-label="About content ratings"
             onclick={openRatingsHelp}
             class="w-11 shrink-0 rounded-card bg-surface-2 text-base font-black text-white/80 outline-none transition select:ring-2 select:ring-brand"
