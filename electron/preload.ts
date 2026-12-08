@@ -21,6 +21,11 @@ contextBridge.exposeInMainWorld('cr', {
   steam: launchedViaSteam,
   log: (m: string) => ipcRenderer.send('cr:log', m),
   quit: () => ipcRenderer.send('app:quit'),
+  onWindowFocus: (cb: (focused: boolean) => void) => {
+    const listener = (_e: unknown, focused: boolean) => cb(!!focused)
+    ipcRenderer.on('app:windowFocus', listener)
+    return () => ipcRenderer.removeListener('app:windowFocus', listener)
+  },
   openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', { url }),
   cdm: {
     ready: () => ipcRenderer.invoke('cdm:ready')

@@ -80,7 +80,7 @@ async function openDownloads(page: Page) {
     // Everything else the layout touches (the updater, the profile's preferences) answers "not ok".
     const rest = (_t: unknown, key: string) =>
       key === 'update' ? new Proxy({}, { get: () => () => undefined }) : async () => ({ ok: false, error: 'a stand-in' })
-    w.cr = new Proxy({ log: () => {}, version: '0.0.0', steam: false, downloads }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : rest(t, String(k))) })
+    w.cr = new Proxy({ log: () => {}, version: '0.0.0', steam: false, onWindowFocus: () => () => {}, downloads }, { get: (t, k) => (k in t ? t[k as keyof typeof t] : rest(t, String(k))) })
     w.__fake = {
       calls,
       start: () => {

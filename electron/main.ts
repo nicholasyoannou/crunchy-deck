@@ -321,6 +321,14 @@ function createWindow(loadUrl: string) {
   // changes on the same display (docking/undocking) are handled by display-metrics-changed below.
   win.on('resize', applyZoom)
   win.on('move', applyZoom)
+  win.on('blur', () => {
+    console.log('[win] blur')
+    if (!win.isDestroyed()) win.webContents.send('app:windowFocus', false)
+  })
+  win.on('focus', () => {
+    console.log('[win] focus')
+    if (!win.isDestroyed()) win.webContents.send('app:windowFocus', true)
+  })
 
   // Blank-screen diagnostics: pinpoint WHERE the load dies (start -> dom-ready -> finish), surface a
   // renderer crash / failed load / its console errors. All land in app.log.

@@ -28,7 +28,7 @@ async function open(page: Page, path: string) {
     const rest = (_t: unknown, key: string) =>
       key === 'update' ? new Proxy({}, { get: () => () => undefined }) : fallback({})
     w.cr = new Proxy(
-      { log: () => {}, version: '0.0.0', steam: false, auth: fallback(auth) },
+      { log: () => {}, version: '0.0.0', steam: false, onWindowFocus: () => () => {}, auth: fallback(auth) },
       { get: (t, k) => (k in t ? t[k as keyof typeof t] : rest(t, String(k))) }
     )
     w.__calls = calls
