@@ -111,7 +111,7 @@
         data-focus-self
         data-right="#nav-settings"
         aria-current={isCurrent(PROFILES_ROUTE) ? 'page' : undefined}
-        onclick={() => select(PROFILES_ROUTE)}
+        onclick={() => select(`${PROFILES_ROUTE}?pick=1`)}
         class="group flex min-w-0 flex-1 items-center gap-3 rounded-card px-2 py-2 text-left outline-none transition select:bg-white/5 select:shadow-[inset_0_0_0_1.5px_#F47521]">
         {#if $currentProfile}
           <img
