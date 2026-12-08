@@ -4,7 +4,15 @@ import { loadHome, loadRow, type RowDescriptor } from './cr/home.js'
 import { loadSeries, loadEpisodes, loadHeroDetail } from './cr/series.js'
 import { loadSearch } from './cr/search.js'
 import { loadWatchlist, checkWatchlist, addWatchlist, removeWatchlist } from './cr/watchlist.js'
-import { loadCustomLists, addToCustomList, removeFromCustomList, createCustomList } from './cr/lists.js'
+import {
+  loadCustomLists,
+  loadCustomListItems,
+  addToCustomList,
+  removeFromCustomList,
+  createCustomList,
+  deleteCustomList,
+  renameCustomList
+} from './cr/lists.js'
 import {
   getTrackerStatus,
   phoneLinkUrl,
@@ -93,6 +101,13 @@ export function registerIpc() {
   )
   ipcMain.handle('api:listCreate', (_e, { title, initialContentId }: { title: string; initialContentId?: string }) =>
     wrap(() => createCustomList(title, initialContentId))
+  )
+  ipcMain.handle('api:listItems', (_e, { listId, locale }: { listId: string; locale?: string }) =>
+    wrap(() => loadCustomListItems(listId, locale))
+  )
+  ipcMain.handle('api:listDelete', (_e, { listId }: { listId: string }) => wrap(() => deleteCustomList(listId)))
+  ipcMain.handle('api:listRename', (_e, { listId, title }: { listId: string; title: string }) =>
+    wrap(() => renameCustomList(listId, title))
   )
   ipcMain.handle('trackers:status', () => wrap(() => getTrackerStatus()))
   ipcMain.handle('trackers:pairAniList', (_e, { clientId, viaPhone }: { clientId?: string; viaPhone?: boolean }) =>

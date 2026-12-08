@@ -65,6 +65,9 @@ interface CrBridge {
     listAdd(listId: string, contentId: string): Promise<CrResult<boolean>>
     listRemove(listId: string, contentId: string): Promise<CrResult<boolean>>
     listCreate(title: string, initialContentId?: string): Promise<CrResult<CustomList>>
+    listItems(listId: string, locale?: string): Promise<CrResult<any[]>>
+    listDelete(listId: string): Promise<CrResult<boolean>>
+    listRename(listId: string, title: string): Promise<CrResult<boolean>>
     browse(
       opts?: { sortBy?: string; type?: string; categories?: string; seasonalTag?: string; n?: number; start?: number },
       locale?: string

@@ -58,6 +58,9 @@ contextBridge.exposeInMainWorld('cr', {
     listAdd: (listId: string, contentId: string) => ipcRenderer.invoke('api:listAdd', { listId, contentId }),
     listRemove: (listId: string, contentId: string) => ipcRenderer.invoke('api:listRemove', { listId, contentId }),
     listCreate: (title: string, initialContentId?: string) => ipcRenderer.invoke('api:listCreate', { title, initialContentId }),
+    listItems: (listId: string, locale = appLocale) => ipcRenderer.invoke('api:listItems', { listId, locale }),
+    listDelete: (listId: string) => ipcRenderer.invoke('api:listDelete', { listId }),
+    listRename: (listId: string, title: string) => ipcRenderer.invoke('api:listRename', { listId, title }),
     browse: (
       opts: { sortBy?: string; type?: string; categories?: string; seasonalTag?: string; n?: number; start?: number } = {},
       locale = appLocale

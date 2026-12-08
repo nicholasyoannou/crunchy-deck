@@ -138,7 +138,13 @@ export function dispatchCommand(cmd: NavCommand) {
         moveFocus('left') // /watch/[id] only — NOT /watchlist — so the menu still opens on the watchlist
         break
       }
-      if (!moveFocus('left')) openNav() // LEFT at the left edge opens the menu
+      if (moveFocus('left')) break
+      // On My Lists' Crunchylists tab the left edge leads back to the Watchlist tab (as L1 does), not the menu.
+      if (location.pathname === '/watchlist' && /[?&]tab=lists(&|$)/.test(location.search) && !/[?&]list=/.test(location.search)) {
+        window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: -1 }))
+        break
+      }
+      openNav() // LEFT at the left edge opens the menu
       break
     case 'right':
       if (playerSeek(10)) break
@@ -190,12 +196,20 @@ export function dispatchCommand(cmd: NavCommand) {
         if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:hero-step', { detail: -1 }))
         break
       }
+      if (location.pathname === '/watchlist' && !isNavOpen() && !isExitOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: -1 }))
+        break
+      }
       moveFocus('left')
       break
     case 'next':
       if (playerSkip(getSkipSeconds())) break // R1/R2 -> forward by the configured interval
       if (location.pathname === '/home' && !isNavOpen() && !isExitOpen()) {
         if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:hero-step', { detail: 1 }))
+        break
+      }
+      if (location.pathname === '/watchlist' && !isNavOpen() && !isExitOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: 1 }))
         break
       }
       moveFocus('right')
