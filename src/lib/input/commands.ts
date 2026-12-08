@@ -216,6 +216,12 @@ export function dispatchCommand(cmd: NavCommand) {
       }
       moveFocus('right')
       break
+    case 'nextEpisode':
+    case 'prevEpisode':
+      if (location.pathname.startsWith('/watch/') && !isNavOpen() && !isExitOpen() && !isSteamChordActive()) {
+        window.dispatchEvent(new CustomEvent('cr:episode-step', { detail: cmd === 'nextEpisode' ? 1 : -1 }))
+      }
+      break
     case 'options': {
       const a = document.activeElement as HTMLElement | null
       if (a && a.dataset.episodeOptions !== undefined) {

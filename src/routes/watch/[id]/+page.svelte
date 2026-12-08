@@ -510,6 +510,17 @@
     syncProgress()
     goto(`/watch/${next.id}`, { replaceState: true }) // the $effect reloads; replace so Back skips the finished ep
   }
+  async function playPrev() {
+    const seasonId = s?.meta.seasonId
+    if (!seasonId || !s?.contentId) return
+    const res = await window.cr.api.episodes(seasonId)
+    if (!res.ok || !Array.isArray(res.data)) return
+    const idx = res.data.findIndex((ep: any) => ep.id === s!.contentId || ep.id === routeId)
+    if (idx > 0 && res.data[idx - 1]?.id) {
+      syncProgress()
+      goto(`/watch/${res.data[idx - 1].id}`, { replaceState: true })
+    }
+  }
   // When a transient control (Skip / Next) unmounts while focused, the browser drops focus to <body>
   // and ensureFocus would then grab the FIRST focusable — the Back button. Hand focus back to Play so
   // it never jumps to Back (e.g. Skip Intro flashes up then the playhead seeks past the intro).
@@ -562,12 +573,19 @@
   function onCloseMenu() {
     if (menu !== 'none') closeMenu()
   }
+  function onEpisodeStep(e: Event) {
+    const dir = (e as CustomEvent).detail as number
+    if (dir > 0) void playNext()
+    else if (dir < 0) void playPrev()
+  }
   onMount(() => {
     window.addEventListener('cr:seek', onSeekEvent)
     window.addEventListener('cr:closemenu', onCloseMenu)
+    window.addEventListener('cr:episode-step', onEpisodeStep)
     return () => {
       window.removeEventListener('cr:seek', onSeekEvent)
       window.removeEventListener('cr:closemenu', onCloseMenu)
+      window.removeEventListener('cr:episode-step', onEpisodeStep)
     }
   })
 

@@ -12,6 +12,10 @@
     getSkipForwardBtn,
     setSkipBackBtn,
     setSkipForwardBtn,
+    getPrevEpisodeBtn,
+    getNextEpisodeBtn,
+    setPrevEpisodeBtn,
+    setNextEpisodeBtn,
     buttonName,
     armButtonCapture,
     cancelButtonCapture,
@@ -51,7 +55,7 @@
     { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Maximum maturity rating (ALL to 18+)', 'Mature content filter', 'Password-protected changes'] },
     { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style'] },
     { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
-    { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back button', 'Skip forward button'] },
+    { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back / forward buttons', 'Previous / next episode buttons'] },
     { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList', 'MyAnimeList', 'Link from your phone with a QR code'] },
     { id: 'updates', label: 'Updates', icon: 'refresh', points: ['Current version', 'Stable or Dev channel', 'Check for updates'] },
     { id: 'about', label: 'About', icon: 'info-circle', points: ['What Crunchy Deck is', 'Contributors', 'Projects it builds on', 'Credits'] }
@@ -200,26 +204,33 @@
     setNextEpStyle(s)
   }
 
-  // --- controls: rebindable skip buttons (press a gamepad button to capture it) ---
+  // --- controls: rebindable skip + episode-switch buttons (press a gamepad button to capture it) ---
   let skipBackBtn = $state(DEFAULT_SKIP_BACK)
   let skipForwardBtn = $state(DEFAULT_SKIP_FORWARD)
-  let capturing = $state<'back' | 'forward' | null>(null)
+  let prevEpBtn = $state<number | null>(null)
+  let nextEpBtn = $state<number | null>(null)
+  let capturing = $state<'back' | 'forward' | 'prevEp' | 'nextEp' | null>(null)
   let captureTimer: ReturnType<typeof setTimeout> | null = null
-  function rebind(which: 'back' | 'forward') {
+  function refreshBindings() {
+    skipBackBtn = getSkipBackBtn()
+    skipForwardBtn = getSkipForwardBtn()
+    prevEpBtn = getPrevEpisodeBtn()
+    nextEpBtn = getNextEpisodeBtn()
+  }
+  function rebind(which: 'back' | 'forward' | 'prevEp' | 'nextEp') {
     cancelButtonCapture()
     if (captureTimer) clearTimeout(captureTimer)
     capturing = which
+    const optional = which === 'prevEp' || which === 'nextEp'
     armButtonCapture((index) => {
-      if (which === 'back') {
-        setSkipBackBtn(index)
-        skipBackBtn = index
-      } else {
-        setSkipForwardBtn(index)
-        skipForwardBtn = index
-      }
+      if (which === 'back' && index !== null) setSkipBackBtn(index)
+      else if (which === 'forward' && index !== null) setSkipForwardBtn(index)
+      else if (which === 'prevEp') setPrevEpisodeBtn(index)
+      else if (which === 'nextEp') setNextEpisodeBtn(index)
+      refreshBindings()
       capturing = null
       if (captureTimer) clearTimeout(captureTimer)
-    })
+    }, optional)
     captureTimer = setTimeout(() => {
       cancelButtonCapture()
       capturing = null
@@ -563,8 +574,7 @@
     skip = getSkipSeconds()
     quality = getDefaultQuality()
     nextStyle = getNextEpStyle()
-    skipBackBtn = getSkipBackBtn()
-    skipForwardBtn = getSkipForwardBtn()
+    refreshBindings()
     loadPrefs(true) // current profile's language + maturity prefs
     window.cr.account.membership().then((r: any) => (membership = r?.ok ? r.data : { premium: null }))
     window.cr.trackers?.status().then((r) => {
@@ -1194,10 +1204,30 @@
             <span class="font-bold {capturing === 'forward' ? 'animate-pulse text-brand' : 'text-white/55'}"
               >{capturing === 'forward' ? 'Press a button…' : buttonName(skipForwardBtn)}</span>
           </button>
+          <button
+            id="bind-prev-ep"
+            data-focusable
+            data-focus-self
+            onclick={() => rebind('prevEp')}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
+            <span class="text-white/80">Previous episode</span>
+            <span class="font-bold {capturing === 'prevEp' ? 'animate-pulse text-brand' : prevEpBtn === null ? 'text-white/35' : 'text-white/55'}"
+              >{capturing === 'prevEp' ? 'Press a button (B to clear)…' : buttonName(prevEpBtn)}</span>
+          </button>
+          <button
+            id="bind-next-ep"
+            data-focusable
+            data-focus-self
+            onclick={() => rebind('nextEp')}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
+            <span class="text-white/80">Next episode</span>
+            <span class="font-bold {capturing === 'nextEp' ? 'animate-pulse text-brand' : nextEpBtn === null ? 'text-white/35' : 'text-white/55'}"
+              >{capturing === 'nextEp' ? 'Press a button (B to clear)…' : buttonName(nextEpBtn)}</span>
+          </button>
         </div>
         <p class="mt-2 px-1 text-xs text-white/35">
-          Highlight a row, press A, then press L1 / L2 / R1 / R2 to assign (only the shoulders + triggers can be
-          bound, so nav buttons stay safe). Hold a skip button to fast-forward / rewind.
+          Highlight a row, press A, then press L1 / L2 / R1 / R2 / Y / L3 / R3 to assign (nav buttons stay safe).
+          Hold a skip button to fast-forward / rewind. Press B while capturing an episode button to clear it.
         </p>
       </section>
       {:else if section.id === 'tracking'}

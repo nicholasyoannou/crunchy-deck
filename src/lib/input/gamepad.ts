@@ -1,6 +1,6 @@
 export type NavCommand =
   | 'up' | 'down' | 'left' | 'right'
-  | 'confirm' | 'cancel' | 'next' | 'prev' | 'menu' | 'search' | 'options'
+  | 'confirm' | 'cancel' | 'next' | 'prev' | 'nextEpisode' | 'prevEpisode' | 'menu' | 'search' | 'options'
 export type Direction = 'up' | 'down' | 'left' | 'right'
 
 const BUTTON_MAP: Record<number, NavCommand> = {
