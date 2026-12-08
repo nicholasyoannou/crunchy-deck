@@ -416,6 +416,9 @@
   }
 
   const activeFormWallpaper = $derived(previewWallpaper !== null ? previewWallpaper : formWallpaper)
+  const nameFocusId = $derived(
+    useOSK || editingName ? (view === 'edit' ? '#edit-name' : '#new-name') : view === 'edit' ? '#edit-name-btn' : '#new-name-btn'
+  )
 
   // A random avatar to start with, like the Crunchyroll apps ('' = CR's default one).
   function randomAvatar() {
@@ -996,6 +999,8 @@
             id={view === 'edit' ? 'edit-avatar' : 'new-avatar'}
             data-focusable
             data-focus-self
+            data-right={view === 'edit' ? '#edit-wallpaper' : '#new-wallpaper'}
+            data-down={nameFocusId}
             onclick={openAvatarPicker}
             class="rounded-full bg-surface-2 px-3.5 py-1 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
             >Change avatar</button
@@ -1017,6 +1022,8 @@
             id={view === 'edit' ? 'edit-wallpaper' : 'new-wallpaper'}
             data-focusable
             data-focus-self
+            data-left={view === 'edit' ? '#edit-avatar' : '#new-avatar'}
+            data-down={nameFocusId}
             onclick={openWallpaperPicker}
             class="rounded-full bg-surface-2 px-3.5 py-1 text-xs font-bold text-white/85 outline-none transition select:ring-2 select:ring-brand"
             >Change background</button
@@ -1035,6 +1042,8 @@
           id={view === 'edit' ? 'edit-name' : 'new-name'}
           data-focusable
           data-focus-self
+          data-up={view === 'edit' ? '#edit-avatar' : '#new-avatar'}
+          data-down={view === 'edit' ? '#edit-pin' : '#new-teen'}
           maxlength="50"
           bind:value={formName}
           placeholder="Profile name"
@@ -1056,6 +1065,8 @@
           type="button"
           data-focusable
           data-focus-self
+          data-up={view === 'edit' ? '#edit-avatar' : '#new-avatar'}
+          data-down={view === 'edit' ? '#edit-pin' : '#new-teen'}
           onclick={beginEditName}
           class="group flex w-full items-center justify-between gap-3 rounded-card bg-surface-2 px-3.5 py-2.5 text-left text-base outline-none ring-2 ring-transparent transition select:ring-brand"
         >
@@ -1074,6 +1085,8 @@
             id="new-teen"
             data-focusable
             data-focus-self
+            data-up={nameFocusId}
+            data-down="#new-create"
             data-right="#new-teen-help"
             role="switch"
             aria-checked={formTeen}
@@ -1092,6 +1105,8 @@
             id="new-teen-help"
             data-focusable
             data-focus-self
+            data-up={nameFocusId}
+            data-down="#new-cancel"
             data-left="#new-teen"
             aria-label="About content ratings"
             onclick={openRatingsHelp}
@@ -1106,6 +1121,8 @@
             type="button"
             data-focusable
             data-focus-self
+            data-up={nameFocusId}
+            data-down="#edit-save"
             onclick={openManagePin}
             class="flex w-full items-center justify-between gap-3 rounded-card bg-surface-2 px-3.5 py-2.5 text-left outline-none transition select:ring-2 select:ring-brand"
           >
@@ -1146,6 +1163,8 @@
             id="new-create"
             data-focusable
             data-focus-self
+            data-up="#new-teen"
+            data-right="#new-cancel"
             disabled={saving || !formName.trim()}
             onclick={submitCreate}
             class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
@@ -1155,6 +1174,8 @@
             id="new-cancel"
             data-focusable
             data-focus-self
+            data-up="#new-teen"
+            data-left="#new-create"
             onclick={() => history.back()}
             class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
             >Cancel</button
@@ -1164,6 +1185,8 @@
             id="edit-save"
             data-focusable
             data-focus-self
+            data-up="#edit-pin"
+            data-right="#edit-cancel"
             disabled={saving || !formName.trim()}
             onclick={submitEdit}
             class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40 disabled:opacity-50"
@@ -1173,6 +1196,8 @@
             id="edit-cancel"
             data-focusable
             data-focus-self
+            data-up="#edit-pin"
+            data-left="#edit-save"
             onclick={() => history.back()}
             class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white/85 outline-none transition select:ring-4 select:ring-white/30"
             >Cancel</button
@@ -1182,6 +1207,8 @@
               id="edit-delete"
               data-focusable
               data-focus-self
+              data-up="#edit-pin"
+              data-left="#edit-cancel"
               disabled={deleting}
               onclick={confirmDeleteProfile}
               onblur={() => (deleteArmed = false)}
