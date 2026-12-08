@@ -1329,7 +1329,7 @@
     </div>
   {/if}
 
-  {#if busy}
+  {#if busy || pinBusy || (manageBusy && (manageStep === 'confirm-pin' || manageStep === 'choose'))}
     <div class="absolute inset-0 z-20 grid place-items-center bg-surface/70">
       <div class="h-10 w-10 animate-spin rounded-full border-2 border-white/20 border-t-brand"></div>
     </div>
