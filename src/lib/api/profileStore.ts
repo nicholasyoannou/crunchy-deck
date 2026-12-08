@@ -8,9 +8,22 @@ export type CurrentProfile = { name: string; avatar?: string }
 export const currentProfile = writable<CurrentProfile | null>(null)
 let inFlight = false
 
+export const DEFAULT_AVATAR = '0001-cr-white-orange.png'
+export const DEFAULT_AVATAR_URL = `https://static.crunchyroll.com/assets/avatar/170x170/${DEFAULT_AVATAR}`
+
 // CR serves profile avatars from a fixed CDN path (size confirmed against the TV app).
-export const avatarUrl = (a?: string) =>
-  `https://static.crunchyroll.com/assets/avatar/170x170/${a || '0001-cr-white-orange.png'}`
+export const avatarUrl = (a?: string) => {
+  const trimmed = (a ?? '').trim()
+  if (!trimmed) return DEFAULT_AVATAR_URL
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://static.crunchyroll.com/assets/avatar/170x170/${trimmed}`
+}
+
+export function onAvatarError(e: Event) {
+  const img = e.currentTarget as HTMLImageElement | null
+  if (!img || img.src === DEFAULT_AVATAR_URL) return
+  img.src = DEFAULT_AVATAR_URL
+}
 
 export async function loadCurrentProfile(): Promise<void> {
   if (inFlight) return

@@ -5,7 +5,7 @@
   import { cubicOut } from 'svelte/easing'
   import { navOpen, closeNav } from '$lib/nav/overlays'
   import { NAV_GROUPS, NAV_ITEMS, SETTINGS_ITEM, PROFILES_ROUTE } from '$lib/nav/items'
-  import { currentProfile, loadCurrentProfile, avatarUrl } from '$lib/api/profileStore'
+  import { currentProfile, loadCurrentProfile, avatarUrl, onAvatarError } from '$lib/api/profileStore'
   import { downloads, downloadsUnlocked } from '$lib/downloads/store'
   import Icon from './Icon.svelte'
 
@@ -113,10 +113,11 @@
         aria-current={isCurrent(PROFILES_ROUTE) ? 'page' : undefined}
         onclick={() => select(PROFILES_ROUTE)}
         class="group flex min-w-0 flex-1 items-center gap-3 rounded-card px-2 py-2 text-left outline-none transition select:bg-white/5 select:shadow-[inset_0_0_0_1.5px_#F47521]">
-        {#if $currentProfile?.avatar}
+        {#if $currentProfile}
           <img
             src={avatarUrl($currentProfile.avatar)}
             alt=""
+            onerror={onAvatarError}
             class="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-white/10" />
         {:else}
           <div class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-surface-3 text-white/55">

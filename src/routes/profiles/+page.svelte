@@ -4,7 +4,7 @@
   import { page } from '$app/stores'
   import { prefetchHome, clearHome } from '$lib/api/homeStore'
   import { loadPrefs } from '$lib/api/prefsStore'
-  import { avatarUrl as AVATAR } from '$lib/api/profileStore'
+  import { avatarUrl as AVATAR, loadCurrentProfile, onAvatarError } from '$lib/api/profileStore'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
 
   let profiles = $state<CrProfile[]>([])
@@ -37,6 +37,7 @@
     }
     clearHome() // the home feed is profile-specific
     await loadPrefs(true) // set this profile's display-language locale BEFORE warming home (so it localises)
+    void loadCurrentProfile()
     prefetchHome() // warm the chosen profile's home while we navigate
     goto('/home')
   }
@@ -195,7 +196,7 @@
             <div
               class="relative h-32 w-32 overflow-hidden rounded-2xl bg-surface-2 opacity-80 ring-2 ring-white/10 transition duration-150 group-select:opacity-100 group-select:scale-105 group-select:ring-4 group-select:ring-brand"
             >
-              <img src={AVATAR(p.avatar)} alt={label(p)} class="h-full w-full object-cover" />
+              <img src={AVATAR(p.avatar)} alt={label(p)} onerror={onAvatarError} class="h-full w-full object-cover" />
             </div>
             <span class="text-base font-bold text-white/60 transition group-select:text-white">{label(p)}</span>
           </button>
@@ -223,7 +224,7 @@
       <h1 class="mb-8 text-3xl font-black">Create Profile</h1>
       <div class="mb-6 flex flex-col items-center gap-3">
         <div class="h-32 w-32 overflow-hidden rounded-2xl bg-surface-2 ring-2 ring-white/10">
-          <img src={AVATAR(newAvatar)} alt="Chosen avatar" class="h-full w-full object-cover" />
+          <img src={AVATAR(newAvatar)} alt="Chosen avatar" onerror={onAvatarError} class="h-full w-full object-cover" />
         </div>
         <button
           id="new-avatar"
