@@ -5,6 +5,7 @@
   import { goto } from '$app/navigation'
   import { authGuard } from '$lib/api/guard'
   import { prefs } from '$lib/api/prefsStore'
+  import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { resolveQualityHeight } from '$lib/playback/quality'
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
@@ -313,7 +314,7 @@
     closeMenu()
   }
 
-  const subLocales = $derived(s ? Object.keys(s.hardSubs) : [])
+  const subLocales = $derived(s ? Object.keys(s.hardSubs).filter(Boolean) : [])
   const ratingText = $derived(s?.meta.maturityRating ?? '')
 
   // Deterministic Left/Right chain across the control row (audio/subs are conditional, so the cone
@@ -911,7 +912,7 @@
 
   <!-- settings panel (audio / subtitles / quality) -->
   {#if menu !== 'none' && s}
-    <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-64 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
+    <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-72 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
       <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">
         {menu === 'audio' ? 'Audio' : menu === 'subtitle' ? 'Subtitles' : 'Quality'}
       </div>
@@ -922,13 +923,13 @@
               id={`pl-aud-${i}`}
               data-focusable
               onclick={() => chooseAudio(v)}
-              class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {v.guid ===
+              class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {v.guid ===
               audioGuid
                 ? 'font-bold text-brand'
                 : 'text-white/85'}"
             >
-              <span>{v.audio_locale}{v.original ? ' (Original)' : ''}</span>
-              {#if v.guid === audioGuid}<span>✓</span>{/if}
+              <span>{langLabel(AUDIO_LANGUAGES, v.audio_locale, v.audio_locale)}{v.original ? ' (Original)' : ''}</span>
+              {#if v.guid === audioGuid}<span class="shrink-0">✓</span>{/if}
             </button>
           {/each}
         {:else if menu === 'subtitle'}
@@ -937,24 +938,24 @@
             data-focusable
             data-focus-self
             onclick={() => chooseSub('off')}
-            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+            class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
             'off'
               ? 'font-bold text-brand'
               : 'text-white/85'}"
           >
-            <span>Off</span>{#if curSub === 'off'}<span>✓</span>{/if}
+            <span>Off</span>{#if curSub === 'off'}<span class="shrink-0">✓</span>{/if}
           </button>
           {#each subLocales as loc, i}
             <button
               id={`pl-sub-${i}`}
               data-focusable
               onclick={() => chooseSub(loc)}
-              class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+              class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
               loc
                 ? 'font-bold text-brand'
                 : 'text-white/85'}"
             >
-              <span>{loc}</span>{#if curSub === loc}<span>✓</span>{/if}
+              <span>{langLabel(SUBTITLE_LANGUAGES, loc, loc)}</span>{#if curSub === loc}<span class="shrink-0">✓</span>{/if}
             </button>
           {/each}
         {:else}

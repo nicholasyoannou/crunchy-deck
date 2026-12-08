@@ -20,6 +20,7 @@
     fmtBytes
   } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
+  import { SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { mapEpisodes } from '$lib/api/map'
   import ButtonGlyph from './ButtonGlyph.svelte'
   import TrackerIcon from './TrackerIcon.svelte'
@@ -43,7 +44,9 @@
 
   const qualityLabel = $derived($downloads.settings.maxHeight ? `${$downloads.settings.maxHeight}p` : 'Best')
   const subPref = $derived($prefs?.subtitleLanguage || '')
-  const dlDetail = $derived(subPref ? `${qualityLabel} · Subtitles: ${subPref}` : qualityLabel)
+  const dlDetail = $derived(
+    subPref ? `${qualityLabel} · Subtitles: ${langLabel(SUBTITLE_LANGUAGES, subPref, subPref)}` : qualityLabel
+  )
 
   const remainingSeason = $derived(
     $episodeOptions.seasonEpisodes.filter((e) => {

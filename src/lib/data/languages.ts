@@ -23,11 +23,37 @@ function intlLabel(code: string): string | null {
   }
 }
 
-// CR's label if we have it, else a proper language name from Intl (covers e.g. ja-JP, which isn't in
-// the audio map), else the raw code as a last resort.
+// Extra Crunchyroll stream/subtitle locales outside the profile-preference pickers, including
+// CR's non-standard region codes (ar-ME, es-LA) that Intl.DisplayNames would misread as
+// Montenegro / Laos.
+const EXTRA_LABELS: LangMap = {
+  'ja-JP': 'Japanese',
+  'en-IN': 'English (India)',
+  'es-LA': 'Español (América Latina)',
+  'ar-ME': 'العربية',
+  'zh-CN': '中文 (简体)',
+  'zh-Hans': '中文 (简体)',
+  'zh-TW': '中文 (繁體)',
+  'zh-Hant': '中文 (繁體)',
+  'zh-HK': '中文 (香港)',
+  'ko-KR': '한국어',
+  'th-TH': 'ไทย',
+  'pl-PL': 'Polski',
+  'id-ID': 'Bahasa Indonesia',
+  'ms-MY': 'Bahasa Melayu',
+  'vi-VN': 'Tiếng Việt',
+  'ta-IN': 'தமிழ்',
+  'te-IN': 'తెలుగు',
+  'tr-TR': 'Türkçe',
+  'uk-UA': 'Українська',
+  'ca-ES': 'Català'
+}
+
+// CR's label if we have it, else our stream-locale map, else Intl, else the raw code as a last resort.
 export function langLabel(map: LangMap, code: string, empty = 'None'): string {
   if (!code) return empty
-  return map[code] ?? intlLabel(code) ?? code
+  const norm = code.trim().replace('_', '-')
+  return map[norm] ?? EXTRA_LABELS[norm] ?? intlLabel(norm) ?? code
 }
 
 export function langOptions(map: LangMap): LangOption[] {
