@@ -477,16 +477,19 @@
   const skipLabel = $derived(skipBlock?.type === 'recap' ? 'Skip Recap' : 'Skip Intro')
   // Skip shows for a few seconds when the intro/recap starts, then hides until the controls are brought up.
   const skipVisible = $derived(!!skipBlock && (skipFresh || overlay))
-  // Intro/outro regions on the progress bar, as a % of the duration.
+  // Intro/recap/outro regions drawn directly on the progress bar (non-white so never confused with buffered).
   const barSegments = $derived(
     dur > 0
       ? (
           [
-            ['Intro', markers?.intro],
-            ['Outro', markers?.credits]
+            ['recap', markers?.recap, 'bg-amber-400/85'],
+            ['intro', markers?.intro, 'bg-amber-400/90'],
+            ['outro', markers?.credits, 'bg-sky-400/85']
           ] as const
-        ).flatMap(([label, b]) =>
-          b && b.start < dur ? [{ label, left: (b.start / dur) * 100, width: ((Math.min(b.end, dur) - b.start) / dur) * 100 }] : []
+        ).flatMap(([key, b, color]) =>
+          b && b.start < dur
+            ? [{ key, color, left: (b.start / dur) * 100, width: ((Math.min(b.end, dur) - b.start) / dur) * 100 }]
+            : []
         )
       : []
   )
@@ -751,17 +754,14 @@
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
             <div class="absolute inset-y-0 left-0 bg-white/30" style="width:{bufferedPct}%"></div>
-            {#each barSegments as seg (seg.label)}
-              <div class="absolute inset-y-0 bg-white/45" style="left:{seg.left}%;width:{seg.width}%"></div>
-            {/each}
             <div class="absolute inset-y-0 left-0 bg-brand" style="width:{progressPct}%"></div>
+            {#each barSegments as seg (seg.key)}
+              <div
+                class="absolute inset-y-0 ring-1 ring-black/40 {seg.color}"
+                style="left:{seg.left}%;width:{seg.width}%"
+              ></div>
+            {/each}
           </div>
-          {#each barSegments as seg (seg.label)}
-            <span
-              class="pointer-events-none absolute top-0 -translate-x-1/2 text-[10px] font-bold uppercase leading-none tracking-wide text-white/60"
-              style="left:{seg.left + seg.width / 2}%">{seg.label}</span
-            >
-          {/each}
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
             style="left:{progressPct}%"
