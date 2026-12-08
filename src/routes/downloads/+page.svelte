@@ -204,7 +204,7 @@
               <ButtonGlyph button="menu" size="xs" />
               <span>or</span>
               <ButtonGlyph button="x" size="xs" />
-              <span>on any episode, or use the <strong class="text-white/80">Download</strong> button in the player.</span>
+              <span>on any episode to open options and save it here.</span>
             </div>
           {:else}
             <div class="grid grid-cols-2 gap-x-5 gap-y-8 pt-4 md:grid-cols-3 xl:grid-cols-4">

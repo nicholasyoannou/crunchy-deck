@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import path from 'node:path'
 import { getSyncQueue } from './syncQueue.js'
+import { sealSecretString, unsealSecretString } from './offlineVault.js'
 import {
   fetchFranchiseGraph,
   formatAniListDate,
@@ -128,9 +129,10 @@ function readConfig(): TrackerConfig {
   try {
     if (!existsSync(configFile())) return empty
     const buf = readFileSync(configFile())
-    const json = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : buf.toString('utf8')
-    const parsed = JSON.parse(json)
-    return {
+    const unsealed = unsealSecretString(buf, safeStorage)
+    if (!unsealed) return empty
+    const parsed = JSON.parse(unsealed.text)
+    const cfg: TrackerConfig = {
       anilistClientId: parsed.anilistClientId,
       anilistToken: parsed.anilistToken,
       anilistUser: parsed.anilistUser,
@@ -142,6 +144,8 @@ function readConfig(): TrackerConfig {
       trackedAniList: parsed.trackedAniList ?? {},
       trackedMal: parsed.trackedMal ?? {}
     }
+    if (unsealed.needsReseal) writeConfig(cfg)
+    return cfg
   } catch {
     return empty
   }
@@ -150,8 +154,7 @@ function readConfig(): TrackerConfig {
 function writeConfig(cfg: TrackerConfig) {
   try {
     const json = JSON.stringify(cfg)
-    const enc = safeStorage.isEncryptionAvailable() ? safeStorage.encryptString(json) : Buffer.from(json, 'utf8')
-    writeFileSync(configFile(), enc)
+    writeFileSync(configFile(), sealSecretString(json, safeStorage), { mode: 0o600 })
   } catch {
     /* ignore */
   }

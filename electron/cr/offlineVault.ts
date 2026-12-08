@@ -126,16 +126,106 @@ function gcmUnwrap(key: Buffer, iv: Buffer, tag: Buffer, enc: Buffer): Buffer {
   return Buffer.concat([decipher.update(enc), decipher.final()])
 }
 
-/** Loads or creates the 32-byte per-device master key, sealed with OS safeStorage when available
- *  and falling back to a machine-bound wrap on environments without an unlocked keyring. */
-export function loadOrCreateDeviceKey(keyFile: string, storage?: SafeStorageLike): Buffer {
+/** Seals a small secret payload (session token, tracker config) so it remains readable across
+ *  Linux session changes (e.g. SteamOS Gaming Mode without KWallet vs Desktop Mode with KWallet).
+ *  Uses OS safeStorage on Windows/macOS and device-bound AES-256-GCM (MACH:) on Linux. */
+export function sealSecretString(
+  plainText: string,
+  storage?: SafeStorageLike,
+  platform: NodeJS.Platform = process.platform
+): Buffer {
+  if (platform !== 'linux' && storage?.isEncryptionAvailable()) {
+    return Buffer.from('SAFE:' + storage.encryptString(plainText).toString('base64'), 'utf8')
+  }
+  const { iv, tag, enc } = gcmWrap(machineWrapKey(), Buffer.from(plainText, 'utf8'))
+  return Buffer.from('MACH:' + Buffer.concat([iv, tag, enc]).toString('base64'), 'utf8')
+}
+
+/** Reads a secret payload sealed by `sealSecretString`, or migrates legacy raw safeStorage blobs
+ *  and legacy plaintext JSON files (written in Gaming Mode when safeStorage was unavailable). */
+export function unsealSecretString(
+  buf: Buffer,
+  storage?: SafeStorageLike,
+  platform: NodeJS.Platform = process.platform
+): { text: string; needsReseal: boolean } | null {
+  if (!buf || buf.length === 0) return null
+  const asUtf8 = buf.toString('utf8').trim()
+
+  if (asUtf8.startsWith('MACH:')) {
+    try {
+      const packed = Buffer.from(asUtf8.slice(5), 'base64')
+      if (packed.length >= 28) {
+        const plain = gcmUnwrap(
+          machineWrapKey(),
+          packed.subarray(0, 12),
+          packed.subarray(12, 28),
+          packed.subarray(28)
+        )
+        return { text: plain.toString('utf8'), needsReseal: false }
+      }
+    } catch {
+      return null
+    }
+  }
+
+  if (asUtf8.startsWith('SAFE:')) {
+    if (!storage?.isEncryptionAvailable()) return null
+    try {
+      const text = storage.decryptString(Buffer.from(asUtf8.slice(5), 'base64'))
+      return { text, needsReseal: platform === 'linux' }
+    } catch {
+      return null
+    }
+  }
+
+  // Legacy unprefixed plaintext JSON (e.g. saved in SteamOS Gaming Mode where safeStorage was off).
+  if (asUtf8.startsWith('{') || asUtf8.startsWith('[')) {
+    try {
+      JSON.parse(asUtf8)
+      return { text: asUtf8, needsReseal: true }
+    } catch {
+      /* not valid JSON; try legacy raw safeStorage blob below */
+    }
+  }
+
+  // Legacy unprefixed safeStorage blob (e.g. saved in Desktop Mode before MACH: migration).
+  if (storage?.isEncryptionAvailable()) {
+    try {
+      const text = storage.decryptString(buf)
+      return { text, needsReseal: true }
+    } catch {
+      return null
+    }
+  }
+
+  return null
+}
+
+/** Loads or creates the 32-byte per-device master key, sealed with OS safeStorage on Windows/macOS
+ *  and device-bound AES-256-GCM (MACH:) on Linux so switching between SteamOS Gaming Mode (no
+ *  keyring) and Desktop Mode (KWallet) never invalidates or regenerates the vault key. */
+export function loadOrCreateDeviceKey(
+  keyFile: string,
+  storage?: SafeStorageLike,
+  platform: NodeJS.Platform = process.platform
+): Buffer {
   if (existsSync(keyFile)) {
     try {
       const raw = readFileSync(keyFile, 'utf8').trim()
       if (raw.startsWith('SAFE:') && storage?.isEncryptionAvailable()) {
         const hex = storage.decryptString(Buffer.from(raw.slice(5), 'base64'))
         const buf = Buffer.from(hex, 'hex')
-        if (buf.length === 32) return buf
+        if (buf.length === 32) {
+          if (platform === 'linux') {
+            // Migrate Linux Desktop-Mode SAFE: key to MACH: so Gaming Mode can read it too.
+            const { iv, tag, enc } = gcmWrap(machineWrapKey(), buf)
+            writeFileSync(keyFile, 'MACH:' + Buffer.concat([iv, tag, enc]).toString('base64'), {
+              encoding: 'utf8',
+              mode: 0o600
+            })
+          }
+          return buf
+        }
       } else if (raw.startsWith('MACH:')) {
         const packed = Buffer.from(raw.slice(5), 'base64')
         if (packed.length === 12 + 16 + 32) {
@@ -148,7 +238,7 @@ export function loadOrCreateDeviceKey(keyFile: string, storage?: SafeStorageLike
   }
   const master = crypto.randomBytes(32)
   let serialized: string
-  if (storage?.isEncryptionAvailable()) {
+  if (platform !== 'linux' && storage?.isEncryptionAvailable()) {
     serialized = 'SAFE:' + storage.encryptString(master.toString('hex')).toString('base64')
   } else {
     const { iv, tag, enc } = gcmWrap(machineWrapKey(), master)

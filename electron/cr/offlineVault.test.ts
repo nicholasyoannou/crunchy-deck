@@ -13,6 +13,8 @@ import {
   openVaultBuffer,
   sealBufferToVault,
   sealFileToVault,
+  sealSecretString,
+  unsealSecretString,
   vaultPlaintextSize
 } from './offlineVault.js'
 
@@ -108,7 +110,7 @@ describe('offlineVault (CDV2 chunked AES-256-GCM)', () => {
     expect(() => openVaultBuffer(dest, crypto.randomBytes(32))).toThrow(/cannot be played on this device/i)
   })
 
-  it('persists and reloads device master key via safeStorage and machine fallback', () => {
+  it('persists and reloads device master key via safeStorage (win/mac) and MACH (linux/fallback)', () => {
     const dir = tmpDir()
     const keyFileA = path.join(dir, 'safe.key')
     const fakeStorage = {
@@ -116,17 +118,70 @@ describe('offlineVault (CDV2 chunked AES-256-GCM)', () => {
       encryptString: (s: string) => Buffer.from(`enc:${s}`, 'utf8'),
       decryptString: (b: Buffer) => b.toString('utf8').replace(/^enc:/, '')
     }
-    const k1 = loadOrCreateDeviceKey(keyFileA, fakeStorage)
-    const k2 = loadOrCreateDeviceKey(keyFileA, fakeStorage)
+    const k1 = loadOrCreateDeviceKey(keyFileA, fakeStorage, 'win32')
+    const k2 = loadOrCreateDeviceKey(keyFileA, fakeStorage, 'win32')
     expect(k1.length).toBe(32)
     expect(k1.equals(k2)).toBe(true)
     expect(readFileSync(keyFileA, 'utf8').startsWith('SAFE:')).toBe(true)
 
+    // On Linux (e.g. SteamOS switching between Desktop Mode KWallet and Gaming Mode without keyring),
+    // always seal as MACH: and seamlessly migrate existing SAFE: keys to MACH:.
+    const kLinux = loadOrCreateDeviceKey(keyFileA, fakeStorage, 'linux')
+    expect(kLinux.equals(k1)).toBe(true)
+    expect(readFileSync(keyFileA, 'utf8').startsWith('MACH:')).toBe(true)
+    // Reload in Gaming Mode (safeStorage unavailable) still returns the exact same master key!
+    const noKeyring = {
+      isEncryptionAvailable: () => false,
+      encryptString: () => {
+        throw new Error('unavailable')
+      },
+      decryptString: () => {
+        throw new Error('unavailable')
+      }
+    }
+    expect(loadOrCreateDeviceKey(keyFileA, noKeyring, 'linux').equals(k1)).toBe(true)
+
     const keyFileB = path.join(dir, 'mach.key')
-    const m1 = loadOrCreateDeviceKey(keyFileB)
-    const m2 = loadOrCreateDeviceKey(keyFileB)
+    const m1 = loadOrCreateDeviceKey(keyFileB, undefined, 'linux')
+    const m2 = loadOrCreateDeviceKey(keyFileB, undefined, 'linux')
     expect(m1.length).toBe(32)
     expect(m1.equals(m2)).toBe(true)
     expect(readFileSync(keyFileB, 'utf8').startsWith('MACH:')).toBe(true)
+  })
+
+  it('keeps session/tracker secrets readable across Linux Desktop Mode and Gaming Mode', () => {
+    const kwalletOn = {
+      isEncryptionAvailable: () => true,
+      encryptString: (s: string) => Buffer.from(`v11:${s}`, 'utf8'),
+      decryptString: (b: Buffer) => {
+        const str = b.toString('utf8')
+        if (!str.startsWith('v11:')) throw new Error('Ciphertext does not appear to be encrypted')
+        return str.slice(4)
+      }
+    }
+    const gamescopeOff = {
+      isEncryptionAvailable: () => false,
+      encryptString: () => {
+        throw new Error('unavailable')
+      },
+      decryptString: () => {
+        throw new Error('unavailable')
+      }
+    }
+    const payload = JSON.stringify({ refresh_token: 'rt_123', account_id: 'acc_456' })
+
+    // 1. Sealed on Linux in Desktop Mode (KWallet on) -> readable in Gaming Mode (KWallet off)
+    const sealed = sealSecretString(payload, kwalletOn, 'linux')
+    expect(sealed.toString('utf8').startsWith('MACH:')).toBe(true)
+    expect(unsealSecretString(sealed, gamescopeOff, 'linux')).toEqual({ text: payload, needsReseal: false })
+    expect(unsealSecretString(sealed, kwalletOn, 'linux')).toEqual({ text: payload, needsReseal: false })
+
+    // 2. Legacy Gaming Mode plaintext JSON opened in Desktop Mode (KWallet on) -> succeeds & flags reseal!
+    const legacyPlain = Buffer.from(payload, 'utf8')
+    expect(unsealSecretString(legacyPlain, kwalletOn, 'linux')).toEqual({ text: payload, needsReseal: true })
+
+    // 3. Legacy Desktop Mode raw safeStorage blob opened in Desktop Mode -> succeeds & flags reseal!
+    const legacySafe = kwalletOn.encryptString(payload)
+    expect(unsealSecretString(legacySafe, kwalletOn, 'linux')).toEqual({ text: payload, needsReseal: true })
   })
 })

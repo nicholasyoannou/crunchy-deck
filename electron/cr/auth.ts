@@ -4,6 +4,7 @@ import path from 'node:path'
 import { crFetch, CR, CrError } from './client.js'
 import { flushSyncQueue } from './syncQueue.js'
 import { invalidateSeriesCaches } from './series.js'
+import { sealSecretString, unsealSecretString } from './offlineVault.js'
 
 interface Persisted {
   refresh_token: string
@@ -23,18 +24,20 @@ function sessionFile() {
 
 function persist(refresh_token: string, account_id: string) {
   const json = JSON.stringify({ refresh_token, account_id } satisfies Persisted)
-  const enc = safeStorage.isEncryptionAvailable()
-    ? safeStorage.encryptString(json)
-    : Buffer.from(json, 'utf8')
-  writeFileSync(sessionFile(), enc)
+  writeFileSync(sessionFile(), sealSecretString(json, safeStorage), { mode: 0o600 })
 }
 
 function loadPersisted(): Persisted | null {
   try {
     if (!existsSync(sessionFile())) return null
     const buf = readFileSync(sessionFile())
-    const json = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : buf.toString('utf8')
-    return JSON.parse(json)
+    const unsealed = unsealSecretString(buf, safeStorage)
+    if (!unsealed) return null
+    const parsed = JSON.parse(unsealed.text) as Persisted
+    if (unsealed.needsReseal && parsed?.refresh_token && parsed?.account_id) {
+      persist(parsed.refresh_token, parsed.account_id)
+    }
+    return parsed
   } catch {
     return null
   }
