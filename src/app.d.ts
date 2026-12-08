@@ -201,8 +201,9 @@ interface CrBridge {
     syncEpisode(seriesId: string, episodeNumber: number | null, meta?: TrackerEpisodeMeta): Promise<CrResult<void>>
   }
   trailer?: {
-    open(videoId: string, rect: { x: number; y: number; width: number; height: number }): Promise<boolean>
-    resize(rect: { x: number; y: number; width: number; height: number }): void
+    /** Fullscreen, over the whole window, with our own controls drawn on it. */
+    open(videoId: string, title: string): Promise<boolean>
+    command(cmd: 'toggle' | 'back' | 'forward' | 'show'): void
     close(): void
     onClosed(cb: () => void): () => void
     /** One season's trailer from Crunchyroll's YouTube channel; null when none matches. */

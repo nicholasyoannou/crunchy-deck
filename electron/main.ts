@@ -4,7 +4,9 @@ import path from 'node:path'
 import http from 'node:http'
 import dns from 'node:dns'
 import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type WriteStream } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { ElectronBlocker } from '@ghostery/adblocker-electron'
+import { TRAILER_COMMANDS, TRAILER_CSS, trailerUiScript, type TrailerCommand } from './trailerUi.js'
 
 // Prefer IPv4: the Steam runtime / gamescope network namespace often has broken IPv6, so Node's default
 // "try IPv6 first" makes every auth/profiles/home request stall on a timeout -> minute-long launches.
@@ -508,19 +510,13 @@ const TRAILER_UA =
 let trailerHost: BrowserWindow | null = null
 let trailerView: WebContentsView | null = null
 let trailerIpcRegistered = false
-let trailerSessionConfigured = false
+let trailerSessionReady: Promise<void> | null = null
 
-type CssRect = { x: number; y: number; width: number; height: number }
-
-function setTrailerBounds(rect: CssRect) {
+// Fullscreen: the trailer covers the whole window; our controls are drawn inside it (trailerUi.ts).
+function fitTrailerView() {
   if (!trailerHost || trailerHost.isDestroyed() || !trailerView) return
-  const zoom = trailerHost.webContents.getZoomFactor() || 1
-  trailerView.setBounds({
-    x: Math.max(0, Math.round(rect.x * zoom)),
-    y: Math.max(0, Math.round(rect.y * zoom)),
-    width: Math.max(1, Math.round(rect.width * zoom)),
-    height: Math.max(1, Math.round(rect.height * zoom))
-  })
+  const [width, height] = trailerHost.getContentSize()
+  trailerView.setBounds({ x: 0, y: 0, width, height })
 }
 
 function destroyTrailerView(notifyRenderer = false) {
@@ -539,14 +535,49 @@ function destroyTrailerView(notifyRenderer = false) {
     } catch {
       /* ignore */
     }
+    void session.fromPartition('trailer-nocookie').clearStorageData() // nothing from YouTube outlives the trailer
   }
-  if (notifyRenderer && trailerHost && !trailerHost.isDestroyed()) {
-    trailerHost.webContents.send('trailer:closed')
+  if (trailerHost && !trailerHost.isDestroyed()) {
+    trailerHost.webContents.focus() // hand the controller back to the app (the view had taken focus before)
+    if (notifyRenderer) trailerHost.webContents.send('trailer:closed')
   }
+}
+
+// The trailer's own in-memory session: standard Chrome UA and an https Referer (YouTube refuses the Tizen UA and
+// empty referrers), Ghostery's ad and tracker blocking, and no cookies kept at all.
+function trailerSession(): Promise<void> {
+  const ses = session.fromPartition('trailer-nocookie')
+  trailerSessionReady ??= (async () => {
+    ses.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube-nocookie.com/*', '*://*.youtube.com/*'] }, (details, cb) => {
+      const headers = { ...details.requestHeaders }
+      for (const k of Object.keys(headers)) {
+        const lk = k.toLowerCase()
+        if (lk === 'referer' || lk === 'user-agent' || lk === 'accept-language' || lk === 'cookie') delete headers[k]
+      }
+      headers['User-Agent'] = TRAILER_UA
+      headers['Referer'] = 'https://nicholasyoannou.github.io/crunchy-deck/'
+      headers['Accept-Language'] = 'en-US,en;q=0.9'
+      cb({ requestHeaders: headers })
+    })
+    ses.cookies.on('changed', (_e, cookie, _cause, removed) => {
+      if (removed) return
+      const host = (cookie.domain ?? '').replace(/^\./, '')
+      void ses.cookies.remove(`https://${host}${cookie.path ?? '/'}`, cookie.name)
+    })
+    try {
+      const cache = path.join(app.getPath('userData'), 'trailer-adblock.bin')
+      const blocker = await ElectronBlocker.fromPrebuiltAdsAndTracking(fetch, { path: cache, read: readFile, write: writeFile })
+      blocker.enableBlockingInSession(ses)
+    } catch (e) {
+      console.warn('[trailer] ad blocker unavailable:', e) // lists not cached yet and no network
+    }
+  })()
+  return trailerSessionReady
 }
 
 function initTrailerPlayer(win: BrowserWindow) {
   trailerHost = win
+  win.on('resize', fitTrailerView)
   win.on('closed', () => {
     destroyTrailerView(false)
     if (trailerHost === win) trailerHost = null
@@ -554,34 +585,16 @@ function initTrailerPlayer(win: BrowserWindow) {
   if (trailerIpcRegistered) return
   trailerIpcRegistered = true
 
-  ipcMain.handle('trailer:open', (_e, { videoId, rect }: { videoId: string; rect: CssRect }) => {
+  ipcMain.handle('trailer:open', async (_e, { videoId, title }: { videoId: string; title: string }) => {
     if (!trailerHost || trailerHost.isDestroyed()) return false
     const cleanId = String(videoId ?? '').trim()
     if (!/^[A-Za-z0-9_-]{6,20}$/.test(cleanId)) return false
     destroyTrailerView(false)
-
-    const trailerSession = session.fromPartition('trailer-nocookie')
-    if (!trailerSessionConfigured) {
-      trailerSessionConfigured = true
-      trailerSession.webRequest.onBeforeSendHeaders(
-        { urls: ['*://*.youtube-nocookie.com/*', '*://*.youtube.com/*'] },
-        (details, cb) => {
-          const headers = { ...details.requestHeaders }
-          for (const k of Object.keys(headers)) {
-            const lk = k.toLowerCase()
-            if (lk === 'referer' || lk === 'user-agent' || lk === 'accept-language') delete headers[k]
-          }
-          headers['User-Agent'] = TRAILER_UA
-          headers['Referer'] = 'https://nicholasyoannou.github.io/crunchy-deck/'
-          headers['Accept-Language'] = 'en-US,en;q=0.9'
-          cb({ requestHeaders: headers })
-        }
-      )
-    }
+    await trailerSession()
 
     const view = new WebContentsView({
       webPreferences: {
-        session: trailerSession,
+        session: session.fromPartition('trailer-nocookie'),
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true
@@ -590,19 +603,27 @@ function initTrailerPlayer(win: BrowserWindow) {
     view.setBackgroundColor('#000000')
     view.webContents.setUserAgent(TRAILER_UA)
     view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    view.webContents.on('will-navigate', (e) => e.preventDefault()) // YouTube's own links stay inert
+    // The app keeps keyboard and controller focus; a tap on the video still reaches our overlay.
+    view.webContents.on('focus', () => trailerHost?.webContents.focus())
     view.webContents.on('before-input-event', (e, input) => {
       if (input.type === 'keyDown' && (input.key === 'Escape' || input.key === 'Backspace')) {
         e.preventDefault()
         destroyTrailerView(true)
       }
     })
+    view.webContents.on('dom-ready', () => {
+      void view.webContents.insertCSS(TRAILER_CSS)
+      void view.webContents.executeJavaScript(trailerUiScript(String(title ?? '')))
+    })
 
     trailerView = view
     trailerHost.contentView.addChildView(view)
-    setTrailerBounds(rect)
+    fitTrailerView()
+    trailerHost.webContents.focus()
     const embedUrl =
       `https://www.youtube-nocookie.com/embed/${encodeURIComponent(cleanId)}` +
-      `?autoplay=1&rel=0&modestbranding=1&playsinline=1&cc_load_policy=1&cc_lang_pref=en&hl=en`
+      `?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=1&cc_lang_pref=en&hl=en`
     void view.webContents.loadURL(embedUrl, {
       httpReferrer: 'https://nicholasyoannou.github.io/crunchy-deck/',
       userAgent: TRAILER_UA
@@ -610,8 +631,9 @@ function initTrailerPlayer(win: BrowserWindow) {
     return true
   })
 
-  ipcMain.on('trailer:resize', (_e, rect: CssRect) => {
-    setTrailerBounds(rect)
+  ipcMain.on('trailer:command', (_e, cmd: TrailerCommand) => {
+    if (!trailerView || !TRAILER_COMMANDS.includes(cmd)) return
+    void trailerView.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer(${JSON.stringify(cmd)})`)
   })
 
   ipcMain.on('trailer:close', () => {

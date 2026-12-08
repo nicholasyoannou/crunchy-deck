@@ -46,6 +46,9 @@ async function open(page: Page) {
             w.__calls.push(`season:${series}|${season}|${n}`)
             return ok({ id: 'n6HZo_33YaQ', site: 'youtube', url: 'u2', thumbnail: null })
           },
+          open: async (id: string, title: string) => (w.__calls.push(`open:${id}|${title}`), true),
+          command: (cmd: string) => w.__calls.push(`cmd:${cmd}`),
+          close: () => w.__calls.push('close'),
           onClosed: () => () => {}
         },
         update: new Proxy({}, { get: () => () => undefined })
@@ -95,4 +98,28 @@ test('L1/R1 switch seasons, and Watch trailer follows the selected season', asyn
   await page.keyboard.press('Enter')
   await expect(page.locator('#series-opt-trailer .text-xs')).toHaveText('Season 2 trailer')
   expect(await page.evaluate(() => (window as any).__calls)).toEqual(['season:A Made-Up Show|A Made-Up Show Season 2|2'])
+})
+
+test('the trailer plays fullscreen with the controller forwarded to it, and B gives focus back', async ({ page }) => {
+  await open(page)
+  await page.locator('#hero-more').focus()
+  await page.keyboard.press('Enter')
+  await page.locator('#series-opt-trailer').focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#trailer-overlay')).toBeVisible()
+  await expect.poll(() => page.evaluate(() => (window as any).__calls)).toContain('open:Iwr1aLEDpe4|A Made-Up Show')
+
+  await page.keyboard.press('Enter') // A
+  await page.keyboard.press('ArrowRight')
+  await press(page, 4) // L1
+  await page.keyboard.press('ArrowUp')
+  const cmds = (await page.evaluate(() => (window as any).__calls)).filter((c: string) => c.startsWith('cmd:'))
+  expect(cmds).toEqual(['cmd:toggle', 'cmd:forward', 'cmd:back', 'cmd:show'])
+
+  await page.keyboard.press('Backspace') // B
+  await expect(page.locator('#trailer-overlay')).toHaveCount(0)
+  expect(await page.evaluate(() => (window as any).__calls)).toContain('close')
+  await expect(page.locator('#hero-more')).toBeFocused() // the controller has somewhere to start again
+  await page.keyboard.press('ArrowLeft')
+  await expect(page.locator('#hero-play')).toBeFocused()
 })

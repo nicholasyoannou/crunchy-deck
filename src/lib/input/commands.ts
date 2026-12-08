@@ -84,13 +84,19 @@ export function dispatchCommand(cmd: NavCommand) {
     return
   }
 
-  // Fullscreen trailer overlay traps input: B/Escape closes (even if the YouTube iframe took focus), A clicks Close.
+  // The fullscreen trailer traps input: A play/pause, Left/Right (or L1/R1) 10s, B closes, anything else shows the
+  // controls. The app keeps focus; the trailer view only draws them (electron/trailerUi.ts).
   if (isTrailerOpen()) {
-    if (cmd === 'cancel' || cmd === 'menu') {
-      closeTrailerOverlay()
-    } else if (cmd === 'confirm') {
-      const a = document.activeElement as HTMLElement | null
-      if (a?.id === 'trailer-close') a.click()
+    if (cmd === 'cancel' || cmd === 'menu') closeTrailerOverlay()
+    else {
+      const map: Partial<Record<NavCommand, 'toggle' | 'back' | 'forward'>> = {
+        confirm: 'toggle',
+        left: 'back',
+        prev: 'back',
+        right: 'forward',
+        next: 'forward'
+      }
+      window.cr?.trailer?.command(map[cmd] ?? 'show')
     }
     return
   }
