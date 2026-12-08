@@ -625,6 +625,9 @@ function initTrailerPlayer(win: BrowserWindow) {
       } else if (input.key === 'ArrowRight') {
         e.preventDefault()
         void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('forward')`).catch(() => {})
+      } else if (input.key === 'c' || input.key === 'C') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('captions')`).catch(() => {})
       }
     })
     let sbSegments: TrailerSegment[] | null = null

@@ -155,7 +155,7 @@ contextBridge.exposeInMainWorld('cr', {
   },
   trailer: {
     open: (videoId: string, title: string, channel?: string) => ipcRenderer.invoke('trailer:open', { videoId, title, channel }),
-    command: (cmd: 'toggle' | 'back' | 'forward' | 'show') => ipcRenderer.send('trailer:command', cmd),
+    command: (cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions') => ipcRenderer.send('trailer:command', cmd),
     close: () => ipcRenderer.send('trailer:close'),
     season: (seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string) =>
       ipcRenderer.invoke('trailer:season', { seriesTitle, seasonTitle, seasonNumber, seriesId }),

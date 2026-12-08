@@ -89,12 +89,13 @@ export function dispatchCommand(cmd: NavCommand) {
   if (isTrailerOpen()) {
     if (cmd === 'cancel' || cmd === 'menu') closeTrailerOverlay()
     else {
-      const map: Partial<Record<NavCommand, 'toggle' | 'back' | 'forward'>> = {
+      const map: Partial<Record<NavCommand, 'toggle' | 'back' | 'forward' | 'captions'>> = {
         confirm: 'toggle',
         left: 'back',
         prev: 'back',
         right: 'forward',
-        next: 'forward'
+        next: 'forward',
+        options: 'captions'
       }
       window.cr?.trailer?.command(map[cmd] ?? 'show')
     }

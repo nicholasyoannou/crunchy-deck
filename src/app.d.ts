@@ -203,7 +203,7 @@ interface CrBridge {
   trailer?: {
     /** Fullscreen, over the whole window, with our own controls drawn on it. */
     open(videoId: string, title: string, channel?: string): Promise<boolean>
-    command(cmd: 'toggle' | 'back' | 'forward' | 'show'): void
+    command(cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions'): void
     close(): void
     onClosed(cb: () => void): () => void
     /** One season's trailer from official international YouTube channels or the season's AniList entry; null when none matches. */

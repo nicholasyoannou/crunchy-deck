@@ -3,17 +3,19 @@
 // Features: Crunchyroll loading/buffering spinner, reactive debounced scrubbing, display-only SponsorBlock
 // segment markers on the progress bar, and reliable Steam Deck controller input regardless of focus.
 
-export const TRAILER_COMMANDS = ['toggle', 'back', 'forward', 'show'] as const
+export const TRAILER_COMMANDS = ['toggle', 'back', 'forward', 'show', 'captions'] as const
 export type TrailerCommand = (typeof TRAILER_COMMANDS)[number]
 
 export const TRAILER_CLOSE_SIGNAL = '__cd_trailer_close__'
 
 export const TRAILER_CSS = `
 /* Hide every sibling of #player (YouTube's #player-controls header, center pause button, "More videos"
-   recommendations, YouTube logo, bottom sheets) and every layer inside #movie_player except video. */
+   recommendations, YouTube logo, bottom sheets) and every layer inside #movie_player except video
+   (and captions only when explicitly enabled via .cd-cc-on). */
 body > :not(#player),
 #player > :not(#movie_player),
-#movie_player > :not(.html5-video-container) {
+#movie_player > :not(.html5-video-container):not(.ytp-caption-window-container),
+html:not(.cd-cc-on) .ytp-caption-window-container {
   display: none !important;
   visibility: hidden !important;
   opacity: 0 !important;
@@ -117,6 +119,11 @@ export function trailerUiScript(title: string, channel = ''): string {
   const actEl = hint('A', 'Pause')
   actEl.className = 'cd-act'
   hint('\\u25c0 \\u25b6', '5s')
+  const ccHintWrap = el('span', '', '', hints)
+  ccHintWrap.style.display = 'none'
+  el('b', '', 'X', ccHintWrap)
+  const ccEl = el('i', '', 'CC: Off', ccHintWrap)
+  ccHintWrap.addEventListener('click', (e) => { e.stopPropagation(); window.__cdTrailer('captions') })
   hint('B', 'Close')
   const segPill = el('span', 'cd-seg-pill', '', foot)
   const segDot = el('span', 'cd-seg-dot', '', segPill)
@@ -214,16 +221,94 @@ export function trailerUiScript(title: string, channel = ''): string {
     render()
   }
 
-  let captionsOff = false
+  // Smart captions: auto-enable ONLY manual English tracks (e.g. trailers without burned-in subs like Overgeared),
+  // keep auto-generated (asr) captions off by default, and allow toggling any available caption track via X.
+  let ccInitDone = false
+  let ccEnabled = false
+  let ccTracks = []
+  let ccPreferred = null
+
+  const readCaptionTracks = (p) => {
+    const out = []
+    const prTracks = p && typeof p.getPlayerResponse === 'function'
+      ? p.getPlayerResponse()?.captions?.playerCaptionsTracklistRenderer?.captionTracks
+      : null
+    if (Array.isArray(prTracks) && prTracks.length) {
+      for (const t of prTracks) {
+        if (!t || !t.languageCode) continue
+        out.push({ languageCode: String(t.languageCode), kind: t.kind ? String(t.kind) : '', vssId: t.vssId ? String(t.vssId) : '' })
+      }
+      return out
+    }
+    const optTracks = p && typeof p.getOption === 'function' ? p.getOption('captions', 'tracklist') : null
+    if (Array.isArray(optTracks) && optTracks.length) {
+      for (const t of optTracks) {
+        if (!t || !t.languageCode) continue
+        out.push({ languageCode: String(t.languageCode), kind: t.kind ? String(t.kind) : '', vssId: t.vss_id ? String(t.vss_id) : '' })
+      }
+    }
+    return out
+  }
+
+  const setTrackOnce = (p, lang) => {
+    try {
+      if (typeof p.loadModule === 'function') p.loadModule('captions')
+      if (typeof p.setOption === 'function') p.setOption('captions', 'track', { languageCode: lang })
+    } catch {}
+  }
+
+  let ccRetryTimers = []
+  const applyCaptions = (enable) => {
+    const p = player()
+    ccEnabled = !!enable
+    for (const id of ccRetryTimers) clearTimeout(id)
+    ccRetryTimers = []
+    document.documentElement.classList.toggle('cd-cc-on', ccEnabled)
+    ccEl.textContent = ccEnabled ? 'CC: On' : 'CC: Off'
+    if (!p) return
+    try {
+      if (ccEnabled && ccPreferred) {
+        const lang = ccPreferred.languageCode
+        setTrackOnce(p, lang)
+        // YouTube loads the captions module asynchronously when cc_load_policy=0; re-apply once loaded.
+        for (const delay of [350, 1000]) {
+          ccRetryTimers.push(setTimeout(() => {
+            if (!ccEnabled) return
+            const curP = player()
+            if (curP) setTrackOnce(curP, lang)
+          }, delay))
+        }
+      } else {
+        if (typeof p.setOption === 'function') p.setOption('captions', 'track', {})
+        if (typeof p.unloadModule === 'function') {
+          p.unloadModule('captions')
+          p.unloadModule('cc')
+        }
+      }
+    } catch {}
+  }
+
+  const syncCaptionsInit = (p) => {
+    if (ccInitDone || !p) return
+    const pr = typeof p.getPlayerResponse === 'function' ? p.getPlayerResponse() : null
+    const tracks = readCaptionTracks(p)
+    // Wait until playerResponse is available so we don't lock in an empty list before YouTube loads metadata.
+    if (!pr && !tracks.length) return
+    ccInitDone = true
+    ccTracks = tracks
+    const manualEn = tracks.find((t) => /^en(?:-|$)/i.test(t.languageCode) && t.kind !== 'asr')
+    const anyEn = tracks.find((t) => /^en(?:-|$)/i.test(t.languageCode))
+    ccPreferred = manualEn || anyEn || tracks[0] || null
+    if (ccPreferred) {
+      ccHintWrap.style.display = ''
+    }
+    // Auto-enable ONLY when a manual English subtitle track is present (not auto-generated ASR captions).
+    applyCaptions(!!manualEn)
+  }
+
   const updateMeta = () => {
     const p = player()
-    if (!captionsOff && p && typeof p.unloadModule === 'function') {
-      try {
-        p.unloadModule('captions')
-        p.unloadModule('cc')
-        captionsOff = true
-      } catch {}
-    }
+    syncCaptionsInit(p)
     const vd = (p && typeof p.getVideoData === 'function') ? p.getVideoData() : null
     const liveTitle = (vd && vd.title ? String(vd.title) : (document.title || '').replace(/\\s*-\\s*YouTube\\s*$/i, '')).trim()
     const liveAuthor = (vd && vd.author ? String(vd.author) : '').trim()
@@ -305,6 +390,10 @@ export function trailerUiScript(title: string, channel = ''): string {
         if (scrubTarget !== null) commitSeek(scrubTarget)
       }, 200)
     }
+    if (cmd === 'captions') {
+      if (!ccInitDone) syncCaptionsInit(p)
+      if (ccPreferred) applyCaptions(!ccEnabled)
+    }
     show()
     render()
   }
@@ -318,6 +407,10 @@ export function trailerUiScript(title: string, channel = ''): string {
     if (r.width <= 0) return
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
     commitSeek(ratio * dur)
+    if (cmd === 'captions') {
+      if (!ccInitDone) syncCaptionsInit(p)
+      if (ccPreferred) applyCaptions(!ccEnabled)
+    }
     show()
     render()
   })
@@ -335,6 +428,7 @@ export function trailerUiScript(title: string, channel = ''): string {
   const btnToCmd = (i) => {
     if (i === 0) return 'toggle'
     if (i === 1 || i === 9) return 'close'
+    if (i === 2) return 'captions'
     if (i === 14 || i === 4 || i === 6) return 'back'
     if (i === 15 || i === 5 || i === 7) return 'forward'
     if (i === 12 || i === 13) return 'show'
