@@ -67,8 +67,10 @@ export function registerIpc() {
   ipcMain.handle('auth:logout', () => wrap(async () => logout()))
   ipcMain.handle('auth:status', () => wrap(() => status()))
   ipcMain.handle('auth:profiles', () => wrap(() => getProfiles()))
-  ipcMain.handle('auth:createProfile', (_e, { name, avatar, wallpaper }: { name: string; avatar: string; wallpaper?: string }) =>
-    wrap(() => createProfile(name, avatar, wallpaper))
+  ipcMain.handle(
+    'auth:createProfile',
+    (_e, { name, avatar, wallpaper, teen }: { name: string; avatar: string; wallpaper?: string; teen?: boolean }) =>
+      wrap(() => createProfile(name, avatar, wallpaper, teen === true))
   )
   ipcMain.handle('auth:updateProfile', (_e, { profile_id, patch }: { profile_id: string; patch: ProfilePatch }) =>
     wrap(() => updateProfile(profile_id, patch))

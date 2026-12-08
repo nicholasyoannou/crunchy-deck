@@ -103,10 +103,13 @@ export async function getProfiles(): Promise<{ profiles: Profile[]; maxProfiles:
 }
 
 // Adds a profile (POST /accounts/v1/me/multiprofile), as the Crunchyroll apps do from "Who's watching?".
-export async function createProfile(profile_name: string, avatar: string, wallpaper?: string): Promise<Profile> {
+export async function createProfile(profile_name: string, avatar: string, wallpaper?: string, teen = false): Promise<Profile> {
   const token = await accessToken()
   const body: Record<string, string> = { profile_name, avatar }
   if (wallpaper) body.wallpaper = wallpaper
+  // A teen profile, as the Android app creates one (CreateLupinBody / ProfileTypeApiModel): CR's codename for
+  // TEEN is "case_closed" (STANDARD is "aggretsuko", the default when omitted). CR then caps it at 14+ titles.
+  if (teen) body.profile_type = 'case_closed'
   return crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token, json: body })
 }
 

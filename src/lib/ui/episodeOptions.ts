@@ -3,7 +3,7 @@ import type { CrEpisode, CrSeason } from '$lib/api/types'
 
 export interface EpisodeOptionsState {
   open: boolean
-  mode: 'episode' | 'series'
+  mode: 'episode' | 'series' | 'info'
   subview: 'main' | 'lists'
   episode: CrEpisode | null
   seriesId: string
@@ -15,6 +15,8 @@ export interface EpisodeOptionsState {
   returnFocusId: string | null
   onPlay: ((epId: string, t?: number) => void) | null
   onToggleWatchlist: (() => Promise<boolean | null> | void) | null
+  /** mode 'info': a heading, a short text and a QR code to a web page, for reading on a phone. */
+  info: { eyebrow: string; title: string; text: string; url: string } | null
 }
 
 const CLOSED: EpisodeOptionsState = {
@@ -30,7 +32,8 @@ const CLOSED: EpisodeOptionsState = {
   inWatchlist: null,
   returnFocusId: null,
   onPlay: null,
-  onToggleWatchlist: null
+  onToggleWatchlist: null,
+  info: null
 }
 
 export const episodeOptions = writable<EpisodeOptionsState>(CLOSED)
@@ -68,6 +71,10 @@ export function openSeriesOptions(params: {
     mode: 'series',
     ...params
   })
+}
+
+export function openInfoSheet(info: NonNullable<EpisodeOptionsState['info']>, returnFocusId: string | null): void {
+  episodeOptions.set({ ...CLOSED, open: true, mode: 'info', info, returnFocusId })
 }
 
 export function setOptionsSubview(subview: 'main' | 'lists'): void {

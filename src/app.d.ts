@@ -23,7 +23,7 @@ interface CrBridge {
     status(): Promise<CrResult<{ authenticated: boolean; offline?: boolean; account_id?: string; country?: string }>>
     profiles(): Promise<CrResult<{ profiles: CrProfile[]; maxProfiles: number }>>
     switchProfile(profile_id: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
-    createProfile(name: string, avatar: string, wallpaper?: string): Promise<CrResult<CrProfile>>
+    createProfile(name: string, avatar: string, wallpaper?: string, teen?: boolean): Promise<CrResult<CrProfile>>
     updateProfile(
       profile_id: string,
       patch: { profile_name?: string; avatar?: string; wallpaper?: string }

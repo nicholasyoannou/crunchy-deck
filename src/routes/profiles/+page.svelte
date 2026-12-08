@@ -6,6 +6,7 @@
   import { loadPrefs } from '$lib/api/prefsStore'
   import { avatarUrl as AVATAR, loadCurrentProfile, onAvatarError } from '$lib/api/profileStore'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
+  import { openInfoSheet } from '$lib/ui/episodeOptions'
 
   let profiles = $state<CrProfile[]>([])
   let maxProfiles = $state(1)
@@ -58,6 +59,7 @@
   let formName = $state('')
   let formAvatar = $state('')
   let formWallpaper = $state('')
+  let formTeen = $state(false)
   let previewWallpaper = $state<string | null>(null) // live preview while browsing wallpaper grid
   let avatarSets = $state<{ title: string; avatars: string[] }[] | null>(null) // null = loading
   let wallpaperSets = $state<{ title: string; wallpapers: string[] }[] | null>(null) // null = loading
@@ -76,15 +78,36 @@
     return all.length ? all[Math.floor(Math.random() * all.length)] : ''
   }
 
+  // New profiles get a random background too, as Crunchyroll's apps always send one ('' = none).
+  function randomWallpaper() {
+    const all = (wallpaperSets ?? []).flatMap((s) => s.wallpapers)
+    return all.length ? all[Math.floor(Math.random() * all.length)] : ''
+  }
+
   function startCreate() {
     formName = `Profile ${profiles.length + 1}`
     formAvatar = randomAvatar()
-    formWallpaper = ''
+    formWallpaper = randomWallpaper()
+    formTeen = false
     previewWallpaper = null
     formError = ''
     deleteArmed = false
     goto(`${$page.url.pathname}${$page.url.search}${$page.url.search ? '&' : '?'}new=1`)
-    if (!avatarSets?.length) void loadAvatars()
+    if (!avatarSets?.length) void loadAvatars().then(() => (formAvatar ||= randomAvatar()))
+    if (!wallpaperSets?.length) void loadWallpapers().then(() => (formWallpaper ||= randomWallpaper()))
+  }
+
+  // "?" beside Teen profile: Crunchyroll's ratings guide as a QR code in the side panel, for a parent's phone.
+  function openRatingsHelp() {
+    openInfoSheet(
+      {
+        eyebrow: 'Content ratings',
+        title: 'What can a teen profile watch?',
+        text: "Scan with your phone to read Crunchyroll's guide to content ratings and restrictions. A teen profile only plays titles rated 14+ or lower, and the limit can be changed in your Crunchyroll account.",
+        url: 'https://help.crunchyroll.com/article/understanding-content-ratings-and-restrictions'
+      },
+      'new-teen-help'
+    )
   }
 
   function startEdit(p: CrProfile) {
@@ -147,7 +170,8 @@
     const res = await window.cr.auth.createProfile(
       name,
       formAvatar || '0001-cr-white-orange.png',
-      formWallpaper || undefined
+      formWallpaper || undefined,
+      formTeen
     )
     if (!res.ok) {
       saving = false
@@ -430,6 +454,36 @@
       />
       {#if useOSK}
         <div class="mt-3"><OnScreenKeyboard value={formName} onchange={(v) => (formName = v.slice(0, 50))} /></div>
+      {/if}
+      {#if view === 'create'}
+        <div class="mt-4 flex items-stretch gap-2">
+          <button
+            id="new-teen"
+            data-focusable
+            data-focus-self
+            role="switch"
+            aria-checked={formTeen}
+            onclick={() => (formTeen = !formTeen)}
+            class="flex min-w-0 flex-1 items-center justify-between gap-4 rounded-card bg-surface-2 px-4 py-3 text-left outline-none transition select:ring-2 select:ring-brand"
+          >
+            <span class="min-w-0">
+              <span class="block font-bold text-white/90">Teen profile</span>
+              <span class="block text-xs text-white/50">Only titles rated 14+ or lower. The limit can be changed later.</span>
+            </span>
+            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {formTeen ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {formTeen ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            </span>
+          </button>
+          <button
+            id="new-teen-help"
+            data-focusable
+            data-focus-self
+            aria-label="About content ratings"
+            onclick={openRatingsHelp}
+            class="w-12 shrink-0 rounded-card bg-surface-2 text-lg font-black text-white/80 outline-none transition select:ring-2 select:ring-brand"
+            >?</button
+          >
+        </div>
       {/if}
       {#if formError}<p class="mt-3 text-sm text-brand">{formError}</p>{/if}
 

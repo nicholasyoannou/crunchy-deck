@@ -23,10 +23,18 @@
   import { mapEpisodes } from '$lib/api/map'
   import ButtonGlyph from './ButtonGlyph.svelte'
   import TrackerIcon from './TrackerIcon.svelte'
+  import QRCode from 'qrcode'
 
   const ep = $derived($episodeOptions.episode)
   const isSeries = $derived($episodeOptions.mode === 'series')
   const subview = $derived($episodeOptions.subview)
+  const info = $derived($episodeOptions.mode === 'info' ? $episodeOptions.info : null)
+  let infoQr = $state('')
+  $effect(() => {
+    const url = info?.url
+    infoQr = ''
+    if (url) void QRCode.toDataURL(url, { width: 320, margin: 1 }).then((d) => (infoQr = d))
+  })
 
   const dl = $derived(ep ? findDownloadForEpisode($downloads.items, ep.id) : null)
   const dlActive = $derived(!!dl && isActive(dl))
@@ -286,7 +294,7 @@
     'group flex min-h-[52px] w-full items-center gap-3.5 rounded-lg px-3.5 py-2.5 text-left text-[15px] font-bold text-white/85 outline-none focus:outline-none focus-visible:outline-none transition-colors duration-100 select:bg-white/[0.12] select:text-white'
 </script>
 
-{#if $episodeOptions.open && (isSeries || ep)}
+{#if $episodeOptions.open && (isSeries || ep || info)}
   <div class="fixed inset-0 z-[58] flex justify-end" transition:fade={{ duration: 150 }}>
     <button
       type="button"
@@ -313,6 +321,9 @@
             <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">{epHeading}</div>
           {/if}
           <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{ep.title || 'Episode'}</div>
+        {:else if info}
+          <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">{info.eyebrow}</div>
+          <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{info.title}</div>
         {/if}
       </div>
 
@@ -531,6 +542,21 @@
               </span>
             </button>
           {/if}
+        {:else if info}
+          <div class="px-3">
+            <p class="mb-4 text-sm leading-relaxed text-white/65 2xl:mb-10">{info.text}</p>
+            <!-- Compact on the Deck's 800px height so Close stays high; larger and roomier when docked. -->
+            <div class="mx-auto mb-2 grid h-44 w-44 place-items-center rounded-card bg-white p-2.5 2xl:mb-3 2xl:h-60 2xl:w-60">
+              {#if infoQr}<img src={infoQr} alt="QR code for {info.title}" class="h-full w-full" />{/if}
+            </div>
+            <p class="mb-4 text-center text-xs text-white/40 2xl:mb-10">{new URL(info.url).host}</p>
+          </div>
+          <button id="opt-info-close" data-focusable data-focus-self onclick={closeEpisodeOptions} class={rowCls}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
+              <path d="M18 6l-12 12" /><path d="M6 6l12 12" />
+            </svg>
+            <span>Close</span>
+          </button>
         {:else if ep}
           <div class="px-3 pb-1 pt-3 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Episode</div>
 
