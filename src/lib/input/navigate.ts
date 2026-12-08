@@ -28,18 +28,18 @@ function readOverrides(e: HTMLElement): Overrides {
   return o
 }
 
-// First focusable not sealed under an open overlay's [inert] subtree.
+// First non-input focusable not sealed under an open overlay's [inert] subtree.
+// Prefers non-inputs so moving focus after dismissing the Steam OSK never snaps back into a text field.
 function firstFocusable(): HTMLElement | null {
-  return (
-    Array.from(document.querySelectorAll<HTMLElement>('[data-focusable]')).find(
-      (e) => !e.closest('[inert]')
-    ) ?? null
+  const all = Array.from(document.querySelectorAll<HTMLElement>('[data-focusable]')).filter(
+    (e) => !e.closest('[inert]')
   )
+  return all.find((e) => e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA') ?? all[0] ?? null
 }
 
 export function moveFocus(direction: Direction): boolean {
   const active = document.activeElement as HTMLElement | null
-  if (!active || !active.id) {
+  if (!active || !active.id || active.id === 'app-content') {
     const first = firstFocusable()
     first?.focus()
     return !!first

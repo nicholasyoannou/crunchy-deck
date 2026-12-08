@@ -88,7 +88,7 @@
   })
 </script>
 
-<div id="app-content" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || !!$downloads.consent}>
+<div id="app-content" tabindex="-1" class="outline-none" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || !!$downloads.consent}>
   {@render children()}
 </div>
 <NavMenu />

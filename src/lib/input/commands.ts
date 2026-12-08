@@ -178,13 +178,15 @@ export function dispatchCommand(cmd: NavCommand) {
       if (location.pathname === '/home' || location.pathname === '/') {
         openExit()
       } else {
-        // Blur any focused text input and yield one frame before history.back() so Chromium flushes
-        // TEXT_INPUT_TYPE_NONE to SteamOS before unmounting the input (prevents Steam OSK re-opening).
+        // Blur any focused text input cleanly (WITHOUT mutating readOnly while focused, which triggers
+        // a fresh TextInputStateChanged in Chromium), hand focus to the non-editable #app-content sink,
+        // and yield two frames before history.back() so SteamOS flushes FocusOut cleanly.
         const active = document.activeElement as HTMLElement | null
         if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
-          ;(active as HTMLInputElement | HTMLTextAreaElement).readOnly = true
           active.blur()
-          requestAnimationFrame(() => history.back())
+          document.getElementById('app-content')?.focus({ preventScroll: true })
+          window.dispatchEvent(new CustomEvent('cr:osk-dismiss'))
+          requestAnimationFrame(() => requestAnimationFrame(() => history.back()))
         } else {
           history.back()
         }
