@@ -1564,6 +1564,9 @@
             Crunchy Deck is an unofficial Crunchyroll app for the Steam Deck, built to be used with a controller. It isn't
             made, endorsed or supported by Crunchyroll.
           </p>
+          <p class="mt-2 text-white/70">
+            Got feedback or an issue you want to report? Pop an email to <span class="font-semibold text-white">nicholas@nicholas.dev</span>.
+          </p>
         </div>
 
         <div>
