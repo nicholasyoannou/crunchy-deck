@@ -126,7 +126,7 @@
     <div class="relative px-10 pb-16 pt-8">
       <!-- The details are the page's first stop, so it opens at the top; Down goes on to the trailers and Up from
            them snaps back up here (to the first card, not whichever is nearest its middle). Nothing to press, so no focus ring. -->
-      <div id="info-top" data-focusable data-scroll-top data-down="#series-info button[data-focusable]" tabindex="-1" class="outline-none">
+      <div id="info-top" data-focusable data-focus-self data-scroll-top data-down="#series-info button[data-focusable]" tabindex="-1" class="outline-none">
         <div class="mb-1 text-xs font-extrabold uppercase tracking-[0.12em] text-brand">Series info</div>
         {#if info}
           <h1 class="max-w-4xl text-4xl font-black leading-tight drop-shadow-lg">{info.title}</h1>

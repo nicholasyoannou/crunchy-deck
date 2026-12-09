@@ -39,7 +39,9 @@
   title={item.title}
   onclick={() => {
     setHint({ id: item.id, title: item.title, poster: item.poster ?? item.background, isPremium: !!item.isPremium })
-    goto(href ?? `/series/${item.id}`)
+    // An episode card opens the series on that season and episode.
+    const at = isEpisode && item.seasonNumber != null ? `?season=${item.seasonNumber}${item.episodeNumber != null ? `&episode=${item.episodeNumber}` : ''}` : ''
+    goto(href ?? `/series/${item.id}${at}`)
   }}
   class={`group relative shrink-0 overflow-hidden rounded-card bg-surface-2 outline-none transition-[transform,box-shadow] duration-150 ease-out select:scale-105 select:shadow-[0_0_0_3px_#F47521,0_14px_34px_rgba(0,0,0,0.65)] ${size}`}
 >

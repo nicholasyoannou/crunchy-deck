@@ -16,6 +16,10 @@ export interface EpisodeOptionsState {
   returnFocusId: string | null
   onPlay: ((epId: string, t?: number) => void) | null
   onToggleWatchlist: (() => Promise<boolean | null> | void) | null
+  /** mode 'series': the trailers the series page has already found (null: none, or not found yet), so the
+   *  Watch trailer row is there from the start or not at all, never popping in while the D-pad moves. */
+  trailer: SeriesTrailer | null
+  seasonTrailer: SeriesTrailer | null // the selected later season's own
   /** mode 'info': a heading, a short text and a QR code to a web page, for reading on a phone. */
   info: { eyebrow: string; title: string; text: string; url: string } | null
 }
@@ -32,6 +36,8 @@ const CLOSED: EpisodeOptionsState = {
   seasonEpisodes: [],
   seasons: [],
   inWatchlist: null,
+  trailer: null,
+  seasonTrailer: null,
   returnFocusId: null,
   onPlay: null,
   onToggleWatchlist: null,
@@ -67,6 +73,8 @@ export function openSeriesOptions(params: {
   inWatchlist: boolean | null
   returnFocusId: string | null
   onToggleWatchlist: (() => Promise<boolean | null> | void) | null
+  trailer: SeriesTrailer | null
+  seasonTrailer: SeriesTrailer | null
 }): void {
   episodeOptions.set({
     ...CLOSED,

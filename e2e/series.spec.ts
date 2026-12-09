@@ -3,7 +3,7 @@ import { test, expect, type Page } from '@playwright/test'
 // A series page driven with a simulated controller. `window.cr` is a stand-in: a two-season show whose series
 // trailer is Season 1's, and a Season 2 trailer found by the per-season lookup.
 
-async function open(page: Page) {
+async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
   await page.addInitScript(() => {
     const w = window as any
     const ok = <T,>(data: T) => Promise.resolve({ ok: true, data })
@@ -67,7 +67,9 @@ async function open(page: Page) {
             ])
           },
           episodes: (seasonId: string) =>
-            ok([{ id: `${seasonId}-e1`, title: `First of ${seasonId}`, episode_number: 1, season_number: seasonId === 's1' ? 1 : 2 }])
+            ok(
+              ['First', 'Second'].map((t, i) => ({ id: `${seasonId}-e${i + 1}`, title: `${t} of ${seasonId}`, episode_number: i + 1, season_number: seasonId === 's1' ? 1 : 2 }))
+            )
         }),
         trackers: fallback({
           resolveSeries: () =>
@@ -88,8 +90,8 @@ async function open(page: Page) {
       { get: (t, k) => (k in t ? (t as any)[k] : fallback({})) }
     )
   })
-  await page.goto('/series/S1')
-  await expect(page.locator('#hero-play')).toBeFocused({ timeout: 60_000 })
+  await page.goto(path)
+  await expect(page.locator(focused)).toBeFocused({ timeout: 60_000 })
 }
 
 async function press(page: Page, button: number) {
@@ -116,20 +118,26 @@ test('L1/R1 switch seasons, and Watch trailer follows the selected season', asyn
   await expect(page.locator('#season-0')).toBeFocused()
   await expect(page.locator('#ep-0')).toContainText('First of s1')
 
-  // Season 1 selected: the series trailer, no per-season lookup.
+  // Season 1 selected: the series trailer.
   await page.locator('#hero-more').focus()
   await page.keyboard.press('Enter')
   await expect(page.locator('#series-opt-trailer')).toContainText('Play official trailer')
   await page.keyboard.press('Backspace')
-  expect(await page.evaluate(() => (window as any).__calls)).toEqual([])
 
-  // Season 2 selected: that season's own trailer, looked up by its title.
+  // Season 2 selected: that season's own trailer, looked up (once, by its title) when its chip was first picked, so
+  // the drawer has it from the start.
   await press(page, 5)
   await expect(page.locator('#season-1')).toBeFocused()
   await page.locator('#hero-more').focus()
   await page.keyboard.press('Enter')
   await expect(page.locator('#series-opt-trailer .text-xs')).toHaveText('Season 2 trailer')
   expect(await page.evaluate(() => (window as any).__calls)).toEqual(['season:A Made-Up Show|A Made-Up Show Season 2|2'])
+})
+
+test('an episode card (Continue watching) opens the series on its season, with that episode selected', async ({ page }) => {
+  await open(page, '/series/S1?season=2&episode=2', '#ep-1')
+  await expect(page.locator('#ep-1')).toContainText('Second of s2')
+  await expect(page.locator('#season-1')).toHaveClass(/bg-brand/)
 })
 
 test('the trailer plays fullscreen with the controller forwarded to it, and B gives focus back', async ({ page }) => {
@@ -178,6 +186,7 @@ test('Series info is its own page: details, trailers per season, and openings an
   await expect.poll(scrolled).toBeGreaterThan(0)
   await press(page, 12) // Up
   await expect(page.locator('#info-top')).toBeFocused()
+  await expect(page.locator('#info-top')).toHaveCSS('outline-color', 'rgba(0, 0, 0, 0)') // no ring around the details
   await expect.poll(scrolled).toBe(0)
   await expect(page.locator('#series-info')).toContainText('14+')
   await expect(page.locator('#series-info')).toContainText('Violence · Fear')

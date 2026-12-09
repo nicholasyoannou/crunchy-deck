@@ -94,6 +94,26 @@
     epsLoading = false
   }
 
+  // Trailers for the options drawer, looked up ahead of time (the series trailer on load, a later season's own when
+  // its chip is picked) so the drawer shows Watch trailer from the start or not at all.
+  let seriesTrailer = $state<SeriesTrailer | null>(null)
+  let seasonTrailers = $state<Record<string, SeriesTrailer | null>>({})
+  let askedSeriesTrailer = false
+  const askedTrailers = new Set<string>()
+  $effect(() => {
+    const title = info?.title
+    if (!title || downloadedView || askedSeriesTrailer || !window.cr.trackers) return
+    askedSeriesTrailer = true
+    void window.cr.trackers.resolveSeries(startId, title).then((r) => (seriesTrailer = r.ok ? r.data.trailer : null))
+  })
+  $effect(() => {
+    const s = seasons[selected]
+    const title = info?.title
+    if (!s || selected === 0 || !title || downloadedView || askedTrailers.has(s.id) || !window.cr.trailer?.season) return
+    askedTrailers.add(s.id)
+    void window.cr.trailer.season(title, s.title, s.number, startId).then((r) => (seasonTrailers[s.id] = r.ok ? r.data : null))
+  })
+
   async function selectSeason(i: number) {
     if (i === selected && episodes.length) return
     selected = i
@@ -146,7 +166,9 @@
       seasonEpisodes: episodes,
       inWatchlist,
       returnFocusId: 'hero-more',
-      onToggleWatchlist: toggleWatchlist
+      onToggleWatchlist: toggleWatchlist,
+      trailer: seriesTrailer,
+      seasonTrailer: (curSeason && seasonTrailers[curSeason.id]) ?? null
     })
   }
 
@@ -172,8 +194,13 @@
     window.cr.api.watchlistCheck(startId).then((r) => {
       if (r.ok) inWatchlist = r.data
     })
-    if (seasons[0]) await loadEps(seasons[0].id)
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-focusable]')?.focus())
+    // From an episode card (Continue watching, History): open on its season, with that episode selected.
+    const q = $page.url.searchParams
+    const want = q.has('season') ? seasons.findIndex((s) => s.number === Number(q.get('season'))) : -1
+    if (want > 0) selected = want
+    if (seasons[selected]) await loadEps(seasons[selected].id)
+    const ep = q.has('episode') ? episodes.findIndex((e) => e.episodeNumber === Number(q.get('episode'))) : -1
+    requestAnimationFrame(() => (document.getElementById(`ep-${ep}`) ?? document.querySelector<HTMLElement>('[data-focusable]'))?.focus())
   })
 </script>
 

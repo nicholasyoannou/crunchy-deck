@@ -79,27 +79,16 @@
   let createListBusy = $state(false)
 
   let tracker = $state<TrackerSeriesInfo | null>(null)
-  const trailer = $derived(tracker?.trailer ?? null)
   // "Watch trailer" follows the season chip selected on the series page: that season's own trailer when Crunchyroll
-  // has one, else the series trailer (in practice the first season's), labelled as such.
+  // has one, else the series trailer (in practice the first season's), labelled as such. Both were looked up by the
+  // series page beforehand, so the row never pops in or out while the drawer is open.
   const trailerSeason = $derived.by(() => {
     const all = $episodeOptions.seasons
     const cur = all.find((x) => x.number === $episodeOptions.seasonNumber)
     return all.length > 1 && cur && cur.id !== all[0].id ? cur : null
   })
-  let seasonTrailer = $state<SeriesTrailer | null | undefined>(undefined) // undefined: still looking
-  $effect(() => {
-    const season = trailerSeason
-    const title = $episodeOptions.seriesTitle
-    seasonTrailer = undefined
-    if (!$episodeOptions.open || !season || !window.cr?.trailer?.season) return
-    let live = true
-    void window.cr.trailer.season(title, season.title, season.number, $episodeOptions.seriesId).then((r) => {
-      if (live) seasonTrailer = r.ok ? r.data : null
-    })
-    return () => (live = false)
-  })
-  const shownTrailer = $derived(trailerSeason && seasonTrailer ? seasonTrailer : trailer)
+  const seasonTrailer = $derived(trailerSeason ? $episodeOptions.seasonTrailer : null)
+  const shownTrailer = $derived(seasonTrailer ?? $episodeOptions.trailer)
   // Season titles often repeat the series name ("Frieren … Season 2"); the label only needs the season part.
   const seasonLabel = $derived.by(() => {
     const t = trailerSeason?.title ?? ''
@@ -107,13 +96,7 @@
     return (series && t.startsWith(series) ? t.slice(series.length).replace(/^[\s:–-]+/, '') : '') || t
   })
   const trailerNote = $derived(
-    !trailerSeason
-      ? 'Play official trailer'
-      : seasonTrailer === undefined
-        ? `Looking for the ${seasonLabel} trailer…`
-        : seasonTrailer
-          ? `${seasonLabel} trailer`
-          : 'Series trailer'
+    !trailerSeason ? 'Play official trailer' : seasonTrailer ? `${seasonLabel} trailer` : 'Series trailer'
   )
   let trackerLoading = $state(false)
   let trackerBusy = $state<'anilist' | 'mal' | null>(null)
@@ -343,7 +326,7 @@
     const t = shownTrailer
     if (!t?.id) return
     const series = $episodeOptions.seriesTitle || seriesInfo?.title || 'Trailer'
-    const fallbackTitle = trailerSeason && seasonTrailer ? trailerSeason.title : series
+    const fallbackTitle = seasonTrailer && trailerSeason ? trailerSeason.title : series
     const title = t.title?.trim() || fallbackTitle
     const channel = t.channel?.trim() || ''
     const ret = $episodeOptions.returnFocusId
