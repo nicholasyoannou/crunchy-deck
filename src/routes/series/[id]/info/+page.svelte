@@ -201,12 +201,12 @@
         {#if groups === null}
           <div class="mt-3 flex flex-wrap gap-4">{#each [0, 1, 2] as _}<div class="shimmer h-[104px] w-64 rounded-card"></div>{/each}</div>
         {:else}
-          {#each shownGroups as g, gi (g.title)}
+          {#each shownGroups as g, gi}
             <div class="mb-3 mt-4 text-sm font-bold text-white/70">
               {seasonPart(g.title) || (gi === 0 ? 'Season 1' : g.title)}{#if g.year}<span class="ml-1.5 font-semibold text-white/35">· {g.year}</span>{/if}
             </div>
             <div class="flex flex-wrap gap-4">
-              {#each g.themes as t, ti (t.slug)}
+              {#each g.themes as t, ti}
                 {@const fid = `info-theme-${gi}-${ti}`}
                 <button id={fid} data-focusable data-focus-self onclick={() => playTheme(t, fid)} class="{card} w-64">
                   <div class="h-full rounded-card bg-surface-1/90 px-4 py-3.5 ring-1 ring-white/10 {ring} group-select:bg-surface-2">

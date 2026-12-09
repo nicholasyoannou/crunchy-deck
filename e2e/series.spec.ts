@@ -63,6 +63,14 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
                   { slug: 'OP1', type: 'OP', sequence: 1, title: 'Yuusha', artists: ['YOASOBI'], episodes: '1-16', spoiler: false, video: 'https://v.animethemes.moe/Test-OP1.webm', karaoke: 'https://kara.moe/hardsubs/Test-OP1.mp4' },
                   { slug: 'ED2', type: 'ED', sequence: 2, title: 'Late', artists: ['milet'], episodes: '28', spoiler: true, video: 'https://v.animethemes.moe/Test-ED2.webm', karaoke: null }
                 ]
+              },
+              // AnimeThemes can list two entries under one title (Mushoku Tensei's Season 2 and its episode 0)
+              {
+                title: 'A Made-Up Show',
+                year: 2023,
+                themes: [
+                  { slug: 'ED1', type: 'ED', sequence: 1, title: 'Bliss', artists: ['Someone'], episodes: '0', spoiler: false, video: 'https://v.animethemes.moe/Test2-ED1.webm', karaoke: null }
+                ]
               }
             ])
           },
@@ -248,6 +256,7 @@ test('Series info is its own page: details, trailers per season, and openings an
   await expect(page.locator('#info-theme-0-0')).toContainText('Yuusha')
   await expect(page.locator('#info-theme-0-0')).toContainText('Karaoke')
   await expect(page.locator('#info-theme-0-1')).toContainText('Spoiler') // spoiler-free mode is off
+  await expect(page.locator('#info-theme-1-0')).toContainText('Bliss') // a second group with the same title still renders
   await expect(page.locator('#info-theme-0-1')).not.toContainText('Karaoke')
   await expect(page.locator('#series-info')).toContainText('karaoke from kara.moe')
   expect(await page.evaluate(() => (window as any).__calls)).toContain('themes:154587')

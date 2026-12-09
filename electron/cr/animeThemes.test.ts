@@ -39,12 +39,19 @@ const s3 = {
   ]
 }
 const raw = { data: { findAnimeByExternalSite: [{ ...s1, series: { nodes: [{ anime: { nodes: [s3, movie, s1] } }] } }] } }
+// Like Mushoku Tensei's Season 2 and its episode-0 OVA: two entries, one English title.
+const ova = { ...s1, slug: 'kimetsu_no_yaiba_ova', format: 'OVA' }
+const twins = { data: { findAnimeByExternalSite: [{ ...s1, series: { nodes: [{ anime: { nodes: [ova, s1] } }] } }] } }
 
 describe('parseThemes', () => {
   it('groups the TV seasons oldest first and leaves out films', () => {
     const groups = parseThemes(raw)
     expect(groups.map((g) => g.title)).toEqual(['Demon Slayer: Kimetsu no Yaiba']) // season 3 has no playable video
     expect(groups[0].anilistId).toBe(101922) // each season's own entry, for its karaoke lookup
+  })
+
+  it('tells apart two entries that share a title', () => {
+    expect(parseThemes(twins).map((g) => g.title).sort()).toEqual(['Demon Slayer: Kimetsu no Yaiba', 'Demon Slayer: Kimetsu no Yaiba (OVA)'])
   })
 
   it('makes one card per song: openings first, the first version that gives nothing away', () => {

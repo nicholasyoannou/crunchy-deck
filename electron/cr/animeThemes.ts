@@ -58,12 +58,16 @@ export function parseThemes(raw: any): ThemeGroup[] {
   if (!self) return []
   const family: any[] = (self.series?.nodes ?? []).flatMap((s: any) => s?.anime?.nodes ?? [])
   const seen = new Set<string>()
-  return (family.length ? family : [self])
+  const list = (family.length ? family : [self])
     .filter((a) => a.slug === self.slug || a.format !== 'MOVIE') // the series on Crunchyroll is the TV run, not its films
     .filter((a) => !seen.has(a.slug) && seen.add(a.slug))
     .sort((a, b) => (a.year ?? 0) - (b.year ?? 0) || (SEASON_ORDER[a.season] ?? 0) - (SEASON_ORDER[b.season] ?? 0))
+  const titleOf = (a: any) => String(a.title?.english || a.title?.romaji || a.slug)
+  return list
     .map((a) => ({
-      title: String(a.title?.english || a.title?.romaji || a.slug),
+      // Entries can share a title (Mushoku Tensei's Season 2 and its OVA): the extra one is told apart by its format.
+      title:
+        a.format && a.format !== 'TV' && list.some((b) => b !== a && titleOf(b) === titleOf(a)) ? `${titleOf(a)} (${a.format})` : titleOf(a),
       year: a.year ?? null,
       anilistId: Number((a.resources?.nodes ?? []).find((r: any) => r?.site === 'ANILIST')?.externalId) || null,
       themes: themesOf(a)
