@@ -2,7 +2,7 @@
 // re-mints it per profile), so GET/PATCH /accounts/v1/me/profile read+write the CURRENTLY selected
 // profile — exactly the per-profile prefs the official apps sync.
 import { crFetch, CR } from './client.js'
-import { accessToken, getProfiles, type ExtendedMaturityRating } from './auth.js'
+import { accessToken, accountCountry, getProfiles, profileGeneration, type ExtendedMaturityRating } from './auth.js'
 
 function decodeJwt(token: string): Record<string, unknown> | null {
   try {
@@ -289,54 +289,74 @@ export interface ProfilePrefs {
   extendedMaturityRating?: ExtendedMaturityRating
   profileId?: string
   profileType?: string
+  country?: string
 }
 
 // CR maturity flag: 'M3' allows mature content, 'M2' hides it.
 const MATURE_ON = 'M3'
 const MATURE_OFF = 'M2'
 
+let cachedPrefs: { gen: number; data: ProfilePrefs } | null = null
+
+export async function getEffectiveProfilePrefs(): Promise<ProfilePrefs | null> {
+  const gen = profileGeneration()
+  if (cachedPrefs && cachedPrefs.gen === gen) return cachedPrefs.data
+  try {
+    return await getProfilePrefs()
+  } catch {
+    return cachedPrefs?.data ?? null
+  }
+}
+
 export async function getProfilePrefs(): Promise<ProfilePrefs> {
   const token = await accessToken()
-  const p: any = await crFetch(`${CR.API}/accounts/v1/me/profile`, { bearer: token })
+  const gen = profileGeneration()
+  const [p, mp] = await Promise.all([
+    crFetch<any>(`${CR.API}/accounts/v1/me/profile`, { bearer: token }),
+    getProfiles().catch(() => null)
+  ])
   let profileId: string | undefined = typeof p?.profile_id === 'string' ? p.profile_id : undefined
   let profileType: string | undefined = typeof p?.profile_type === 'string' ? p.profile_type : undefined
+  let maturityRaw: string | undefined = typeof p?.maturity_rating === 'string' ? p.maturity_rating : undefined
   let extendedMaturityRating: ExtendedMaturityRating | undefined =
     p?.extended_maturity_rating && typeof p.extended_maturity_rating === 'object' ? p.extended_maturity_rating : undefined
 
-  // /accounts/v1/me/profile sometimes omits profile_id or extended_maturity_rating; fill from multiprofile.
-  if (!profileId || !extendedMaturityRating) {
-    try {
-      const mp = await getProfiles()
-      const selected = mp.profiles.find((x) => x.is_selected) ?? mp.profiles[0]
-      if (selected) {
-        profileId ||= selected.profile_id
-        profileType ||= selected.profile_type
-        extendedMaturityRating ||= selected.extended_maturity_rating
-      }
-    } catch {
-      /* keep what /me/profile returned */
+  // Prefer /accounts/v1/me/multiprofile's selected profile for maturity restrictions: /me/profile can lag
+  // behind PATCH updates until a token refresh, whereas multiprofile reads directly from the profile record.
+  const selected = mp?.profiles?.find((x) => x.is_selected) ?? mp?.profiles?.[0]
+  if (selected) {
+    profileId ||= selected.profile_id
+    profileType ||= selected.profile_type
+    if (selected.extended_maturity_rating && typeof selected.extended_maturity_rating === 'object') {
+      extendedMaturityRating = selected.extended_maturity_rating
+    }
+    if (typeof selected.maturity_rating === 'string' && selected.maturity_rating) {
+      maturityRaw = selected.maturity_rating
     }
   }
 
   console.log('[prefs] fields', Object.keys(p ?? {}).join(','))
   console.log('[prefs] values', JSON.stringify({
-    maturity: p?.maturity_rating,
+    maturity: maturityRaw,
     extended: extendedMaturityRating,
     comm: p?.preferred_communication_language,
     audio: p?.preferred_content_audio_language,
     sub: p?.preferred_content_subtitle_language
   }))
-  return {
+  const data: ProfilePrefs = {
     audioLanguage: p?.preferred_content_audio_language ?? '',
     subtitleLanguage: p?.preferred_content_subtitle_language ?? '',
     displayLanguage: p?.preferred_communication_language ?? '',
-    matureContent: p?.maturity_rating === MATURE_ON,
+    matureContent: maturityRaw === MATURE_ON,
     closedCaptions: !!p?.prefer_closed_captions,
     audioDescription: !!p?.prefer_description_audio_role,
     extendedMaturityRating,
     profileId,
-    profileType
+    profileType,
+    country: accountCountry()
   }
+  cachedPrefs = { gen, data }
+  return data
 }
 
 // Partial update — send only the fields the user changed. CR merges and syncs to every device.
@@ -352,5 +372,6 @@ export async function setProfilePrefs(patch: ProfilePrefsPatch): Promise<{ ok: t
   if (patch.audioDescription !== undefined) body.prefer_description_audio_role = patch.audioDescription
   const token = await accessToken()
   await crFetch(`${CR.API}/accounts/v1/me/profile`, { method: 'PATCH', json: body, bearer: token })
+  cachedPrefs = null
   return { ok: true }
 }

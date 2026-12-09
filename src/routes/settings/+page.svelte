@@ -38,7 +38,8 @@
     RATING_SYSTEMS,
     resolveRatingSystem,
     activeRatingCode,
-    getRatingOption
+    getRatingOption,
+    isUnrestrictedCode
   } from '$lib/data/contentRatings'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
   import Icon from '$lib/ui/Icon.svelte'
@@ -346,20 +347,29 @@
     contentSavedMsg = ''
     const res = await window.cr.auth.updateProfile(
       profileId,
-      { extended_maturity_rating: { [ratingSystem]: code } },
+      {
+        extended_maturity_rating: { [ratingSystem]: code },
+        maturity_rating: isUnrestrictedCode(ratingSystem, code) ? 'M3' : 'M2'
+      },
       passToken
     )
-    contentBusy = false
     if (!res.ok) {
+      contentBusy = false
       contentError = res.error
       // Token may have expired — require fresh password on next try.
       contentPassToken = ''
       return false
     }
     await loadPrefs(true)
+    contentBusy = false
     clearHome()
     prefetchHome()
     const opt = getRatingOption(ratingSystem, code)
+    const verified = activeRatingCode(ratingSystem, $prefs?.extendedMaturityRating, $prefs?.matureContent)
+    if (verified !== code) {
+      contentError = `Crunchyroll kept the restriction at ${getRatingOption(ratingSystem, verified).badge}. Try again or check account settings.`
+      return false
+    }
     contentSavedMsg = `Content restriction updated to ${opt.badge}.`
     pendingRatingCode = null
     return true

@@ -10,6 +10,8 @@
   import SeriesHero from '$lib/ui/SeriesHero.svelte'
   import EpisodeGrid from '$lib/ui/EpisodeGrid.svelte'
   import { openEpisodeOptions, openSeriesOptions } from '$lib/ui/episodeOptions'
+  import { prefs, loadPrefs } from '$lib/api/prefsStore'
+  import { checkContentRestriction } from '$lib/data/contentRatings'
 
   const startId = $page.params.id ?? ''
   let hint: SeriesHint | null = $state(takeHint(startId))
@@ -23,6 +25,12 @@
   let inWatchlist: boolean | null = $state(null)
   let wlBusy = false
   let error = $state('')
+
+  const restriction = $derived.by(() => {
+    if (!info?.maturityRating || !$prefs) return null
+    const res = checkContentRestriction(info.maturityRating, $prefs.extendedMaturityRating, $prefs.matureContent, $prefs.country)
+    return res.restricted ? res : null
+  })
 
   // ?downloaded (Downloads › a series): only what is saved on the device, so the page works offline.
   const downloadedView = $page.url.searchParams.has('downloaded')
@@ -179,6 +187,7 @@
       return
     }
     if (downloadedView) return showDownloaded()
+    void loadPrefs()
     const res = await window.cr.api.series(startId)
     if (!res.ok) {
       if (authGuard(res)) return
@@ -215,6 +224,7 @@
   <div class="h-screen overflow-y-auto" style="scroll-padding-top:1.5rem">
     <SeriesHero {hint} {info} {upNext} onplay={playMain}
       {inWatchlist}
+      restricted={restriction}
       ontoggle={downloadedView ? undefined : toggleWatchlist}
       onmore={downloadedView ? undefined : openSeriesMenu}
     />

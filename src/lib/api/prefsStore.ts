@@ -12,6 +12,7 @@ export interface ProfilePrefs {
   extendedMaturityRating?: Partial<Record<'UN' | 'BR' | 'IN' | 'AU', string>>
   profileId?: string
   profileType?: string
+  country?: string
 }
 
 export const prefs = writable<ProfilePrefs | null>(null)

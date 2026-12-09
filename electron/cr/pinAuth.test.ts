@@ -151,8 +151,14 @@ describe('Profile PIN auth endpoints', () => {
     })
 
     crFetchMock.mockResolvedValueOnce({ profile_id: 'prof-9' })
+    crFetchMock.mockResolvedValueOnce({
+      access_token: 'tok-access-3',
+      refresh_token: 'tok-refresh-3',
+      account_id: 'acc-123',
+      expires_in: 3600
+    })
     await updateProfile('prof-9', { profile_name: 'Alice', extended_maturity_rating: { UN: '14' } }, 'pt-pin-xyz')
-    expect(crFetchMock).toHaveBeenLastCalledWith(
+    expect(crFetchMock).toHaveBeenCalledWith(
       'https://beta-api.crunchyroll.com/accounts/v2/acc-123/multiprofile/prof-9',
       {
         bearer: 'tok-access',
@@ -161,5 +167,9 @@ describe('Profile PIN auth endpoints', () => {
         json: { profile_name: 'Alice', extended_maturity_rating: { UN: '14' } }
       }
     )
+    expect(crFetchMock).toHaveBeenLastCalledWith('https://beta-api.crunchyroll.com/auth/v1/token', {
+      clientAuth: true,
+      form: { refresh_token: 'tok-refresh', grant_type: 'refresh_token', scope: 'offline_access' }
+    })
   })
 })

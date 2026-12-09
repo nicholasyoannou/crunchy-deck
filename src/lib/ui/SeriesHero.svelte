@@ -8,6 +8,7 @@
     upNext,
     onplay,
     inWatchlist = null,
+    restricted = null,
     ontoggle,
     onmore
   }: {
@@ -16,6 +17,7 @@
     upNext: CrUpNext
     onplay: () => void
     inWatchlist?: boolean | null
+    restricted?: { contentRating: string | null; profileLimit: string } | null
     ontoggle?: () => void
     onmore?: () => void
   } = $props()
@@ -69,6 +71,11 @@
     {/if}
 
     {#if info}
+      {#if restricted}
+        <div class="mb-3 inline-flex items-center gap-2 rounded-full bg-brand/15 px-3.5 py-1 text-xs font-extrabold text-brand ring-1 ring-brand/40">
+          <span>Restricted · Rated {restricted.contentRating ?? 'Mature'} (Profile limit: {restricted.profileLimit})</span>
+        </div>
+      {/if}
       <div class="flex items-center gap-3">
         <button
           id="hero-play"
@@ -76,10 +83,12 @@
           data-focus-self
           data-scroll-top
           onclick={onplay}
-          class="inline-flex items-center gap-2 rounded-lg bg-brand px-7 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40"
+          class="inline-flex items-center gap-2 rounded-lg px-7 py-3 font-bold outline-none transition select:ring-4 {restricted
+            ? 'bg-surface-2/90 text-white/75 select:ring-white/30'
+            : 'bg-brand text-black select:ring-white/40'}"
         >
-          <span class="text-lg">▶</span>
-          {playLabel}
+          <span class="text-lg">{restricted ? '🔒' : '▶'}</span>
+          {restricted ? `Restricted (${restricted.contentRating ?? 'Mature'})` : playLabel}
         </button>
         {#if ontoggle && inWatchlist !== null}
           <button

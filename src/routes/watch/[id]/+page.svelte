@@ -6,6 +6,7 @@
   import { authGuard } from '$lib/api/guard'
   import { prefs } from '$lib/api/prefsStore'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import { parseRestrictedError } from '$lib/data/contentRatings'
   import { resolveQualityHeight } from '$lib/playback/quality'
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree } from '$lib/playback/spoilerFree'
@@ -47,8 +48,9 @@
   let video: HTMLVideoElement
   let player: any = null
 
-  let status: 'loading' | 'playing' | 'error' = $state('loading')
+  let status: 'loading' | 'playing' | 'error' | 'restricted' = $state('loading')
   let errorMsg = $state('')
+  let restrictedInfo = $state<{ contentRating: string; profileLimit: string } | null>(null)
   let s = $state<Stream | null>(null)
 
   // playback state
@@ -201,6 +203,14 @@
     const res = await window.cr.player.stream(guid)
     if (!res.ok) {
       if (authGuard(res)) return
+      const restricted = parseRestrictedError(res.error)
+      if (restricted) {
+        restrictedInfo = restricted
+        status = 'restricted'
+        buffering = false
+        requestAnimationFrame(() => document.getElementById('pl-restricted-back')?.focus())
+        return
+      }
       status = 'error'
       errorMsg = res.error
       buffering = false
@@ -699,9 +709,46 @@
   {/if}
 
   <!-- buffering / loading spinner -->
-  {#if (buffering || status === 'loading') && status !== 'error'}
+  {#if (buffering || status === 'loading') && status !== 'error' && status !== 'restricted'}
     <div class="pointer-events-none absolute inset-0 grid place-items-center">
       <div class="h-14 w-14 animate-spin rounded-full border-[3px] border-white/15 border-t-brand"></div>
+    </div>
+  {/if}
+
+  {#if status === 'restricted' && restrictedInfo}
+    <div class="absolute inset-0 z-30 grid place-items-center bg-black/95 px-8 text-center">
+      <div class="max-w-lg">
+        <div class="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-full bg-brand/15 text-brand ring-1 ring-brand/40">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="h-7 w-7" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+        </div>
+        <p class="mb-2 text-2xl font-black text-white">Content Restricted</p>
+        <p class="mx-auto text-sm leading-relaxed text-white/70">
+          This title is rated <span class="font-bold text-white">{restrictedInfo.contentRating}</span>, which exceeds your
+          profile's <span class="font-bold text-brand">{restrictedInfo.profileLimit}</span> content restriction.
+        </p>
+        <p class="mx-auto mt-2 text-xs text-white/45">
+          Update Content Restrictions in Settings (requires your account password) or switch profiles to watch.
+        </p>
+        <div class="mt-6 flex items-center justify-center gap-3">
+          <button
+            id="pl-restricted-back"
+            data-focusable
+            data-focus-self
+            onclick={back}
+            class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40"
+          >Go back</button>
+          <button
+            id="pl-restricted-settings"
+            data-focusable
+            data-focus-self
+            onclick={() => goto('/settings')}
+            class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white outline-none transition select:ring-4 select:ring-white/30"
+          >Content restrictions</button>
+        </div>
+      </div>
     </div>
   {/if}
 
@@ -722,8 +769,8 @@
   <!-- top + bottom chrome (kept in the DOM so controller focus persists; just faded) -->
   <div
     class="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between transition-opacity duration-300"
-    style="opacity:{overlay || menu !== 'none' ? 1 : 0}"
-    inert={menu !== 'none'}
+    style="opacity:{status === 'restricted' || status === 'error' ? 0 : overlay || menu !== 'none' ? 1 : 0}"
+    inert={menu !== 'none' || status === 'restricted' || status === 'error'}
   >
     <!-- top bar — only Back is interactive; taps on the empty bar pass through to the play toggle -->
     <div class="flex items-start gap-4 bg-gradient-to-b from-black/80 to-transparent p-6 pb-12">

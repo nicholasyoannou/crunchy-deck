@@ -28,6 +28,16 @@ export interface ActiveProfileContext {
 let state: TokenState | null = null
 let cachedProfiles: Profile[] | null = null
 let lastProfileCtx: ActiveProfileContext | null = null
+let profileGen = 0
+
+/** Monotonic generation counter bumped whenever the active profile, token, or maturity restriction changes. */
+export function profileGeneration(): number {
+  return profileGen
+}
+
+export function accountCountry(): string | undefined {
+  return state?.country
+}
 
 function sessionFile() {
   return path.join(app.getPath('userData'), 'session.bin')
@@ -105,9 +115,10 @@ export function adoptToken(json: any) {
     access_token: json.access_token,
     refresh_token: json.refresh_token,
     account_id: json.account_id,
-    country: json.country,
+    country: json.country ?? state?.country,
     expiresAt: Date.now() + (json.expires_in ?? 0) * 1000 - 30_000 // 30s safety margin
   }
+  profileGen++
   persist(state.refresh_token, state.account_id)
 }
 
@@ -248,12 +259,28 @@ export async function updateProfile(profile_id: string, patch: ProfilePatch, pas
   const url = passToken
     ? `${CR.API}/accounts/v2/${encodeURIComponent(accountId())}/multiprofile/${encodeURIComponent(profile_id)}`
     : `${CR.API}/accounts/v1/me/multiprofile/${encodeURIComponent(profile_id)}`
-  return crFetch(url, {
+  const res = await crFetch<Profile>(url, {
     bearer: token,
     method: 'PATCH',
     headers: passToken ? { CrPassToken: passToken } : undefined,
     json: body
   })
+  cachedProfiles = null
+  profileGen++
+  if (patch.maturity_rating !== undefined || patch.extended_maturity_rating !== undefined) {
+    invalidateSeriesCaches()
+    // Crunchyroll embeds maturity claims in the active access token; refresh the token for the
+    // active profile so /accounts/v1/me/profile and feeds immediately reflect the updated restriction.
+    const isActive = !lastProfileCtx?.profileId || lastProfileCtx.profileId === profile_id
+    if (isActive && state?.refresh_token) {
+      try {
+        await refresh(state.refresh_token)
+      } catch {
+        /* keep successful PATCH result; multiprofile DB already has the new restriction */
+      }
+    }
+  }
+  return res
 }
 
 // Sets or updates a 4-digit Profile PIN (requires a password-validated CrPassToken).

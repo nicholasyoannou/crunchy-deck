@@ -125,3 +125,83 @@ export function getRatingOption(system: RatingSystemKey, code: string): RatingOp
   const opts = RATING_SYSTEMS[system].options
   return opts.find((o) => o.code === code) ?? opts[opts.length - 1]
 }
+
+export function isUnrestrictedCode(system: RatingSystemKey, code: string): boolean {
+  const opts = RATING_SYSTEMS[system].options
+  return opts[opts.length - 1].code.toUpperCase() === code.trim().toUpperCase()
+}
+
+export function ratingRank(raw: string | null | undefined, system: RatingSystemKey): number | null {
+  if (!raw) return null
+  const norm = raw.trim().toUpperCase().replace(/\s+/g, ' ')
+  if (!norm) return null
+  const opts = RATING_SYSTEMS[system].options
+  const direct = opts.findIndex((o) => o.code.toUpperCase() === norm || o.badge.toUpperCase() === norm)
+  if (direct !== -1) return direct
+  const stripped = norm.replace(/^TV-/, '').replace(/\+$/, '')
+  if (system === 'UN') {
+    if (stripped === 'ALL' || stripped === 'G' || stripped === 'Y' || stripped === 'U' || stripped === 'L' || stripped === '0') return 0
+    if (stripped === 'PG' || stripped === 'Y7' || stripped === 'Y7-FV' || stripped === '7' || stripped === '10' || norm === 'U/A 7+') return 1
+    if (stripped === '12' || norm === 'PG-13' || norm === 'U/A 13+') return 2
+    if (stripped === '13' || stripped === '14' || stripped === 'M') return 3
+    if (stripped === '15' || stripped === '16' || norm === 'MA 15+' || norm === 'U/A 16+') return 4
+    if (stripped === '18' || stripped === '19' || stripped === 'MA' || stripped === 'R' || stripped === 'NC-17' || stripped === 'A' || norm === 'R 18+' || stripped === 'MATURE') return 5
+  } else if (system === 'BR') {
+    if (stripped === 'L' || stripped === 'ALL' || stripped === 'G' || stripped === 'Y' || stripped === '0') return 0
+    if (stripped === '10' || stripped === 'PG' || stripped === 'Y7' || stripped === '7') return 1
+    if (stripped === '12' || norm === 'PG-13') return 2
+    if (stripped === '13' || stripped === '14') return 3
+    if (stripped === '15' || stripped === '16') return 4
+    if (stripped === '18' || stripped === '19' || stripped === 'MA' || stripped === 'R' || stripped === 'MATURE') return 5
+  } else if (system === 'IN') {
+    if (stripped === 'U' || stripped === 'ALL' || stripped === 'G' || stripped === 'Y' || stripped === '0') return 0
+    if (norm === 'U/A 7+' || stripped === '7' || stripped === 'PG' || stripped === 'Y7' || stripped === '10') return 1
+    if (norm === 'U/A 13+' || stripped === '12' || stripped === '13' || stripped === '14' || norm === 'PG-13') return 2
+    if (norm === 'U/A 16+' || stripped === '15' || stripped === '16') return 3
+    if (stripped === 'A' || stripped === '18' || stripped === '19' || stripped === 'MA' || stripped === 'R' || stripped === 'MATURE') return 4
+  } else if (system === 'AU') {
+    if (stripped === 'G' || stripped === 'ALL' || stripped === 'Y' || stripped === '0') return 0
+    if (stripped === 'PG' || stripped === 'Y7' || stripped === '7' || stripped === '10' || stripped === '12') return 1
+    if (stripped === 'M' || stripped === '13' || stripped === '14' || norm === 'PG-13') return 2
+    if (norm === 'MA 15+' || stripped === '15' || stripped === '16') return 3
+    if (norm === 'R 18+' || stripped === '18' || stripped === '19' || stripped === 'MA' || stripped === 'R' || stripped === 'MATURE') return 4
+  }
+  return null
+}
+
+export interface ContentRestrictionStatus {
+  restricted: boolean
+  contentRating: string | null
+  profileLimit: string
+}
+
+export function checkContentRestriction(
+  contentRating: string | null | undefined,
+  profileExtended?: ExtendedMaturityRating | null,
+  profileMature?: boolean,
+  country?: string | null
+): ContentRestrictionStatus {
+  const system = resolveRatingSystem(country)
+  const opts = RATING_SYSTEMS[system].options
+  const limitCode = activeRatingCode(system, profileExtended, profileMature)
+  const limitIdx = Math.max(0, opts.findIndex((o) => o.code === limitCode))
+  const profileLimit = opts[limitIdx]?.badge ?? limitCode
+  if (limitIdx >= opts.length - 1 || !contentRating) {
+    return { restricted: false, contentRating: contentRating ?? null, profileLimit }
+  }
+  const rank = ratingRank(contentRating, system)
+  return {
+    restricted: rank !== null && rank > limitIdx,
+    contentRating,
+    profileLimit
+  }
+}
+
+export function parseRestrictedError(msg: string | null | undefined): { contentRating: string; profileLimit: string } | null {
+  if (!msg || !msg.startsWith('CONTENT_RESTRICTED:')) return null
+  const parts = msg.slice('CONTENT_RESTRICTED:'.length).split(':')
+  return {
+    contentRating: parts[0] || 'Restricted',
+    profileLimit: parts.slice(1).join(':') || 'Restricted'
+  }
+}

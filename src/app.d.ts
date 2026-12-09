@@ -402,6 +402,7 @@ declare global {
     extendedMaturityRating?: ExtendedMaturityRating
     profileId?: string
     profileType?: string
+    country?: string
   }
   type SkipBlock = { start: number; end: number; type?: string }
   type CrProfile = {
