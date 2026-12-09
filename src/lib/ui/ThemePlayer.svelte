@@ -11,6 +11,9 @@
   let ended = $state(false)
   let shown = $state(true)
   let failed = $state(false)
+  // The open song's file, kept through the close fade: blanking it there made the fading <video> raise an error that
+  // could land on the next song's player.
+  let src = $state('')
   let hideTimer: ReturnType<typeof setTimeout> | undefined
 
   const fmt = (s: number) => {
@@ -28,7 +31,11 @@
 
   $effect(() => {
     if (!$themePlayer.open) return
-    failed = false
+    // Each song starts fresh: nothing (position, paused/ended, error) carries over from the last one.
+    src = $themePlayer.src
+    time = duration = 0
+    paused = true
+    ended = failed = false
     show()
     const onCmd = (e: Event) => {
       const cmd = (e as CustomEvent<string>).detail
@@ -45,6 +52,7 @@
     return () => {
       window.removeEventListener('cr:theme-cmd', onCmd)
       clearTimeout(hideTimer)
+      video?.pause() // silent while it fades out
     }
   })
 </script>
@@ -54,13 +62,14 @@
     <!-- svelte-ignore a11y_media_has_caption -->
     <video
       bind:this={video}
-      bind:currentTime={time}
-      bind:duration
-      bind:paused
-      bind:ended
-      src={$themePlayer.src}
+      {src}
       autoplay
       playsinline
+      ontimeupdate={(e) => (time = e.currentTarget.currentTime)}
+      ondurationchange={(e) => (duration = e.currentTarget.duration)}
+      onplay={() => (paused = ended = false)}
+      onpause={() => (paused = true)}
+      onended={() => (ended = true)}
       onerror={() => (failed = true)}
       onclick={() => window.dispatchEvent(new CustomEvent('cr:theme-cmd', { detail: 'toggle' }))}
       class="h-full w-full object-contain"
