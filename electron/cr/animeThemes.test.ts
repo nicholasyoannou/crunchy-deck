@@ -10,6 +10,7 @@ const s1 = {
   year: 2019,
   season: 'SPRING',
   title: { english: 'Demon Slayer: Kimetsu no Yaiba', romaji: 'Kimetsu no Yaiba' },
+  resources: { nodes: [{ site: 'MAL', externalId: 38000 }, { site: 'ANILIST', externalId: 101922 }] },
   animethemes: [
     { type: 'ED', sequence: 2, slug: 'ED2', song: song('from the edge', 'FictionJunction feat. LiSA'), animethemeentries: [{ episodes: '19', spoiler: true, nsfw: false, ...video('KimetsuNoYaiba-ED2') }] },
     {
@@ -43,6 +44,7 @@ describe('parseThemes', () => {
   it('groups the TV seasons oldest first and leaves out films', () => {
     const groups = parseThemes(raw)
     expect(groups.map((g) => g.title)).toEqual(['Demon Slayer: Kimetsu no Yaiba']) // season 3 has no playable video
+    expect(groups[0].anilistId).toBe(101922) // each season's own entry, for its karaoke lookup
   })
 
   it('makes one card per song: openings first, the first version that gives nothing away', () => {

@@ -309,8 +309,10 @@ declare global {
     episodes: string | null
     spoiler: boolean
     video: string
+    /** kara.moe's karaoke version (lyrics burned in), an MP4 on kara.moe/hardsubs */
+    karaoke: string | null
   }
-  type ThemeGroup = { title: string; year: number | null; themes: ThemeSong[] }
+  type ThemeGroup = { title: string; year: number | null; anilistId: number | null; themes: ThemeSong[] }
   type SeriesTrailer = {
     id: string
     site: 'youtube'

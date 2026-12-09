@@ -3,7 +3,8 @@
   import { themePlayer } from './themePlayer'
   import ButtonGlyph from './ButtonGlyph.svelte'
 
-  // Same look and buttons as the trailer player (electron/trailerUi.ts): A play/pause, Left/Right 10s, B close.
+  // Same look and buttons as the trailer player (electron/trailerUi.ts): A play/pause, Left/Right 10s, B close;
+  // Y swaps to the karaoke version (kara.moe) and back, carrying on from the same point.
   let video: HTMLVideoElement | undefined = $state()
   let time = $state(0)
   let duration = $state(0)
@@ -14,6 +15,8 @@
   // The open song's file, kept through the close fade: blanking it there made the fading <video> raise an error that
   // could land on the next song's player.
   let src = $state('')
+  let sing = $state(false) // playing the karaoke version
+  let resumeAt = 0 // where to pick up after swapping versions
   let hideTimer: ReturnType<typeof setTimeout> | undefined
 
   const fmt = (s: number) => {
@@ -33,6 +36,8 @@
     if (!$themePlayer.open) return
     // Each song starts fresh: nothing (position, paused/ended, error) carries over from the last one.
     src = $themePlayer.src
+    sing = false
+    resumeAt = 0
     time = duration = 0
     paused = true
     ended = failed = false
@@ -46,6 +51,12 @@
       }
       if (v && cmd === 'back') v.currentTime = Math.max(0, v.currentTime - 10)
       if (v && cmd === 'forward' && v.duration) v.currentTime = Math.min(v.duration - 0.5, v.currentTime + 10)
+      if (cmd === 'karaoke' && $themePlayer.karaoke) {
+        resumeAt = v?.currentTime ?? 0
+        sing = !sing
+        src = sing ? $themePlayer.karaoke : $themePlayer.src
+        failed = false
+      }
       show()
     }
     window.addEventListener('cr:theme-cmd', onCmd)
@@ -67,6 +78,10 @@
       playsinline
       ontimeupdate={(e) => (time = e.currentTarget.currentTime)}
       ondurationchange={(e) => (duration = e.currentTarget.duration)}
+      onloadedmetadata={(e) => {
+        if (resumeAt) e.currentTarget.currentTime = Math.min(resumeAt, e.currentTarget.duration - 0.5)
+        resumeAt = 0
+      }}
       onplay={() => (paused = ended = false)}
       onpause={() => (paused = true)}
       onended={() => (ended = true)}
@@ -79,7 +94,7 @@
       <div class="absolute inset-0 grid place-items-center text-center">
         <div>
           <p class="mb-1 font-bold text-white">This video couldn't be played</p>
-          <p class="text-sm text-white/55">AnimeThemes may be unreachable right now.</p>
+          <p class="text-sm text-white/55">{sing ? 'kara.moe' : 'AnimeThemes'} may be unreachable right now.</p>
         </div>
       </div>
     {/if}
@@ -90,7 +105,10 @@
         : 'opacity-0'}"
     >
       <div class="bg-gradient-to-b from-black/80 to-transparent px-10 pb-16 pt-7">
-        <div class="text-xs font-extrabold uppercase tracking-[0.1em] text-brand">{$themePlayer.eyebrow}</div>
+        <div class="flex items-center gap-2 text-xs font-extrabold uppercase tracking-[0.1em] text-brand">
+          {$themePlayer.eyebrow}
+          {#if sing}<span id="theme-karaoke-badge" class="rounded bg-brand px-1.5 py-px text-[10px] text-black">Karaoke</span>{/if}
+        </div>
         <div class="mt-1 text-2xl font-extrabold text-white">{$themePlayer.title}</div>
         {#if $themePlayer.subtitle}<div class="mt-0.5 text-sm font-semibold text-white/65">{$themePlayer.subtitle}</div>{/if}
       </div>
@@ -105,6 +123,9 @@
         <div class="mt-3.5 flex items-center gap-6 text-sm font-semibold text-white/70">
           <span class="inline-flex items-center gap-2"><ButtonGlyph button="a" size="xs" />{ended ? 'Replay' : paused ? 'Play' : 'Pause'}</span>
           <span>◀ ▶ 10s</span>
+          {#if $themePlayer.karaoke}
+            <span class="inline-flex items-center gap-2"><ButtonGlyph button="y" size="xs" />{sing ? 'Original' : 'Karaoke'}</span>
+          {/if}
           <span class="inline-flex items-center gap-2"><ButtonGlyph button="b" size="xs" />Close</span>
         </div>
       </div>

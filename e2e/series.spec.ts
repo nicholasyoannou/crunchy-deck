@@ -60,8 +60,8 @@ async function open(page: Page) {
                 title: 'A Made-Up Show',
                 year: 2023,
                 themes: [
-                  { slug: 'OP1', type: 'OP', sequence: 1, title: 'Yuusha', artists: ['YOASOBI'], episodes: '1-16', spoiler: false, video: 'https://v.animethemes.moe/Test-OP1.webm' },
-                  { slug: 'ED2', type: 'ED', sequence: 2, title: 'Late', artists: ['milet'], episodes: '28', spoiler: true, video: 'https://v.animethemes.moe/Test-ED2.webm' }
+                  { slug: 'OP1', type: 'OP', sequence: 1, title: 'Yuusha', artists: ['YOASOBI'], episodes: '1-16', spoiler: false, video: 'https://v.animethemes.moe/Test-OP1.webm', karaoke: 'https://kara.moe/hardsubs/Test-OP1.mp4' },
+                  { slug: 'ED2', type: 'ED', sequence: 2, title: 'Late', artists: ['milet'], episodes: '28', spoiler: true, video: 'https://v.animethemes.moe/Test-ED2.webm', karaoke: null }
                 ]
               }
             ])
@@ -157,7 +157,7 @@ test('the trailer plays fullscreen with the controller forwarded to it, and B gi
 })
 
 test('Series info is its own page: details, trailers per season, and openings and endings that play fullscreen', async ({ page }) => {
-  await page.route('**/*.webm', (r) => r.abort()) // never reach the real AnimeThemes in a test
+  await page.route('**/*.{webm,mp4}', (r) => r.abort()) // never reach the real AnimeThemes or kara.moe in a test
   await open(page)
   await page.locator('#hero-more').focus()
   await page.keyboard.press('Enter')
@@ -171,7 +171,10 @@ test('Series info is its own page: details, trailers per season, and openings an
   await expect(page.locator('#info-trailer-0')).toContainText('Season 1 trailer')
   await expect(page.locator('#info-trailer-1')).toContainText('Season 2 trailer')
   await expect(page.locator('#info-theme-0-0')).toContainText('Yuusha')
+  await expect(page.locator('#info-theme-0-0')).toContainText('Karaoke')
   await expect(page.locator('#info-theme-0-1')).toContainText('Spoiler') // spoiler-free mode is off
+  await expect(page.locator('#info-theme-0-1')).not.toContainText('Karaoke')
+  await expect(page.locator('#series-info')).toContainText('karaoke from kara.moe')
   expect(await page.evaluate(() => (window as any).__calls)).toContain('themes:154587')
 
   await page.locator('#info-theme-0-0').focus()
@@ -185,6 +188,17 @@ test('Series info is its own page: details, trailers per season, and openings an
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Enter')
   await expect.poll(() => cmds).toEqual(['forward', 'toggle'])
+
+  // Y swaps to the karaoke version and back.
+  const video = page.locator('#theme-player video')
+  await expect(page.locator('#theme-player')).toContainText('Karaoke')
+  await press(page, 3) // Y
+  await expect(video).toHaveAttribute('src', 'https://kara.moe/hardsubs/Test-OP1.mp4')
+  await expect(page.locator('#theme-karaoke-badge')).toBeVisible()
+  await expect(page.locator('#theme-player')).toContainText('Original')
+  await page.keyboard.press('y')
+  await expect(video).toHaveAttribute('src', 'https://v.animethemes.moe/Test-OP1.webm')
+  await expect(page.locator('#theme-karaoke-badge')).toHaveCount(0)
   await page.keyboard.press('Backspace')
   await expect(page.locator('#theme-player')).toHaveCount(0)
   await expect(page.locator('#info-theme-0-0')).toBeFocused()

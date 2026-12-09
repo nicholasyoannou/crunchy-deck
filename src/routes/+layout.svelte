@@ -21,7 +21,7 @@
   import EpisodeOptionsDrawer from '$lib/ui/EpisodeOptionsDrawer.svelte'
   import TrailerOverlay from '$lib/ui/TrailerOverlay.svelte'
   import ThemePlayer from '$lib/ui/ThemePlayer.svelte'
-  import { themePlayer } from '$lib/ui/themePlayer'
+  import { themePlayer, isThemePlayerOpen } from '$lib/ui/themePlayer'
   import UpdateBanner from '$lib/ui/UpdateBanner.svelte'
   import DownloadBanner from '$lib/ui/DownloadBanner.svelte'
   import ModuleConsent from '$lib/ui/ModuleConsent.svelte'
@@ -67,7 +67,7 @@
     const onKey = (e: KeyboardEvent) => {
       const a = document.activeElement
       const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')
-      let cmd: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'cancel' | 'options' | null = null
+      let cmd: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'cancel' | 'options' | 'karaoke' | null = null
       if (e.key === 'ArrowUp') cmd = 'up'
       else if (e.key === 'ArrowDown') cmd = 'down'
       else if (e.key === 'ArrowLeft') cmd = typing ? null : 'left'
@@ -75,6 +75,7 @@
       else if (e.key === 'Enter') cmd = typing ? null : 'confirm'
       else if (e.key === 'Backspace' || e.key === 'Escape') cmd = typing ? null : 'cancel'
       else if (e.key === 'ContextMenu' || e.key === 'm' || e.key === 'M') cmd = typing ? null : 'options'
+      else if ((e.key === 'y' || e.key === 'Y') && isThemePlayerOpen()) cmd = 'karaoke'
       if (!cmd) return
       e.preventDefault()
       dispatchCommand(cmd)

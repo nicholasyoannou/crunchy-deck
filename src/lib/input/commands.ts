@@ -107,7 +107,7 @@ export function dispatchCommand(cmd: NavCommand) {
   if (isThemePlayerOpen()) {
     if (cmd === 'cancel' || cmd === 'menu') closeThemePlayer()
     else {
-      const map: Partial<Record<NavCommand, string>> = { confirm: 'toggle', left: 'back', prev: 'back', right: 'forward', next: 'forward' }
+      const map: Partial<Record<NavCommand, string>> = { confirm: 'toggle', left: 'back', prev: 'back', right: 'forward', next: 'forward', karaoke: 'karaoke' }
       window.dispatchEvent(new CustomEvent('cr:theme-cmd', { detail: map[cmd] ?? 'show' }))
     }
     return

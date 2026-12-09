@@ -5,13 +5,14 @@ import { writable, get } from 'svelte/store'
 export interface ThemePlayerState {
   open: boolean
   src: string
+  karaoke: string | null // the same song with its lyrics on screen (kara.moe), switched to with Y
   eyebrow: string // "Opening 1"
   title: string // the song
   subtitle: string // artists · episodes
   returnFocusId: string | null
 }
 
-const CLOSED: ThemePlayerState = { open: false, src: '', eyebrow: '', title: '', subtitle: '', returnFocusId: null }
+const CLOSED: ThemePlayerState = { open: false, src: '', karaoke: null, eyebrow: '', title: '', subtitle: '', returnFocusId: null }
 
 export const themePlayer = writable<ThemePlayerState>(CLOSED)
 

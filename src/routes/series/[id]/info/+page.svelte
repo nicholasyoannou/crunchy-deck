@@ -95,6 +95,7 @@
   function playTheme(t: ThemeSong, focusId: string) {
     openThemePlayer({
       src: t.video,
+      karaoke: t.karaoke,
       eyebrow: themeLabel(t),
       title: t.title,
       subtitle: [t.artists.join(', '), t.episodes ? `Episodes ${t.episodes.replace(/-/g, '–')}` : ''].filter(Boolean).join(' · '),
@@ -208,6 +209,7 @@
                     <div class="flex items-center gap-2 text-[11px] font-extrabold uppercase tracking-[0.1em] text-brand">
                       {themeLabel(t)}
                       {#if t.spoiler}<span class="rounded bg-amber-400/15 px-1.5 py-px text-[10px] text-amber-300">Spoiler</span>{/if}
+                      {#if t.karaoke}<span class="ml-auto rounded bg-white/10 px-1.5 py-px text-[10px] text-white/70">Karaoke</span>{/if}
                     </div>
                     <div class="mt-1 line-clamp-1 text-base font-extrabold text-white">{t.title || 'Untitled'}</div>
                     <div class="line-clamp-1 text-xs font-semibold text-white/60">{t.artists.join(', ')}</div>
@@ -217,7 +219,9 @@
               {/each}
             </div>
           {/each}
-          <p class="mt-6 text-xs text-white/30">Openings and endings from AnimeThemes.moe</p>
+          <p class="mt-6 text-xs text-white/30">
+            Openings and endings from AnimeThemes.moe{#if shownGroups.some((g) => g.themes.some((t) => t.karaoke))}, karaoke from kara.moe{/if}
+          </p>
         {/if}
       {/if}
     </div>

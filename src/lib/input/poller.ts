@@ -4,6 +4,7 @@ import { RepeatTimer } from './repeat'
 import { setInputType } from './inputType'
 import { dispatchCommand } from './commands'
 import { isTrailerOpen } from '$lib/ui/trailerOverlay'
+import { isThemePlayerOpen } from '$lib/ui/themePlayer'
 
 function createPadState(id: string) {
   return {
@@ -61,6 +62,7 @@ export function startGamepadPoller() {
               if (i === 4) cmd = 'prev'
               else if (i === 5) cmd = 'next'
             }
+            if (i === 3 && isThemePlayerOpen()) cmd = 'karaoke' // Y, whatever it's bound to elsewhere
             if (cmd) dispatch(cmd)
             const inTrailer = isTrailerOpen()
             if (isDirection(cmd)) {
