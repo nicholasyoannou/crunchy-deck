@@ -157,6 +157,7 @@ test('the trailer plays fullscreen with the controller forwarded to it, and B gi
 })
 
 test('Series info is its own page: details, trailers per season, and openings and endings that play fullscreen', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 520 }) // short enough that the trailers start below the fold
   await page.route('**/*.{webm,mp4}', (r) => r.abort()) // never reach the real AnimeThemes or kara.moe in a test
   await open(page)
   await page.locator('#hero-more').focus()
@@ -166,6 +167,18 @@ test('Series info is its own page: details, trailers per season, and openings an
 
   await expect(page).toHaveURL(/\/series\/S1\/info$/)
   await expect(page.locator('#series-info h1')).toHaveText('A Made-Up Show')
+  // It opens at the top (title and description), not scrolled down to the first trailer; Down goes there, Up comes back.
+  const scrolled = () => page.locator('#series-info').evaluate((e) => e.scrollTop)
+  await expect(page.locator('#info-trailer-0')).toBeVisible()
+  await page.waitForTimeout(400)
+  expect(await scrolled()).toBe(0)
+  await expect(page.locator('#info-top')).toBeFocused()
+  await press(page, 13) // Down
+  await expect(page.locator('#info-trailer-0')).toBeFocused()
+  await expect.poll(scrolled).toBeGreaterThan(0)
+  await press(page, 12) // Up
+  await expect(page.locator('#info-top')).toBeFocused()
+  await expect.poll(scrolled).toBe(0)
   await expect(page.locator('#series-info')).toContainText('14+')
   await expect(page.locator('#series-info')).toContainText('Violence · Fear')
   await expect(page.locator('#info-trailer-0')).toContainText('Season 1 trailer')

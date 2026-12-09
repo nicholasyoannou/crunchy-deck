@@ -124,44 +124,48 @@
     </div>
 
     <div class="relative px-10 pb-16 pt-8">
-      <div class="mb-1 text-xs font-extrabold uppercase tracking-[0.12em] text-brand">Series info</div>
-      {#if info}
-        <h1 class="max-w-4xl text-4xl font-black leading-tight drop-shadow-lg">{info.title}</h1>
+      <!-- The details are the page's first stop, so it opens at the top; Down goes on to the trailers and Up from
+           them snaps back up here (to the first card, not whichever is nearest its middle). Nothing to press, so no focus ring. -->
+      <div id="info-top" data-focusable data-scroll-top data-down="#series-info button[data-focusable]" tabindex="-1" class="outline-none">
+        <div class="mb-1 text-xs font-extrabold uppercase tracking-[0.12em] text-brand">Series info</div>
+        {#if info}
+          <h1 class="max-w-4xl text-4xl font-black leading-tight drop-shadow-lg">{info.title}</h1>
 
-        {#if info.maturityRating || info.contentDescriptors?.length}
-          <div class="mt-3 flex flex-wrap items-center gap-3">
-            {#if info.maturityRating}
-              <span class="rounded-md bg-white px-2.5 py-0.5 text-sm font-black text-black">{info.maturityRating}</span>
-            {/if}
-            {#if info.contentDescriptors?.length}
-              <span class="text-sm font-semibold text-white/70">{info.contentDescriptors.join(' · ')}</span>
-            {/if}
+          {#if info.maturityRating || info.contentDescriptors?.length}
+            <div class="mt-3 flex flex-wrap items-center gap-3">
+              {#if info.maturityRating}
+                <span class="rounded-md bg-white px-2.5 py-0.5 text-sm font-black text-black">{info.maturityRating}</span>
+              {/if}
+              {#if info.contentDescriptors?.length}
+                <span class="text-sm font-semibold text-white/70">{info.contentDescriptors.join(' · ')}</span>
+              {/if}
+            </div>
+          {/if}
+
+          <div class="mt-3 flex max-w-4xl flex-wrap gap-2 text-xs font-bold">
+            {#if info.seasonCount}<span class="rounded-md bg-white/10 px-2.5 py-1">{info.seasonCount} {info.seasonCount === 1 ? 'Season' : 'Seasons'}</span>{/if}
+            {#if info.episodeCount}<span class="rounded-md bg-white/10 px-2.5 py-1">{info.episodeCount} {info.episodeCount === 1 ? 'Episode' : 'Episodes'}</span>{/if}
+            {#if info.publisher}<span class="rounded-md bg-white/10 px-2.5 py-1">{info.publisher}</span>{/if}
+            {#each info.genres ?? [] as g}<span class="rounded-md bg-white/[0.06] px-2.5 py-1 capitalize text-white/75">{g.replace(/[-_]/g, ' ')}</span>{/each}
           </div>
-        {/if}
 
-        <div class="mt-3 flex max-w-4xl flex-wrap gap-2 text-xs font-bold">
-          {#if info.seasonCount}<span class="rounded-md bg-white/10 px-2.5 py-1">{info.seasonCount} {info.seasonCount === 1 ? 'Season' : 'Seasons'}</span>{/if}
-          {#if info.episodeCount}<span class="rounded-md bg-white/10 px-2.5 py-1">{info.episodeCount} {info.episodeCount === 1 ? 'Episode' : 'Episodes'}</span>{/if}
-          {#if info.publisher}<span class="rounded-md bg-white/10 px-2.5 py-1">{info.publisher}</span>{/if}
-          {#each info.genres ?? [] as g}<span class="rounded-md bg-white/[0.06] px-2.5 py-1 capitalize text-white/75">{g.replace(/[-_]/g, ' ')}</span>{/each}
-        </div>
+          {#if info.description}
+            <p class="mt-5 max-w-3xl whitespace-pre-line text-[15px] leading-relaxed text-white/85">{info.description}</p>
+          {/if}
 
-        {#if info.description}
-          <p class="mt-5 max-w-3xl whitespace-pre-line text-[15px] leading-relaxed text-white/85">{info.description}</p>
+          {#if audio.length || subtitles.length}
+            <dl class="mt-4 max-w-3xl space-y-1 text-sm">
+              {#if audio.length}<div class="flex gap-3"><dt class="w-20 shrink-0 font-bold text-white/45">Audio</dt><dd class="text-white/75">{audio.join(', ')}</dd></div>{/if}
+              {#if subtitles.length}<div class="flex gap-3"><dt class="w-20 shrink-0 font-bold text-white/45">Subtitles</dt><dd class="text-white/75">{subtitles.join(', ')}</dd></div>{/if}
+            </dl>
+          {/if}
+          {#if info.availabilityNotes}<p class="mt-3 max-w-3xl text-xs text-white/45">{info.availabilityNotes}</p>{/if}
+        {:else}
+          <div class="shimmer h-10 w-[28rem] max-w-full rounded"></div>
+          <div class="shimmer mt-4 h-4 w-[36rem] max-w-full rounded"></div>
+          <div class="shimmer mt-2 h-4 w-[30rem] max-w-full rounded"></div>
         {/if}
-
-        {#if audio.length || subtitles.length}
-          <dl class="mt-4 max-w-3xl space-y-1 text-sm">
-            {#if audio.length}<div class="flex gap-3"><dt class="w-20 shrink-0 font-bold text-white/45">Audio</dt><dd class="text-white/75">{audio.join(', ')}</dd></div>{/if}
-            {#if subtitles.length}<div class="flex gap-3"><dt class="w-20 shrink-0 font-bold text-white/45">Subtitles</dt><dd class="text-white/75">{subtitles.join(', ')}</dd></div>{/if}
-          </dl>
-        {/if}
-        {#if info.availabilityNotes}<p class="mt-3 max-w-3xl text-xs text-white/45">{info.availabilityNotes}</p>{/if}
-      {:else}
-        <div class="shimmer h-10 w-[28rem] max-w-full rounded"></div>
-        <div class="shimmer mt-4 h-4 w-[36rem] max-w-full rounded"></div>
-        <div class="shimmer mt-2 h-4 w-[30rem] max-w-full rounded"></div>
-      {/if}
+      </div>
 
       <!-- Trailers: one per season. -->
       {#if trailers === null || trailers.length > 0}
