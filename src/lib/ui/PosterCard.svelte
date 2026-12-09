@@ -38,10 +38,10 @@
   data-focus-self
   title={item.title}
   onclick={() => {
+    // An episode card (Continue watching, History) plays that episode, from where it was left.
+    if (item.episodeId && !href) return goto(`/watch/${item.episodeId}${item.resumeAt ? `?t=${item.resumeAt}` : ''}`)
     setHint({ id: item.id, title: item.title, poster: item.poster ?? item.background, isPremium: !!item.isPremium })
-    // An episode card opens the series on that season and episode.
-    const at = isEpisode && item.seasonNumber != null ? `?season=${item.seasonNumber}${item.episodeNumber != null ? `&episode=${item.episodeNumber}` : ''}` : ''
-    goto(href ?? `/series/${item.id}${at}`)
+    goto(href ?? `/series/${item.id}`)
   }}
   class={`group relative shrink-0 overflow-hidden rounded-card bg-surface-2 outline-none transition-[transform,box-shadow] duration-150 ease-out select:scale-105 select:shadow-[0_0_0_3px_#F47521,0_14px_34px_rgba(0,0,0,0.65)] ${size}`}
 >

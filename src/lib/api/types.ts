@@ -10,6 +10,8 @@ export interface CrItem {
   poster?: string
   duration?: number // minutes
   playhead?: number // minutes
+  episodeId?: string // episode cards: the episode itself (`id` is its series)
+  resumeAt?: number // episode cards: seconds to resume from (0 once fully watched)
   episodeNumber?: number
   seasonNumber?: number
   isNew?: boolean

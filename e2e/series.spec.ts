@@ -66,10 +66,34 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
               }
             ])
           },
+          // A watched-in-progress episode card (History uses the same card as Continue watching).
+          history: () =>
+            ok([
+              {
+                panel: {
+                  type: 'episode',
+                  id: 's2-e2',
+                  title: 'Second of s2',
+                  episode_metadata: { series_id: 'S1', series_title: 'A Made-Up Show', season_number: 2, episode_number: 2, duration_ms: 1_440_000 }
+                },
+                playhead: 754,
+                fully_watched: false
+              }
+            ]),
           episodes: (seasonId: string) =>
             ok(
               ['First', 'Second'].map((t, i) => ({ id: `${seasonId}-e${i + 1}`, title: `${t} of ${seasonId}`, episode_number: i + 1, season_number: seasonId === 's1' ? 1 : 2 }))
             )
+        }),
+        // Just enough for the player to know what's playing (the video itself fails to load in a test).
+        player: fallback({
+          stream: (id: string) => {
+            w.__calls.push(`stream:${id}`)
+            return ok({
+              accessToken: '', contentId: id, videoToken: '', licenseUrl: '', manifestUrl: 'https://example.invalid/m.mpd', hardSubs: {}, versions: [],
+              meta: { title: 'Second of s2', seriesId: 'S1', seriesTitle: 'A Made-Up Show', seasonNumber: 2, episodeNumber: 2, durationMs: 1_440_000, maturityRating: null }
+            })
+          }
         }),
         trackers: fallback({
           resolveSeries: () =>
@@ -134,9 +158,38 @@ test('L1/R1 switch seasons, and Watch trailer follows the selected season', asyn
   expect(await page.evaluate(() => (window as any).__calls)).toEqual(['season:A Made-Up Show|A Made-Up Show Season 2|2'])
 })
 
-test('an episode card (Continue watching) opens the series on its season, with that episode selected', async ({ page }) => {
-  await open(page, '/series/S1?season=2&episode=2', '#ep-1')
+test('an episode card plays that episode where it was left; Back returns to the card, View opens its series on that season', async ({ page }) => {
+  const streams = () => page.evaluate(() => (window as any).__calls.filter((c: string) => c.startsWith('stream:')).length)
+  await open(page, '/history', '#hist-0')
+  await page.keyboard.press('Enter') // A
+  await expect(page).toHaveURL(/\/watch\/s2-e2\?t=754$/)
+  await expect.poll(streams).toBe(1)
+  await press(page, 1) // B: back where it was
+  await expect(page).toHaveURL(/\/history$/)
+
+  await expect(page.locator('#hist-0')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect.poll(streams).toBe(2)
+  await press(page, 8) // View (⧉): the show's series page, on the season of what's playing
+  await expect(page).toHaveURL(/\/series\/S1$/)
+  await expect(page.locator('#ep-1')).toBeFocused({ timeout: 15_000 })
   await expect(page.locator('#ep-1')).toContainText('Second of s2')
+  await expect(page.locator('#season-1')).toHaveClass(/bg-brand/)
+  await press(page, 1) // B: the player was replaced, so back to History
+  await expect(page).toHaveURL(/\/history$/)
+})
+
+test('Back from an episode played on the series page reopens it on that season, with the episode selected', async ({ page }) => {
+  await open(page)
+  await press(page, 5) // R1: Season 2
+  await expect(page.locator('#ep-1')).toContainText('Second of s2')
+  await page.locator('#ep-1').focus()
+  await page.keyboard.press('Enter')
+  await expect(page).toHaveURL(/\/watch\/s2-e2/)
+  await expect.poll(() => page.evaluate(() => (window as any).__calls)).toContain('stream:s2-e2')
+  await press(page, 1) // B
+  await expect(page).toHaveURL(/\/series\/S1$/)
+  await expect(page.locator('#ep-1')).toBeFocused({ timeout: 15_000 })
   await expect(page.locator('#season-1')).toHaveClass(/bg-brand/)
 })
 

@@ -115,10 +115,14 @@ function mapItem(raw: any): CrItem | null {
     let duration: number | undefined
     let episodeNumber: number | undefined
     let seasonNumber: number | undefined
+    let episodeId: string | undefined
+    let resumeAt: number | undefined
     let isPremium = false
 
     if (type === 'episode') {
       const em = item.episode_metadata
+      episodeId = item.id
+      resumeAt = raw.fully_watched ? 0 : Math.floor(raw.playhead ?? 0)
       id = em.series_id
       title = em.series_title
       duration = Math.round(em.duration_ms / 60000)
@@ -149,6 +153,8 @@ function mapItem(raw: any): CrItem | null {
       poster,
       duration,
       playhead,
+      episodeId,
+      resumeAt,
       episodeNumber,
       seasonNumber,
       isNew,

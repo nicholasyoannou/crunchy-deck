@@ -285,6 +285,8 @@ export function dispatchCommand(cmd: NavCommand) {
       break
     }
     case 'search':
+      // View (⧉) in the player opens the show's series page instead (routes/watch/[id]).
+      if (location.pathname.startsWith('/watch/') && !window.dispatchEvent(new CustomEvent('cr:player-series', { cancelable: true }))) break
       window.dispatchEvent(new CustomEvent('cr:search'))
       break
   }

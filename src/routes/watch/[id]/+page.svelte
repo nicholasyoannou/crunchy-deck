@@ -2,7 +2,7 @@
   import { onMount, onDestroy } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, afterNavigate } from '$app/navigation'
   import { authGuard } from '$lib/api/guard'
   import { prefs } from '$lib/api/prefsStore'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
@@ -10,6 +10,7 @@
   import { resolveQualityHeight } from '$lib/playback/quality'
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree } from '$lib/playback/spoilerFree'
+  import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
   import shaka from 'shaka-player/dist/shaka-player.compiled.js'
 
@@ -183,6 +184,26 @@
 
   function back() {
     history.back()
+  }
+
+  // Whatever the series page opens next (Back, or View below) starts on the season of what's playing, with it selected.
+  $effect(() => {
+    const m = s?.meta
+    if (m?.seriesId) setSeriesReturn({ seriesId: m.seriesId, season: m.seasonNumber, episode: m.episodeNumber })
+  })
+  // View (⧉, input/commands.ts): leave the player for this show's series page. Back to it if that's where the player was
+  // opened from, else in the player's place, so Back from the series page never lands in the player again.
+  let openedFrom = ''
+  afterNavigate(({ from }) => {
+    if (from && from.route.id !== '/watch/[id]') openedFrom = from.url.pathname // not Next/Previous episode
+  })
+  function onSeriesPage(e: Event) {
+    const id = s?.meta.seriesId
+    if (!id) return // not loaded: View keeps its usual meaning (search)
+    e.preventDefault()
+    const url = `/series/${encodeURIComponent(id)}`
+    if (openedFrom === url) history.back()
+    else void goto(url, { replaceState: true })
   }
 
   // ---- age rating intro --------------------------------------------------
@@ -594,7 +615,9 @@
     window.addEventListener('cr:seek', onSeekEvent)
     window.addEventListener('cr:closemenu', onCloseMenu)
     window.addEventListener('cr:episode-step', onEpisodeStep)
+    window.addEventListener('cr:player-series', onSeriesPage)
     return () => {
+      window.removeEventListener('cr:player-series', onSeriesPage)
       window.removeEventListener('cr:seek', onSeekEvent)
       window.removeEventListener('cr:closemenu', onCloseMenu)
       window.removeEventListener('cr:episode-step', onEpisodeStep)

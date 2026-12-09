@@ -6,6 +6,7 @@
   import { downloads, refreshDownloads, downloadSeriesKey, episodeFromDownload } from '$lib/downloads/store'
   import { authGuard } from '$lib/api/guard'
   import { takeHint, type SeriesHint } from '$lib/api/seriesHint'
+  import { takeSeriesReturn } from '$lib/playback/seriesReturn'
   import type { CrSeriesInfo, CrSeason, CrEpisode, CrUpNext } from '$lib/api/types'
   import SeriesHero from '$lib/ui/SeriesHero.svelte'
   import EpisodeGrid from '$lib/ui/EpisodeGrid.svelte'
@@ -15,6 +16,7 @@
 
   const startId = $page.params.id ?? ''
   let hint: SeriesHint | null = $state(takeHint(startId))
+  const spot = takeSeriesReturn(startId) // back from the player: what was playing
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let info: CrSeriesInfo | null = $state(null)
   let seasons: CrSeason[] = $state([])
@@ -203,12 +205,11 @@
     window.cr.api.watchlistCheck(startId).then((r) => {
       if (r.ok) inWatchlist = r.data
     })
-    // From an episode card (Continue watching, History): open on its season, with that episode selected.
-    const q = $page.url.searchParams
-    const want = q.has('season') ? seasons.findIndex((s) => s.number === Number(q.get('season'))) : -1
+    // Back from the player: open on the season of what was playing, with that episode selected.
+    const want = spot ? seasons.findIndex((s) => s.number === spot.season) : -1
     if (want > 0) selected = want
     if (seasons[selected]) await loadEps(seasons[selected].id)
-    const ep = q.has('episode') ? episodes.findIndex((e) => e.episodeNumber === Number(q.get('episode'))) : -1
+    const ep = spot?.episode != null ? episodes.findIndex((e) => e.episodeNumber === spot.episode) : -1
     requestAnimationFrame(() => (document.getElementById(`ep-${ep}`) ?? document.querySelector<HTMLElement>('[data-focusable]'))?.focus())
   })
 </script>

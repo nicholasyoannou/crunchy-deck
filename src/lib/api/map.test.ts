@@ -30,6 +30,8 @@ describe('mapItems', () => {
   it('maps an episode item using series metadata + playhead minutes', () => {
     const [m] = mapItems([episodeItem])
     expect(m).toMatchObject({ id: 'S9', display: 'episode', title: 'One Piece', background: 'thumb.jpg', duration: 24, playhead: 10 })
+    expect(m).toMatchObject({ episodeId: 'E1', resumeAt: 600 }) // what the card plays, from the exact second
+    expect(mapItems([{ ...episodeItem, fully_watched: true }])[0].resumeAt).toBe(0)
   })
 
   it('falls back to a placeholder when image nesting is missing (no throw)', () => {
