@@ -115,10 +115,14 @@ function mapItem(raw: any): CrItem | null {
     let duration: number | undefined
     let episodeNumber: number | undefined
     let seasonNumber: number | undefined
+    let episodeId: string | undefined
+    let resumeAt: number | undefined
     let isPremium = false
 
     if (type === 'episode') {
       const em = item.episode_metadata
+      episodeId = item.id
+      resumeAt = raw.fully_watched ? 0 : Math.floor(raw.playhead ?? 0)
       id = em.series_id
       title = em.series_title
       duration = Math.round(em.duration_ms / 60000)
@@ -149,6 +153,8 @@ function mapItem(raw: any): CrItem | null {
       poster,
       duration,
       playhead,
+      episodeId,
+      resumeAt,
       episodeNumber,
       seasonNumber,
       isNew,
@@ -164,13 +170,46 @@ export function mapItems(items: any[]): CrItem[] {
   return items.map(mapItem).filter((x): x is CrItem => x !== null)
 }
 
+function stringList(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  return [...new Set(v.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))]
+}
+
+function fmtMaturityRating(m: any): string | null {
+  const r = m?.extended_maturity_rating?.rating ?? (Array.isArray(m?.maturity_ratings) ? m.maturity_ratings[0] : null)
+  if (!r) return null
+  const s = String(r).replace(/^[A-Za-z]+-/, '').trim()
+  if (!s) return null
+  return /^\d+$/.test(s) ? `${s}+` : s
+}
+
 export function mapSeriesInfo(s: any): CrSeriesInfo | null {
   if (!s) return null
+  const meta = s.series_metadata ?? s.movie_metadata ?? {}
+  const audioLocales = stringList(meta.audio_locales ?? s.audio_locales)
+  const subtitleLocales = stringList(meta.subtitle_locales ?? s.subtitle_locales)
+  const genres = stringList(meta.tenant_categories ?? s.tenant_categories)
+  const contentDescriptors = stringList(meta.content_descriptors ?? s.content_descriptors)
+  const publisherRaw = s.content_provider ?? meta.content_provider
+  const publisher = typeof publisherRaw === 'string' && publisherRaw.trim() ? publisherRaw.trim() : null
+  const availRaw = meta.availability_notes ?? s.availability_notes
+  const availabilityNotes = typeof availRaw === 'string' && availRaw.trim() ? availRaw.trim() : null
+  const seasonCount = typeof meta.season_count === 'number' ? meta.season_count : typeof s.season_count === 'number' ? s.season_count : undefined
+  const episodeCount = typeof meta.episode_count === 'number' ? meta.episode_count : typeof s.episode_count === 'number' ? s.episode_count : undefined
   return {
     id: s.id,
     title: s.title ?? '',
     description: s.description ?? '',
-    background: safe(() => s.images.poster_wide[0][4].source, placeholder(s.id))
+    background: safe(() => s.images.poster_wide[0][4].source, placeholder(s.id)),
+    audioLocales,
+    subtitleLocales,
+    genres,
+    maturityRating: fmtMaturityRating(meta) ?? fmtMaturityRating(s),
+    contentDescriptors,
+    publisher,
+    seasonCount,
+    episodeCount,
+    availabilityNotes
   }
 }
 

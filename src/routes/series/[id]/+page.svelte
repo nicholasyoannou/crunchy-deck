@@ -6,13 +6,17 @@
   import { downloads, refreshDownloads, downloadSeriesKey, episodeFromDownload } from '$lib/downloads/store'
   import { authGuard } from '$lib/api/guard'
   import { takeHint, type SeriesHint } from '$lib/api/seriesHint'
+  import { takeSeriesReturn } from '$lib/playback/seriesReturn'
   import type { CrSeriesInfo, CrSeason, CrEpisode, CrUpNext } from '$lib/api/types'
   import SeriesHero from '$lib/ui/SeriesHero.svelte'
   import EpisodeGrid from '$lib/ui/EpisodeGrid.svelte'
   import { openEpisodeOptions, openSeriesOptions } from '$lib/ui/episodeOptions'
+  import { prefs, loadPrefs } from '$lib/api/prefsStore'
+  import { checkContentRestriction } from '$lib/data/contentRatings'
 
   const startId = $page.params.id ?? ''
   let hint: SeriesHint | null = $state(takeHint(startId))
+  const spot = takeSeriesReturn(startId) // back from the player: what was playing
   let phase: 'loading' | 'ready' | 'error' = $state('loading')
   let info: CrSeriesInfo | null = $state(null)
   let seasons: CrSeason[] = $state([])
@@ -23,6 +27,12 @@
   let inWatchlist: boolean | null = $state(null)
   let wlBusy = false
   let error = $state('')
+
+  const restriction = $derived.by(() => {
+    if (!info?.maturityRating || !$prefs) return null
+    const res = checkContentRestriction(info.maturityRating, $prefs.extendedMaturityRating, $prefs.matureContent, $prefs.country)
+    return res.restricted ? res : null
+  })
 
   // ?downloaded (Downloads › a series): only what is saved on the device, so the page works offline.
   const downloadedView = $page.url.searchParams.has('downloaded')
@@ -94,11 +104,43 @@
     epsLoading = false
   }
 
+  // Trailers for the options drawer, looked up ahead of time (the series trailer on load, a later season's own when
+  // its chip is picked) so the drawer shows Watch trailer from the start or not at all.
+  let seriesTrailer = $state<SeriesTrailer | null>(null)
+  let seasonTrailers = $state<Record<string, SeriesTrailer | null>>({})
+  let askedSeriesTrailer = false
+  const askedTrailers = new Set<string>()
+  $effect(() => {
+    const title = info?.title
+    if (!title || downloadedView || askedSeriesTrailer || !window.cr.trackers) return
+    askedSeriesTrailer = true
+    void window.cr.trackers.resolveSeries(startId, title).then((r) => (seriesTrailer = r.ok ? r.data.trailer : null))
+  })
+  $effect(() => {
+    const s = seasons[selected]
+    const title = info?.title
+    if (!s || selected === 0 || !title || downloadedView || askedTrailers.has(s.id) || !window.cr.trailer?.season) return
+    askedTrailers.add(s.id)
+    void window.cr.trailer.season(title, s.title, s.number, startId).then((r) => (seasonTrailers[s.id] = r.ok ? r.data : null))
+  })
+
   async function selectSeason(i: number) {
     if (i === selected && episodes.length) return
     selected = i
     if (seasons[i] && !downloadedView) await loadEps(seasons[i].id)
   }
+
+  // L1/R1: previous / next season, focusing its chip so the change is visible.
+  $effect(() => {
+    const onStep = (e: Event) => {
+      const i = selected + (e as CustomEvent<number>).detail
+      if (i < 0 || i >= seasons.length) return
+      void selectSeason(i)
+      requestAnimationFrame(() => document.getElementById(`season-${i}`)?.focus())
+    }
+    window.addEventListener('cr:season-step', onStep)
+    return () => window.removeEventListener('cr:season-step', onStep)
+  })
 
   function play(epId: string, t = 0) {
     const local = saved.find((i) => i.episodeId === epId)
@@ -128,12 +170,15 @@
     openSeriesOptions({
       seriesId: startId,
       seriesTitle: info?.title ?? hint?.title ?? '',
+      seriesInfo: info,
       seasons,
       seasonNumber: curSeason?.number ?? null,
       seasonEpisodes: episodes,
       inWatchlist,
       returnFocusId: 'hero-more',
-      onToggleWatchlist: toggleWatchlist
+      onToggleWatchlist: toggleWatchlist,
+      trailer: seriesTrailer,
+      seasonTrailer: (curSeason && seasonTrailers[curSeason.id]) ?? null
     })
   }
 
@@ -144,6 +189,7 @@
       return
     }
     if (downloadedView) return showDownloaded()
+    void loadPrefs()
     const res = await window.cr.api.series(startId)
     if (!res.ok) {
       if (authGuard(res)) return
@@ -159,8 +205,12 @@
     window.cr.api.watchlistCheck(startId).then((r) => {
       if (r.ok) inWatchlist = r.data
     })
-    if (seasons[0]) await loadEps(seasons[0].id)
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-focusable]')?.focus())
+    // Back from the player: open on the season of what was playing, with that episode selected.
+    const want = spot ? seasons.findIndex((s) => s.number === spot.season) : -1
+    if (want > 0) selected = want
+    if (seasons[selected]) await loadEps(seasons[selected].id)
+    const ep = spot?.episode != null ? episodes.findIndex((e) => e.episodeNumber === spot.episode) : -1
+    requestAnimationFrame(() => (document.getElementById(`ep-${ep}`) ?? document.querySelector<HTMLElement>('[data-focusable]'))?.focus())
   })
 </script>
 
@@ -175,6 +225,7 @@
   <div class="h-screen overflow-y-auto" style="scroll-padding-top:1.5rem">
     <SeriesHero {hint} {info} {upNext} onplay={playMain}
       {inWatchlist}
+      restricted={restriction}
       ontoggle={downloadedView ? undefined : toggleWatchlist}
       onmore={downloadedView ? undefined : openSeriesMenu}
     />

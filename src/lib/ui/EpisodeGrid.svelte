@@ -3,6 +3,7 @@
   import { fade } from 'svelte/transition'
   import type { CrEpisode } from '$lib/api/types'
   import { downloads, findDownloadForEpisode, isActive } from '$lib/downloads/store'
+  import { spoilerFree, shouldHideEpisodeDetails, episodeFallbackTitle } from '$lib/playback/spoilerFree'
 
   let {
     episodes,
@@ -51,6 +52,7 @@
       {@const dlActive = !!dl && isActive(dl)}
       {@const dlDone = dl?.state === 'done'}
       {@const dlPct = dl?.total ? Math.min(100, Math.floor((dl.received / dl.total) * 100)) : 0}
+      {@const hideDetails = shouldHideEpisodeDetails(ep, $spoilerFree)}
       <button
         id={focusId}
         data-focusable
@@ -63,7 +65,7 @@
         <div class="relative aspect-video overflow-hidden rounded-card bg-surface-2 transition group-select:shadow-[0_0_0_2px_#F47521]">
           <img
             src={ep.background}
-            alt={ep.title}
+            alt={hideDetails ? episodeFallbackTitle(ep) : ep.title}
             loading="lazy"
             decoding="async"
             class="h-full w-full object-cover transition-transform duration-150 group-select:scale-105 {ep.watched ? 'opacity-50' : ''}"
@@ -125,8 +127,10 @@
           {/if}
         </div>
         <div class="mt-2 text-xs font-bold text-white/50">Episode {ep.episodeNumber}</div>
-        <div class="line-clamp-1 text-sm font-bold {ep.watched ? 'text-white/55' : ''}">{ep.title}</div>
-        <div class="line-clamp-2 text-xs text-white/45">{ep.description}</div>
+        {#if !hideDetails}
+          <div class="line-clamp-1 text-sm font-bold {ep.watched ? 'text-white/55' : ''}">{ep.title}</div>
+          <div class="line-clamp-2 text-xs text-white/45">{ep.description}</div>
+        {/if}
       </button>
     {/each}
   </div>

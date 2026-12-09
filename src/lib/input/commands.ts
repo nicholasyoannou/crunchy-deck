@@ -3,6 +3,8 @@ import type { NavCommand } from './gamepad'
 import { isNavOpen, isExitOpen, openNav, closeNav, openExit, closeExit } from '$lib/nav/overlays'
 import { isPickerOpen, closePicker } from '$lib/ui/picker'
 import { isEpisodeOptionsOpen, closeEpisodeOptions, backEpisodeOptions } from '$lib/ui/episodeOptions'
+import { isTrailerOpen, closeTrailerOverlay } from '$lib/ui/trailerOverlay'
+import { isThemePlayerOpen, closeThemePlayer } from '$lib/ui/themePlayer'
 import { getSkipSeconds } from '$lib/playback/skip'
 import { moduleConsentOpen } from '$lib/downloads/store'
 import { isSteamChordActive } from './steamChord'
@@ -83,12 +85,41 @@ export function dispatchCommand(cmd: NavCommand) {
     return
   }
 
+  // The fullscreen trailer traps input: A play/pause, Left/Right (or L1/R1) 10s, B closes, anything else shows the
+  // controls. The app keeps focus; the trailer view only draws them (electron/trailerUi.ts).
+  if (isTrailerOpen()) {
+    if (cmd === 'cancel' || cmd === 'menu') closeTrailerOverlay()
+    else {
+      const map: Partial<Record<NavCommand, 'toggle' | 'back' | 'forward' | 'captions'>> = {
+        confirm: 'toggle',
+        left: 'back',
+        prev: 'back',
+        right: 'forward',
+        next: 'forward',
+        options: 'captions'
+      }
+      window.cr?.trailer?.command(map[cmd] ?? 'show')
+    }
+    return
+  }
+
+  // Openings/endings player: the same buttons as the trailer (ThemePlayer.svelte).
+  if (isThemePlayerOpen()) {
+    if (cmd === 'cancel' || cmd === 'menu') closeThemePlayer()
+    else {
+      const map: Partial<Record<NavCommand, string>> = { confirm: 'toggle', left: 'back', prev: 'back', right: 'forward', next: 'forward', karaoke: 'karaoke' }
+      window.dispatchEvent(new CustomEvent('cr:theme-cmd', { detail: map[cmd] ?? 'show' }))
+    }
+    return
+  }
+
   // Right-side options drawer traps input: Up/Down navigate actions, A confirms, B/Left steps back or closes, Menu/X closes.
   if (isEpisodeOptionsOpen()) {
     const active = document.activeElement as HTMLElement | null
     const typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')
-    if (cmd === 'up' || cmd === 'down') moveFocus(cmd)
-    else if (cmd === 'left' || cmd === 'right') {
+    if (cmd === 'up' || cmd === 'down') {
+      if (!scrollRegion(cmd)) moveFocus(cmd)
+    } else if (cmd === 'left' || cmd === 'right') {
       if (typing) return
       if (cmd === 'left') {
         if (!moveFocus('left')) backEpisodeOptions()
@@ -138,7 +169,13 @@ export function dispatchCommand(cmd: NavCommand) {
         moveFocus('left') // /watch/[id] only — NOT /watchlist — so the menu still opens on the watchlist
         break
       }
-      if (!moveFocus('left')) openNav() // LEFT at the left edge opens the menu
+      if (moveFocus('left')) break
+      // On My Lists' Crunchylists tab the left edge leads back to the Watchlist tab (as L1 does), not the menu.
+      if (location.pathname === '/watchlist' && /[?&]tab=lists(&|$)/.test(location.search) && !/[?&]list=/.test(location.search)) {
+        window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: -1 }))
+        break
+      }
+      openNav() // LEFT at the left edge opens the menu
       break
     case 'right':
       if (playerSeek(10)) break
@@ -169,13 +206,35 @@ export function dispatchCommand(cmd: NavCommand) {
         break
       }
       // Back at a top-level route would otherwise dead-end; confirm exit instead.
-      if (location.pathname === '/home' || location.pathname === '/') openExit()
-      else history.back()
+      if (location.pathname === '/home' || location.pathname === '/') {
+        openExit()
+      } else {
+        // Blur any focused text input cleanly (WITHOUT mutating readOnly while focused, which triggers
+        // a fresh TextInputStateChanged in Chromium), hand focus to the non-editable #app-content sink,
+        // and yield two frames before history.back() so SteamOS flushes FocusOut cleanly.
+        const active = document.activeElement as HTMLElement | null
+        if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
+          active.blur()
+          document.getElementById('app-content')?.focus({ preventScroll: true })
+          window.dispatchEvent(new CustomEvent('cr:osk-dismiss'))
+          requestAnimationFrame(() => requestAnimationFrame(() => history.back()))
+        } else {
+          history.back()
+        }
+      }
       break
     case 'prev':
       if (playerSkip(-getSkipSeconds())) break // L1/L2 -> rewind by the configured interval
       if (location.pathname === '/home' && !isNavOpen() && !isExitOpen()) {
         if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:hero-step', { detail: -1 }))
+        break
+      }
+      if (location.pathname === '/watchlist' && !isNavOpen() && !isExitOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: -1 }))
+        break
+      }
+      if (location.pathname.startsWith('/series/') && !isNavOpen() && !isExitOpen() && !isEpisodeOptionsOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:season-step', { detail: -1 }))
         break
       }
       moveFocus('left')
@@ -186,12 +245,28 @@ export function dispatchCommand(cmd: NavCommand) {
         if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:hero-step', { detail: 1 }))
         break
       }
+      if (location.pathname === '/watchlist' && !isNavOpen() && !isExitOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:lists-tab', { detail: 1 }))
+        break
+      }
+      if (location.pathname.startsWith('/series/') && !isNavOpen() && !isExitOpen() && !isEpisodeOptionsOpen()) {
+        if (!isSteamChordActive()) window.dispatchEvent(new CustomEvent('cr:season-step', { detail: 1 }))
+        break
+      }
       moveFocus('right')
+      break
+    case 'nextEpisode':
+    case 'prevEpisode':
+      if (location.pathname.startsWith('/watch/') && !isNavOpen() && !isExitOpen() && !isSteamChordActive()) {
+        window.dispatchEvent(new CustomEvent('cr:episode-step', { detail: cmd === 'nextEpisode' ? 1 : -1 }))
+      }
       break
     case 'options': {
       const a = document.activeElement as HTMLElement | null
       if (a && a.dataset.episodeOptions !== undefined) {
         window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
+      } else if (a && a.dataset.profileOptions !== undefined) {
+        window.dispatchEvent(new CustomEvent('cr:profile-options', { detail: { profileId: a.dataset.profileOptions } }))
       }
       break
     }
@@ -201,11 +276,17 @@ export function dispatchCommand(cmd: NavCommand) {
         window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
         break
       }
+      if (!isNavOpen() && a && a.dataset.profileOptions !== undefined) {
+        window.dispatchEvent(new CustomEvent('cr:profile-options', { detail: { profileId: a.dataset.profileOptions } }))
+        break
+      }
       if (isNavOpen()) closeNav()
       else openNav()
       break
     }
     case 'search':
+      // View (⧉) in the player opens the show's series page instead (routes/watch/[id]).
+      if (location.pathname.startsWith('/watch/') && !window.dispatchEvent(new CustomEvent('cr:player-series', { cancelable: true }))) break
       window.dispatchEvent(new CustomEvent('cr:search'))
       break
   }

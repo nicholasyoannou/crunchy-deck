@@ -28,25 +28,45 @@ function readOverrides(e: HTMLElement): Overrides {
   return o
 }
 
-// First focusable not sealed under an open overlay's [inert] subtree.
+// First non-input focusable not sealed under an open overlay's [inert] subtree.
+// Prefers non-inputs so moving focus after dismissing the Steam OSK never snaps back into a text field.
 function firstFocusable(): HTMLElement | null {
-  return (
-    Array.from(document.querySelectorAll<HTMLElement>('[data-focusable]')).find(
-      (e) => !e.closest('[inert]')
-    ) ?? null
+  const all = Array.from(document.querySelectorAll<HTMLElement>('[data-focusable]')).filter(
+    (e) => !e.closest('[inert]')
   )
+  return all.find((e) => e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA') ?? all[0] ?? null
+}
+
+function findVerticalScroller(el: HTMLElement): HTMLElement | null {
+  let p = el.parentElement
+  while (p && p !== document.body) {
+    const oy = getComputedStyle(p).overflowY
+    if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight + 2) return p
+    p = p.parentElement
+  }
+  return null
 }
 
 export function moveFocus(direction: Direction): boolean {
   const active = document.activeElement as HTMLElement | null
-  if (!active || !active.id) {
+  if (!active || !active.id || active.id === 'app-content') {
     const first = firstFocusable()
     first?.focus()
     return !!first
   }
   const override = resolveOverride(readOverrides(active), direction)
   const targetId = override ?? nearestInDirection(active.id, focusables(), direction)
-  if (!targetId) return false
+  if (!targetId) {
+    // Already on the topmost/bottommost focusable: still reveal any non-focusable header/footer text.
+    if (direction === 'up' || direction === 'down') {
+      const sc = findVerticalScroller(active)
+      if (sc) {
+        const edge = direction === 'up' ? 0 : sc.scrollHeight
+        if (Math.abs(sc.scrollTop - edge) > 2) sc.scrollTo?.({ top: edge, behavior: 'smooth' })
+      }
+    }
+    return false
+  }
   const target = document.getElementById(targetId)
   if (!target) return false
   target.focus()
@@ -57,13 +77,31 @@ export function moveFocus(direction: Direction): boolean {
     while (p && p !== document.body) {
       const oy = getComputedStyle(p).overflowY
       if (oy === 'auto' || oy === 'scroll') {
-        p.scrollTo({ top: 0, behavior: 'smooth' })
+        p.scrollTo?.({ top: 0, behavior: 'smooth' })
         break
       }
       p = p.parentElement
     }
-  } else {
+  } else if (direction === 'up' || direction === 'down') {
+    const sc = findVerticalScroller(target)
+    if (sc) {
+      const inScroller = focusables(sc)
+      const tRect = target.getBoundingClientRect()
+      const atTop = direction === 'up' && !inScroller.some((f) => f.rect.y < tRect.top - 4)
+      const atBottom =
+        direction === 'down' && !inScroller.some((f) => f.rect.y + f.rect.height > tRect.bottom + 4)
+      if (atTop) {
+        sc.scrollTo?.({ top: 0, behavior: 'smooth' })
+        return true
+      }
+      if (atBottom) {
+        sc.scrollTo?.({ top: sc.scrollHeight, behavior: 'smooth' })
+        return true
+      }
+    }
     // optional-chain: jsdom (tests) has no scrollIntoView; browsers do
+    target.scrollIntoView?.({ block: 'nearest', inline: 'center', behavior: 'smooth' })
+  } else {
     target.scrollIntoView?.({ block: 'nearest', inline: 'center', behavior: 'smooth' })
   }
   return true
@@ -76,6 +114,12 @@ export function ensureFocus() {
   if (location.pathname === '/home') return
   const a = document.activeElement
   if (!a || a === document.body) {
-    firstFocusable()?.focus()
+    // Never auto-focus text inputs from the background guard: on Steam Deck Gaming Mode, dismissing
+    // the Steam on-screen keyboard blurs the input, and re-focusing it immediately re-opens the OSK.
+    const next =
+      Array.from(document.querySelectorAll<HTMLElement>('[data-focusable]')).find(
+        (e) => !e.closest('[inert]') && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA'
+      ) ?? null
+    next?.focus()
   }
 }

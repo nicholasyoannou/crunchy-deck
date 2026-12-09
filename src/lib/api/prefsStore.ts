@@ -9,6 +9,10 @@ export interface ProfilePrefs {
   matureContent: boolean
   closedCaptions: boolean
   audioDescription: boolean
+  extendedMaturityRating?: Partial<Record<'UN' | 'BR' | 'IN' | 'AU', string>>
+  profileId?: string
+  profileType?: string
+  country?: string
 }
 
 export const prefs = writable<ProfilePrefs | null>(null)

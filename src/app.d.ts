@@ -10,10 +10,12 @@ interface CrBridge {
     ready(): Promise<boolean> // settles once the Widevine component check is done (even if it failed)
   }
   quit(): void // quit the app (app.quit() in main)
+  openKeyboard?(): void
+  onWindowFocus?(cb: (focused: boolean) => void): () => void
   openExternal(url: string): Promise<CrResult<void>>
   setLocale(locale: string): void // content-metadata locale for subsequent api:* calls (follows the display-language pref)
   account: {
-    membership(): Promise<CrResult<{ premium: boolean | null; benefits: string[] }>>
+    membership(): Promise<CrResult<AccountMembership>>
     getPrefs(): Promise<CrResult<CrProfilePrefs>>
     setPrefs(patch: Partial<CrProfilePrefs>): Promise<CrResult<{ ok: true }>>
   }
@@ -22,9 +24,29 @@ interface CrBridge {
     logout(): Promise<CrResult<void>>
     status(): Promise<CrResult<{ authenticated: boolean; offline?: boolean; account_id?: string; country?: string }>>
     profiles(): Promise<CrResult<{ profiles: CrProfile[]; maxProfiles: number }>>
-    switchProfile(profile_id: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
-    createProfile(name: string, avatar: string): Promise<CrResult<CrProfile>>
+    switchProfile(profile_id: string, passToken?: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
+    createProfile(name: string, avatar: string, wallpaper?: string, teen?: boolean): Promise<CrResult<CrProfile>>
+    updateProfile(
+      profile_id: string,
+      patch: {
+        profile_name?: string
+        avatar?: string
+        wallpaper?: string
+        maturity_rating?: 'M2' | 'M3'
+        extended_maturity_rating?: ExtendedMaturityRating
+      },
+      passToken?: string
+    ): Promise<CrResult<CrProfile>>
+    deleteProfile(profile_id: string): Promise<CrResult<boolean>>
+    obtainPassToken(
+      credentialType: 'profile_pin' | 'password',
+      value: string,
+      profileId?: string
+    ): Promise<CrResult<string>>
+    setProfilePin(profile_id: string, pin: string, passToken: string): Promise<CrResult<boolean>>
+    removeProfilePin(profile_id: string, passToken: string): Promise<CrResult<boolean>>
     avatars(locale?: string): Promise<CrResult<{ title: string; avatars: string[] }[]>> // collections of avatar file ids
+    wallpapers(locale?: string): Promise<CrResult<{ title: string; wallpapers: string[] }[]>> // collections of wallpaper file ids
   }
   api: {
     home(
@@ -43,6 +65,8 @@ interface CrBridge {
         upNext: { id: string; seasonNumber: number; episodeNumber: number; playhead: number; fullyWatched: boolean } | null
       }>
     >
+    /** Every season's openings and endings, by the series' AniList id (AnimeThemes.moe). */
+    themes(anilistId: number): Promise<CrResult<ThemeGroup[]>>
     heroDetail(
       id: string,
       locale?: string
@@ -65,6 +89,9 @@ interface CrBridge {
     listAdd(listId: string, contentId: string): Promise<CrResult<boolean>>
     listRemove(listId: string, contentId: string): Promise<CrResult<boolean>>
     listCreate(title: string, initialContentId?: string): Promise<CrResult<CustomList>>
+    listItems(listId: string, locale?: string): Promise<CrResult<any[]>>
+    listDelete(listId: string): Promise<CrResult<boolean>>
+    listRename(listId: string, title: string): Promise<CrResult<boolean>>
     browse(
       opts?: { sortBy?: string; type?: string; categories?: string; seasonalTag?: string; n?: number; start?: number },
       locale?: string
@@ -162,6 +189,7 @@ interface CrBridge {
   }
   trackers: {
     status(): Promise<CrResult<TrackerStatus>>
+    setScope(scope: TrackerScope): Promise<CrResult<TrackerStatus>>
     pairAniList(clientId?: string, viaPhone?: boolean): Promise<CrResult<TrackerAccountStatus>>
     connectAniList(token: string): Promise<CrResult<TrackerAccountStatus>>
     disconnectAniList(): Promise<CrResult<TrackerAccountStatus>>
@@ -173,6 +201,15 @@ interface CrBridge {
     resolveSeries(seriesId: string, title: string): Promise<CrResult<TrackerSeriesInfo>>
     toggleSeries(provider: 'anilist' | 'mal', seriesId: string, title: string): Promise<CrResult<TrackerSeriesInfo>>
     syncEpisode(seriesId: string, episodeNumber: number | null, meta?: TrackerEpisodeMeta): Promise<CrResult<void>>
+  }
+  trailer?: {
+    /** Fullscreen, over the whole window, with our own controls drawn on it. */
+    open(videoId: string, title: string, channel?: string): Promise<boolean>
+    command(cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions'): void
+    close(): void
+    onClosed(cb: () => void): () => void
+    /** One season's trailer from official international YouTube channels or the season's AniList entry; null when none matches. */
+    season(seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string): Promise<CrResult<SeriesTrailer | null>>
   }
 }
 
@@ -234,6 +271,7 @@ declare global {
   /** The Widevine module waiting for the user's consent to download and accept. */
   type ModuleConsent = { version: string; browserCopy: string | null }
   type CustomList = { id: string; title: string; total: number; hasItem: boolean }
+  type TrackerScope = 'profile' | 'account'
   type TrackerAccountStatus = {
     connected: boolean
     user: string | null
@@ -241,6 +279,9 @@ declare global {
     redirectUri: string
   }
   type TrackerStatus = {
+    scope: TrackerScope
+    isPrimary: boolean
+    canManageAccounts: boolean
     anilist: TrackerAccountStatus
     mal: TrackerAccountStatus
   }
@@ -258,6 +299,28 @@ declare global {
     isMovie?: boolean
     watchedAt?: number
   }
+  /** One opening or ending (electron/cr/animeThemes.ts); `video` is a WebM on v.animethemes.moe. */
+  type ThemeSong = {
+    slug: string
+    type: 'OP' | 'ED'
+    sequence: number
+    title: string
+    artists: string[]
+    episodes: string | null
+    spoiler: boolean
+    video: string
+    /** kara.moe's karaoke version (lyrics burned in), an MP4 on kara.moe/hardsubs */
+    karaoke: string | null
+  }
+  type ThemeGroup = { title: string; year: number | null; anilistId: number | null; themes: ThemeSong[] }
+  type SeriesTrailer = {
+    id: string
+    site: 'youtube'
+    url: string
+    thumbnail: string | null
+    title?: string | null
+    channel?: string | null
+  }
   type TrackerSeriesInfo = {
     seriesId: string
     anilistId: number | null
@@ -269,6 +332,7 @@ declare global {
     anilistConnected: boolean
     malConnected: boolean
     episodes: number | null
+    trailer: SeriesTrailer | null
   }
   /** What the downloader says about the build and the machine. */
   type ToolStatus = {
@@ -309,6 +373,25 @@ declare global {
     currentVersion: string
     packaged: boolean
   }
+  type AccountMembership = {
+    premium: boolean | null
+    benefits: string[]
+    planName?: string | null
+    planType?: string | null
+    status?: string | null
+    biller?: string | null
+    nextRenewalDate?: string | null
+    concurrentStreams?: number | null
+    perks?: string[]
+    email?: string | null
+    emailVerified?: boolean | null
+    username?: string | null
+    profileName?: string | null
+    avatar?: string | null
+    createdAt?: string | null
+    subscriptionCountry?: string | null
+  }
+  type ExtendedMaturityRating = Partial<Record<'UN' | 'BR' | 'IN' | 'AU', string>>
   type CrProfilePrefs = {
     audioLanguage: string
     subtitleLanguage: string
@@ -316,9 +399,25 @@ declare global {
     matureContent: boolean
     closedCaptions: boolean
     audioDescription: boolean
+    extendedMaturityRating?: ExtendedMaturityRating
+    profileId?: string
+    profileType?: string
+    country?: string
   }
   type SkipBlock = { start: number; end: number; type?: string }
-  type CrProfile = { profile_id: string; profile_name?: string; username?: string; avatar?: string; wallpaper?: string; is_selected?: boolean }
+  type CrProfile = {
+    profile_id: string
+    profile_name?: string
+    username?: string
+    avatar?: string
+    wallpaper?: string
+    is_selected?: boolean
+    is_primary?: boolean
+    is_pin_protected?: boolean
+    profile_type?: string
+    maturity_rating?: string
+    extended_maturity_rating?: ExtendedMaturityRating
+  }
   type NextEpisode = {
     id: string
     title: string

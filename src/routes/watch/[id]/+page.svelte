@@ -2,11 +2,15 @@
   import { onMount, onDestroy } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, afterNavigate } from '$app/navigation'
   import { authGuard } from '$lib/api/guard'
   import { prefs } from '$lib/api/prefsStore'
+  import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import { parseRestrictedError } from '$lib/data/contentRatings'
   import { resolveQualityHeight } from '$lib/playback/quality'
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { spoilerFree } from '$lib/playback/spoilerFree'
+  import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
   import shaka from 'shaka-player/dist/shaka-player.compiled.js'
 
@@ -45,8 +49,9 @@
   let video: HTMLVideoElement
   let player: any = null
 
-  let status: 'loading' | 'playing' | 'error' = $state('loading')
+  let status: 'loading' | 'playing' | 'error' | 'restricted' = $state('loading')
   let errorMsg = $state('')
+  let restrictedInfo = $state<{ contentRating: string; profileLimit: string } | null>(null)
   let s = $state<Stream | null>(null)
 
   // playback state
@@ -181,6 +186,26 @@
     history.back()
   }
 
+  // Whatever the series page opens next (Back, or View below) starts on the season of what's playing, with it selected.
+  $effect(() => {
+    const m = s?.meta
+    if (m?.seriesId) setSeriesReturn({ seriesId: m.seriesId, season: m.seasonNumber, episode: m.episodeNumber })
+  })
+  // View (⧉, input/commands.ts): leave the player for this show's series page. Back to it if that's where the player was
+  // opened from, else in the player's place, so Back from the series page never lands in the player again.
+  let openedFrom = ''
+  afterNavigate(({ from }) => {
+    if (from && from.route.id !== '/watch/[id]') openedFrom = from.url.pathname // not Next/Previous episode
+  })
+  function onSeriesPage(e: Event) {
+    const id = s?.meta.seriesId
+    if (!id) return // not loaded: View keeps its usual meaning (search)
+    e.preventDefault()
+    const url = `/series/${encodeURIComponent(id)}`
+    if (openedFrom === url) history.back()
+    else void goto(url, { replaceState: true })
+  }
+
   // ---- age rating intro --------------------------------------------------
   function playRatingIntro() {
     if (!s?.meta.maturityRating) return
@@ -199,6 +224,14 @@
     const res = await window.cr.player.stream(guid)
     if (!res.ok) {
       if (authGuard(res)) return
+      const restricted = parseRestrictedError(res.error)
+      if (restricted) {
+        restrictedInfo = restricted
+        status = 'restricted'
+        buffering = false
+        requestAnimationFrame(() => document.getElementById('pl-restricted-back')?.focus())
+        return
+      }
       status = 'error'
       errorMsg = res.error
       buffering = false
@@ -313,7 +346,7 @@
     closeMenu()
   }
 
-  const subLocales = $derived(s ? Object.keys(s.hardSubs) : [])
+  const subLocales = $derived(s ? Object.keys(s.hardSubs).filter(Boolean) : [])
   const ratingText = $derived(s?.meta.maturityRating ?? '')
 
   // Deterministic Left/Right chain across the control row (audio/subs are conditional, so the cone
@@ -477,16 +510,19 @@
   const skipLabel = $derived(skipBlock?.type === 'recap' ? 'Skip Recap' : 'Skip Intro')
   // Skip shows for a few seconds when the intro/recap starts, then hides until the controls are brought up.
   const skipVisible = $derived(!!skipBlock && (skipFresh || overlay))
-  // Intro/outro regions on the progress bar, as a % of the duration.
+  // Intro/recap/outro regions drawn directly on the progress bar (non-white so never confused with buffered).
   const barSegments = $derived(
     dur > 0
       ? (
           [
-            ['Intro', markers?.intro],
-            ['Outro', markers?.credits]
+            ['recap', markers?.recap, 'bg-amber-400/85'],
+            ['intro', markers?.intro, 'bg-amber-400/90'],
+            ['outro', markers?.credits, 'bg-sky-400/85']
           ] as const
-        ).flatMap(([label, b]) =>
-          b && b.start < dur ? [{ label, left: (b.start / dur) * 100, width: ((Math.min(b.end, dur) - b.start) / dur) * 100 }] : []
+        ).flatMap(([key, b, color]) =>
+          b && b.start < dur
+            ? [{ key, color, left: (b.start / dur) * 100, width: ((Math.min(b.end, dur) - b.start) / dur) * 100 }]
+            : []
         )
       : []
   )
@@ -506,6 +542,17 @@
     if (!next) return
     syncProgress()
     goto(`/watch/${next.id}`, { replaceState: true }) // the $effect reloads; replace so Back skips the finished ep
+  }
+  async function playPrev() {
+    const seasonId = s?.meta.seasonId
+    if (!seasonId || !s?.contentId) return
+    const res = await window.cr.api.episodes(seasonId)
+    if (!res.ok || !Array.isArray(res.data)) return
+    const idx = res.data.findIndex((ep: any) => ep.id === s!.contentId || ep.id === routeId)
+    if (idx > 0 && res.data[idx - 1]?.id) {
+      syncProgress()
+      goto(`/watch/${res.data[idx - 1].id}`, { replaceState: true })
+    }
   }
   // When a transient control (Skip / Next) unmounts while focused, the browser drops focus to <body>
   // and ensureFocus would then grab the FIRST focusable — the Back button. Hand focus back to Play so
@@ -559,12 +606,21 @@
   function onCloseMenu() {
     if (menu !== 'none') closeMenu()
   }
+  function onEpisodeStep(e: Event) {
+    const dir = (e as CustomEvent).detail as number
+    if (dir > 0) void playNext()
+    else if (dir < 0) void playPrev()
+  }
   onMount(() => {
     window.addEventListener('cr:seek', onSeekEvent)
     window.addEventListener('cr:closemenu', onCloseMenu)
+    window.addEventListener('cr:episode-step', onEpisodeStep)
+    window.addEventListener('cr:player-series', onSeriesPage)
     return () => {
+      window.removeEventListener('cr:player-series', onSeriesPage)
       window.removeEventListener('cr:seek', onSeekEvent)
       window.removeEventListener('cr:closemenu', onCloseMenu)
+      window.removeEventListener('cr:episode-step', onEpisodeStep)
     }
   })
 
@@ -676,9 +732,46 @@
   {/if}
 
   <!-- buffering / loading spinner -->
-  {#if (buffering || status === 'loading') && status !== 'error'}
+  {#if (buffering || status === 'loading') && status !== 'error' && status !== 'restricted'}
     <div class="pointer-events-none absolute inset-0 grid place-items-center">
       <div class="h-14 w-14 animate-spin rounded-full border-[3px] border-white/15 border-t-brand"></div>
+    </div>
+  {/if}
+
+  {#if status === 'restricted' && restrictedInfo}
+    <div class="absolute inset-0 z-30 grid place-items-center bg-black/95 px-8 text-center">
+      <div class="max-w-lg">
+        <div class="mx-auto mb-4 grid h-14 w-14 place-items-center rounded-full bg-brand/15 text-brand ring-1 ring-brand/40">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="h-7 w-7" aria-hidden="true">
+            <rect x="4" y="11" width="16" height="10" rx="2" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+        </div>
+        <p class="mb-2 text-2xl font-black text-white">Content Restricted</p>
+        <p class="mx-auto text-sm leading-relaxed text-white/70">
+          This title is rated <span class="font-bold text-white">{restrictedInfo.contentRating}</span>, which exceeds your
+          profile's <span class="font-bold text-brand">{restrictedInfo.profileLimit}</span> content restriction.
+        </p>
+        <p class="mx-auto mt-2 text-xs text-white/45">
+          Update Content Restrictions in Settings (requires your account password) or switch profiles to watch.
+        </p>
+        <div class="mt-6 flex items-center justify-center gap-3">
+          <button
+            id="pl-restricted-back"
+            data-focusable
+            data-focus-self
+            onclick={back}
+            class="rounded-lg bg-brand px-6 py-2.5 text-sm font-bold text-black outline-none transition select:ring-4 select:ring-white/40"
+          >Go back</button>
+          <button
+            id="pl-restricted-settings"
+            data-focusable
+            data-focus-self
+            onclick={() => goto('/settings')}
+            class="rounded-lg bg-surface-2 px-5 py-2.5 text-sm font-bold text-white outline-none transition select:ring-4 select:ring-white/30"
+          >Content restrictions</button>
+        </div>
+      </div>
     </div>
   {/if}
 
@@ -699,8 +792,8 @@
   <!-- top + bottom chrome (kept in the DOM so controller focus persists; just faded) -->
   <div
     class="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between transition-opacity duration-300"
-    style="opacity:{overlay || menu !== 'none' ? 1 : 0}"
-    inert={menu !== 'none'}
+    style="opacity:{status === 'restricted' || status === 'error' ? 0 : overlay || menu !== 'none' ? 1 : 0}"
+    inert={menu !== 'none' || status === 'restricted' || status === 'error'}
   >
     <!-- top bar — only Back is interactive; taps on the empty bar pass through to the play toggle -->
     <div class="flex items-start gap-4 bg-gradient-to-b from-black/80 to-transparent p-6 pb-12">
@@ -751,17 +844,14 @@
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
             <div class="absolute inset-y-0 left-0 bg-white/30" style="width:{bufferedPct}%"></div>
-            {#each barSegments as seg (seg.label)}
-              <div class="absolute inset-y-0 bg-white/45" style="left:{seg.left}%;width:{seg.width}%"></div>
-            {/each}
             <div class="absolute inset-y-0 left-0 bg-brand" style="width:{progressPct}%"></div>
+            {#each barSegments as seg (seg.key)}
+              <div
+                class="absolute inset-y-0 ring-1 ring-black/40 {seg.color}"
+                style="left:{seg.left}%;width:{seg.width}%"
+              ></div>
+            {/each}
           </div>
-          {#each barSegments as seg (seg.label)}
-            <span
-              class="pointer-events-none absolute top-0 -translate-x-1/2 text-[10px] font-bold uppercase leading-none tracking-wide text-white/60"
-              style="left:{seg.left + seg.width / 2}%">{seg.label}</span
-            >
-          {/each}
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
             style="left:{progressPct}%"
@@ -881,19 +971,23 @@
         </div>
       {:else}
         {#if next.thumbnail}<img src={next.thumbnail} alt="" class="h-12 w-20 rounded object-cover" />{/if}
-        <div class="min-w-0">
-          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-          <div class="line-clamp-1 text-sm font-bold text-white">
-            {#if next.episodeNumber}E{next.episodeNumber} · {/if}{next.title}
+          <div class="min-w-0">
+            <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
+            <div class="line-clamp-1 text-sm font-bold text-white">
+              {#if $spoilerFree}
+                {#if next.episodeNumber}Episode {next.episodeNumber}{:else}Play next{/if}
+              {:else}
+                {#if next.episodeNumber}E{next.episodeNumber} · {/if}{next.title}
+              {/if}
+            </div>
           </div>
-        </div>
       {/if}
     </button>
   {/if}
 
   <!-- settings panel (audio / subtitles / quality) -->
   {#if menu !== 'none' && s}
-    <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-64 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
+    <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-72 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
       <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">
         {menu === 'audio' ? 'Audio' : menu === 'subtitle' ? 'Subtitles' : 'Quality'}
       </div>
@@ -904,13 +998,13 @@
               id={`pl-aud-${i}`}
               data-focusable
               onclick={() => chooseAudio(v)}
-              class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {v.guid ===
+              class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {v.guid ===
               audioGuid
                 ? 'font-bold text-brand'
                 : 'text-white/85'}"
             >
-              <span>{v.audio_locale}{v.original ? ' (Original)' : ''}</span>
-              {#if v.guid === audioGuid}<span>✓</span>{/if}
+              <span>{langLabel(AUDIO_LANGUAGES, v.audio_locale, v.audio_locale)}{v.original ? ' (Original)' : ''}</span>
+              {#if v.guid === audioGuid}<span class="shrink-0">✓</span>{/if}
             </button>
           {/each}
         {:else if menu === 'subtitle'}
@@ -919,24 +1013,24 @@
             data-focusable
             data-focus-self
             onclick={() => chooseSub('off')}
-            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+            class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
             'off'
               ? 'font-bold text-brand'
               : 'text-white/85'}"
           >
-            <span>Off</span>{#if curSub === 'off'}<span>✓</span>{/if}
+            <span>Off</span>{#if curSub === 'off'}<span class="shrink-0">✓</span>{/if}
           </button>
           {#each subLocales as loc, i}
             <button
               id={`pl-sub-${i}`}
               data-focusable
               onclick={() => chooseSub(loc)}
-              class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+              class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
               loc
                 ? 'font-bold text-brand'
                 : 'text-white/85'}"
             >
-              <span>{loc}</span>{#if curSub === loc}<span>✓</span>{/if}
+              <span>{langLabel(SUBTITLE_LANGUAGES, loc, loc)}</span>{#if curSub === loc}<span class="shrink-0">✓</span>{/if}
             </button>
           {/each}
         {:else}

@@ -5,7 +5,7 @@
   import { cubicOut } from 'svelte/easing'
   import { navOpen, closeNav } from '$lib/nav/overlays'
   import { NAV_GROUPS, NAV_ITEMS, SETTINGS_ITEM, PROFILES_ROUTE } from '$lib/nav/items'
-  import { currentProfile, loadCurrentProfile, avatarUrl } from '$lib/api/profileStore'
+  import { currentProfile, loadCurrentProfile, avatarUrl, onAvatarError } from '$lib/api/profileStore'
   import { downloads, downloadsUnlocked } from '$lib/downloads/store'
   import Icon from './Icon.svelte'
 
@@ -29,19 +29,25 @@
   )
   const visibleItems = $derived(NAV_ITEMS.filter((i) => i.key !== 'downloads' || showDownloads))
 
-  // On open: refresh the footer profile + drop focus on the current page's item (or the first).
+  // On open: ensure the footer profile is loaded (instant from cache, silent refresh if empty) + focus current item.
   // On close: hand focus back to the page content.
   let wasOpen = false
   $effect(() => {
     const open = $navOpen
     if (open && !wasOpen) {
-      loadCurrentProfile()
+      if (!$currentProfile) void loadCurrentProfile()
       requestAnimationFrame(() => {
         const cur = visibleItems.find((i) => isCurrent(i.route))
         document.getElementById(`nav-${cur?.key ?? visibleItems[0].key}`)?.focus()
       })
     } else if (!open && wasOpen) {
-      requestAnimationFrame(() => document.querySelector<HTMLElement>('#app-content [data-focusable]')?.focus())
+      requestAnimationFrame(() => {
+        const next =
+          Array.from(document.querySelectorAll<HTMLElement>('#app-content [data-focusable]')).find(
+            (e) => e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA'
+          ) ?? null
+        next?.focus()
+      })
     }
     wasOpen = open
   })
@@ -105,12 +111,13 @@
         data-focus-self
         data-right="#nav-settings"
         aria-current={isCurrent(PROFILES_ROUTE) ? 'page' : undefined}
-        onclick={() => select(PROFILES_ROUTE)}
+        onclick={() => select(`${PROFILES_ROUTE}?pick=1`)}
         class="group flex min-w-0 flex-1 items-center gap-3 rounded-card px-2 py-2 text-left outline-none transition select:bg-white/5 select:shadow-[inset_0_0_0_1.5px_#F47521]">
-        {#if $currentProfile?.avatar}
+        {#if $currentProfile}
           <img
             src={avatarUrl($currentProfile.avatar)}
             alt=""
+            onerror={onAvatarError}
             class="h-9 w-9 shrink-0 rounded-lg object-cover ring-1 ring-white/10" />
         {:else}
           <div class="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-surface-3 text-white/55">

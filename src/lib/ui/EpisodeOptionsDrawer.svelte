@@ -20,13 +20,25 @@
     fmtBytes
   } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
+  import { SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import { spoilerFree, shouldHideEpisodeDetails, episodeFallbackTitle } from '$lib/playback/spoilerFree'
   import { mapEpisodes } from '$lib/api/map'
+  import { openTrailerOverlay } from './trailerOverlay'
   import ButtonGlyph from './ButtonGlyph.svelte'
   import TrackerIcon from './TrackerIcon.svelte'
+  import QRCode from 'qrcode'
 
   const ep = $derived($episodeOptions.episode)
   const isSeries = $derived($episodeOptions.mode === 'series')
+  const seriesInfo = $derived($episodeOptions.seriesInfo)
   const subview = $derived($episodeOptions.subview)
+  const info = $derived($episodeOptions.mode === 'info' ? $episodeOptions.info : null)
+  let infoQr = $state('')
+  $effect(() => {
+    const url = info?.url
+    infoQr = ''
+    if (url) void QRCode.toDataURL(url, { width: 320, margin: 1 }).then((d) => (infoQr = d))
+  })
 
   const dl = $derived(ep ? findDownloadForEpisode($downloads.items, ep.id) : null)
   const dlActive = $derived(!!dl && isActive(dl))
@@ -35,7 +47,9 @@
 
   const qualityLabel = $derived($downloads.settings.maxHeight ? `${$downloads.settings.maxHeight}p` : 'Best')
   const subPref = $derived($prefs?.subtitleLanguage || '')
-  const dlDetail = $derived(subPref ? `${qualityLabel} · Subtitles: ${subPref}` : qualityLabel)
+  const dlDetail = $derived(
+    subPref ? `${qualityLabel} · Subtitles: ${langLabel(SUBTITLE_LANGUAGES, subPref, subPref)}` : qualityLabel
+  )
 
   const remainingSeason = $derived(
     $episodeOptions.seasonEpisodes.filter((e) => {
@@ -65,6 +79,25 @@
   let createListBusy = $state(false)
 
   let tracker = $state<TrackerSeriesInfo | null>(null)
+  // "Watch trailer" follows the season chip selected on the series page: that season's own trailer when Crunchyroll
+  // has one, else the series trailer (in practice the first season's), labelled as such. Both were looked up by the
+  // series page beforehand, so the row never pops in or out while the drawer is open.
+  const trailerSeason = $derived.by(() => {
+    const all = $episodeOptions.seasons
+    const cur = all.find((x) => x.number === $episodeOptions.seasonNumber)
+    return all.length > 1 && cur && cur.id !== all[0].id ? cur : null
+  })
+  const seasonTrailer = $derived(trailerSeason ? $episodeOptions.seasonTrailer : null)
+  const shownTrailer = $derived(seasonTrailer ?? $episodeOptions.trailer)
+  // Season titles often repeat the series name ("Frieren … Season 2"); the label only needs the season part.
+  const seasonLabel = $derived.by(() => {
+    const t = trailerSeason?.title ?? ''
+    const series = $episodeOptions.seriesTitle
+    return (series && t.startsWith(series) ? t.slice(series.length).replace(/^[\s:–-]+/, '') : '') || t
+  })
+  const trailerNote = $derived(
+    !trailerSeason ? 'Play official trailer' : seasonTrailer ? `${seasonLabel} trailer` : 'Series trailer'
+  )
   let trackerLoading = $state(false)
   let trackerBusy = $state<'anilist' | 'mal' | null>(null)
   let dlAllBusy = $state(false)
@@ -282,11 +315,30 @@
     goto('/settings?s=tracking')
   }
 
+  // Series info is its own page (routes/series/[id]/info): description, rating, trailers, openings and endings.
+  function openSeriesDetails() {
+    const id = $episodeOptions.seriesId
+    closeEpisodeOptions()
+    goto(`/series/${encodeURIComponent(id)}/info`)
+  }
+
+  function playTrailer() {
+    const t = shownTrailer
+    if (!t?.id) return
+    const series = $episodeOptions.seriesTitle || seriesInfo?.title || 'Trailer'
+    const fallbackTitle = seasonTrailer && trailerSeason ? trailerSeason.title : series
+    const title = t.title?.trim() || fallbackTitle
+    const channel = t.channel?.trim() || ''
+    const ret = $episodeOptions.returnFocusId
+    closeEpisodeOptions()
+    openTrailerOverlay({ title, channel, videoId: t.id, url: t.url, returnFocusId: ret })
+  }
+
   const rowCls =
     'group flex min-h-[52px] w-full items-center gap-3.5 rounded-lg px-3.5 py-2.5 text-left text-[15px] font-bold text-white/85 outline-none focus:outline-none focus-visible:outline-none transition-colors duration-100 select:bg-white/[0.12] select:text-white'
 </script>
 
-{#if $episodeOptions.open && (isSeries || ep)}
+{#if $episodeOptions.open && (isSeries || ep || info)}
   <div class="fixed inset-0 z-[58] flex justify-end" transition:fade={{ duration: 150 }}>
     <button
       type="button"
@@ -312,11 +364,16 @@
           {#if epHeading}
             <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">{epHeading}</div>
           {/if}
-          <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{ep.title || 'Episode'}</div>
+          <div class="line-clamp-2 text-xl font-bold leading-snug text-white">
+            {shouldHideEpisodeDetails(ep, $spoilerFree) ? episodeFallbackTitle(ep) : ep.title || 'Episode'}
+          </div>
+        {:else if info}
+          <div class="mb-1 text-xs font-bold uppercase tracking-wider text-brand">{info.eyebrow}</div>
+          <div class="line-clamp-2 text-xl font-bold leading-snug text-white">{info.title}</div>
         {/if}
       </div>
 
-      <div class="flex-1 overflow-y-auto px-3 pb-3">
+      <div class="min-h-0 flex-1 px-3 pb-3 overflow-y-auto">
         {#if subview === 'lists'}
           <div class="px-3 pb-1 pt-3 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Your Crunchylists</div>
           {#if creatingList}
@@ -438,6 +495,117 @@
             </svg>
           </button>
 
+          <div class="px-3 pb-1 pt-4 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Details</div>
+
+          {#if seriesInfo}
+            <button id="series-opt-info" data-focusable data-focus-self onclick={openSeriesDetails} class={rowCls}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
+                <circle cx="12" cy="12" r="9" /><path d="M12 9h.01" /><path d="M11 12h1v4h1" />
+              </svg>
+              <span class="min-w-0 flex-1">
+                <span class="block">Series info</span>
+                <span class="block truncate text-xs font-normal text-white/45">Trailers, openings &amp; endings, and more</span>
+              </span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-4 w-4 shrink-0 text-white/40">
+                <path d="M9 6l6 6l-6 6" />
+              </svg>
+            </button>
+          {/if}
+
+          {#if shownTrailer}
+            <button id="series-opt-trailer" data-focusable data-focus-self onclick={playTrailer} class={rowCls}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
+                <path d="M7 4v16l13 -8z" />
+              </svg>
+              <span class="min-w-0 flex-1">
+                <span class="block">Watch trailer</span>
+                <span class="block truncate text-xs font-normal text-white/45">{trailerNote}</span>
+              </span>
+            </button>
+          {/if}
+
+          <div class="px-3 pb-1 pt-4 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Tracking</div>
+
+          {#if trackerLoading}
+            <div class="flex items-center gap-3 px-3 py-3 text-xs text-white/45">Checking tracker status…</div>
+          {:else if tracker && (tracker.anilistConnected || tracker.malConnected)}
+            {#if tracker.anilistConnected}
+              <button
+                id="series-opt-anilist"
+                data-focusable
+                data-focus-self
+                disabled={trackerBusy === 'anilist' || !tracker.anilistId}
+                onclick={() => toggleTracker('anilist')}
+                class="{rowCls} disabled:opacity-45"
+              >
+                <TrackerIcon provider="anilist" size="sm" />
+                <span class="min-w-0 flex-1">
+                  <span class="block">{tracker.trackedAniList ? 'Tracking on AniList' : 'Track on AniList'}</span>
+                  <span class="block truncate text-xs font-normal text-white/45">
+                    {#if !tracker.anilistId}
+                      No AniList match found
+                    {:else if tracker.trackedAniList}
+                      Auto-syncs watched episodes
+                    {:else}
+                      Sync progress to your AniList
+                    {/if}
+                  </span>
+                </span>
+                {#if tracker.trackedAniList}
+                  <span class="shrink-0 text-xs font-semibold text-brand">On</span>
+                {/if}
+              </button>
+            {/if}
+
+            {#if tracker.malConnected}
+              <button
+                id="series-opt-mal"
+                data-focusable
+                data-focus-self
+                disabled={trackerBusy === 'mal' || !tracker.malId}
+                onclick={() => toggleTracker('mal')}
+                class="{rowCls} disabled:opacity-45"
+              >
+                <TrackerIcon provider="mal" size="sm" />
+                <span class="min-w-0 flex-1">
+                  <span class="block">{tracker.trackedMal ? 'Tracking on MyAnimeList' : 'Track on MyAnimeList'}</span>
+                  <span class="block truncate text-xs font-normal text-white/45">
+                    {#if !tracker.malId}
+                      No MyAnimeList match found
+                    {:else if tracker.trackedMal}
+                      Auto-syncs watched episodes
+                    {:else}
+                      Sync progress to your MAL
+                    {/if}
+                  </span>
+                </span>
+                {#if tracker.trackedMal}
+                  <span class="shrink-0 text-xs font-semibold text-brand">On</span>
+                {/if}
+              </button>
+            {/if}
+          {:else}
+            <button id="series-opt-tracker-settings" data-focusable data-focus-self onclick={openSettings} class={rowCls}>
+              <span class="flex shrink-0 items-center -space-x-1.5">
+                <span class="relative z-10 rounded-md ring-2 ring-[#141519]">
+                  <TrackerIcon provider="anilist" size="sm" />
+                </span>
+                <span class="relative z-20 rounded-md ring-2 ring-[#141519]">
+                  <TrackerIcon provider="mal" size="sm" />
+                </span>
+                <span class="relative z-30 grid h-6 w-6 place-items-center rounded-md bg-surface-2 text-white/75 ring-2 ring-[#141519] transition group-select:text-brand">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-3.5 w-3.5">
+                    <path d="M12 15a3 3 0 1 0 0 -6a3 3 0 0 0 0 6z" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06 .06a2 2 0 1 1 -2.83 2.83l-.06 -.06a1.65 1.65 0 0 0 -1.82 -.33a1.65 1.65 0 0 0 -1 1.51v.17a2 2 0 1 1 -4 0v-.09a1.65 1.65 0 0 0 -1.08 -1.51a1.65 1.65 0 0 0 -1.82 .33l-.06 .06a2 2 0 1 1 -2.83 -2.83l.06 -.06a1.65 1.65 0 0 0 .33 -1.82a1.65 1.65 0 0 0 -1.51 -1h-.17a2 2 0 1 1 0 -4h.09a1.65 1.65 0 0 0 1.51 -1.08a1.65 1.65 0 0 0 -.33 -1.82l-.06 -.06a2 2 0 1 1 2.83 -2.83l.06 .06a1.65 1.65 0 0 0 1.82 .33h.08a1.65 1.65 0 0 0 1 -1.51v-.17a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51a1.65 1.65 0 0 0 1.82 -.33l.06 -.06a2 2 0 1 1 2.83 2.83l-.06 .06a1.65 1.65 0 0 0 -.33 1.82v.08a1.65 1.65 0 0 0 1.51 1h.17a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0 -1.51 1z" />
+                  </svg>
+                </span>
+              </span>
+              <span class="min-w-0 flex-1">
+                <span class="block text-sm text-white/85">Connect tracker accounts</span>
+                <span class="block truncate text-xs font-normal text-white/45">Link AniList or MyAnimeList in Settings</span>
+              </span>
+            </button>
+          {/if}
+
           {#if $downloads.available}
             <div class="px-3 pb-1 pt-4 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Offline</div>
             <button
@@ -461,76 +629,21 @@
               </span>
             </button>
           {/if}
-
-          <div class="px-3 pb-1 pt-4 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Tracking</div>
-
-          <button
-            id="series-opt-anilist"
-            data-focusable
-            data-focus-self
-            disabled={trackerLoading || trackerBusy === 'anilist' || (tracker !== null && !tracker.anilistId)}
-            onclick={() => toggleTracker('anilist')}
-            class="{rowCls} disabled:opacity-45"
-          >
-            <TrackerIcon provider="anilist" size="sm" />
-            <span class="min-w-0 flex-1">
-              <span class="block">{tracker?.trackedAniList ? 'Tracking on AniList' : 'Track on AniList'}</span>
-              <span class="block truncate text-xs font-normal text-white/45">
-                {#if trackerLoading}
-                  Matching series…
-                {:else if !tracker?.anilistId}
-                  No AniList match found
-                {:else if tracker.trackedAniList}
-                  {tracker.anilistConnected ? 'Auto-syncs watched episodes' : 'Enabled · Connect in Settings to sync'}
-                {:else}
-                  {tracker.anilistConnected ? 'Sync progress to your AniList' : 'Connect AniList in Settings to auto-sync'}
-                {/if}
-              </span>
-            </span>
-            {#if tracker?.trackedAniList}
-              <span class="shrink-0 text-xs font-semibold text-brand">On</span>
-            {/if}
+        {:else if info}
+          <div class="px-3">
+            <p class="mb-4 text-sm leading-relaxed text-white/65 2xl:mb-10">{info.text}</p>
+            <!-- Compact on the Deck's 800px height so Close stays high; larger and roomier when docked. -->
+            <div class="mx-auto mb-2 grid h-44 w-44 place-items-center rounded-card bg-white p-2.5 2xl:mb-3 2xl:h-60 2xl:w-60">
+              {#if infoQr}<img src={infoQr} alt="QR code for {info.title}" class="h-full w-full" />{/if}
+            </div>
+            <p class="mb-4 text-center text-xs text-white/40 2xl:mb-10">{new URL(info.url).host}</p>
+          </div>
+          <button id="opt-info-close" data-focusable data-focus-self onclick={closeEpisodeOptions} class={rowCls}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
+              <path d="M18 6l-12 12" /><path d="M6 6l12 12" />
+            </svg>
+            <span>Close</span>
           </button>
-
-          <button
-            id="series-opt-mal"
-            data-focusable
-            data-focus-self
-            disabled={trackerLoading || trackerBusy === 'mal' || (tracker !== null && !tracker.malId)}
-            onclick={() => toggleTracker('mal')}
-            class="{rowCls} disabled:opacity-45"
-          >
-            <TrackerIcon provider="mal" size="sm" />
-            <span class="min-w-0 flex-1">
-              <span class="block">{tracker?.trackedMal ? 'Tracking on MyAnimeList' : 'Track on MyAnimeList'}</span>
-              <span class="block truncate text-xs font-normal text-white/45">
-                {#if trackerLoading}
-                  Matching series…
-                {:else if !tracker?.malId}
-                  No MyAnimeList match found
-                {:else if tracker.trackedMal}
-                  {tracker.malConnected ? 'Auto-syncs watched episodes' : 'Enabled · Connect in Settings to sync'}
-                {:else}
-                  {tracker.malConnected ? 'Sync progress to your MAL' : 'Connect MAL in Settings to auto-sync'}
-                {/if}
-              </span>
-            </span>
-            {#if tracker?.trackedMal}
-              <span class="shrink-0 text-xs font-semibold text-brand">On</span>
-            {/if}
-          </button>
-
-          {#if tracker && (!tracker.anilistConnected || !tracker.malConnected)}
-            <button id="series-opt-tracker-settings" data-focusable data-focus-self onclick={openSettings} class={rowCls}>
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/60 transition group-select:text-brand">
-                <path d="M12 15a3 3 0 1 0 0 -6a3 3 0 0 0 0 6z" /><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06 .06a2 2 0 1 1 -2.83 2.83l-.06 -.06a1.65 1.65 0 0 0 -1.82 -.33a1.65 1.65 0 0 0 -1 1.51v.17a2 2 0 1 1 -4 0v-.09a1.65 1.65 0 0 0 -1.08 -1.51a1.65 1.65 0 0 0 -1.82 .33l-.06 .06a2 2 0 1 1 -2.83 -2.83l.06 -.06a1.65 1.65 0 0 0 .33 -1.82a1.65 1.65 0 0 0 -1.51 -1h-.17a2 2 0 1 1 0 -4h.09a1.65 1.65 0 0 0 1.51 -1.08a1.65 1.65 0 0 0 -.33 -1.82l-.06 -.06a2 2 0 1 1 2.83 -2.83l.06 .06a1.65 1.65 0 0 0 1.82 .33h.08a1.65 1.65 0 0 0 1 -1.51v-.17a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51a1.65 1.65 0 0 0 1.82 -.33l.06 -.06a2 2 0 1 1 2.83 2.83l-.06 .06a1.65 1.65 0 0 0 -.33 1.82v.08a1.65 1.65 0 0 0 1.51 1h.17a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0 -1.51 1z" />
-              </svg>
-              <span class="min-w-0 flex-1">
-                <span class="block text-sm text-white/75">Connect tracker accounts</span>
-                <span class="block truncate text-xs font-normal text-white/45">Link AniList or MyAnimeList in Settings</span>
-              </span>
-            </button>
-          {/if}
         {:else if ep}
           <div class="px-3 pb-1 pt-3 text-xs font-bold uppercase tracking-[0.08em] text-white/45">Episode</div>
 

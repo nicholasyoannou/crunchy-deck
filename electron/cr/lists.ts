@@ -78,3 +78,35 @@ export async function createCustomList(title: string, initialContentId?: string)
   }
   return { id: listId, title: title.trim(), total: hasItem ? 1 : 0, hasItem }
 }
+
+/** Loads the raw panel items inside a single Crunchylist, ready for `mapItems()`. */
+export async function loadCustomListItems(listId: string, locale = 'en-US'): Promise<any[]> {
+  const token = await accessToken()
+  const id = accountId()
+  const res: any = await crFetch(
+    `${CR.API}/content/v2/${id}/custom-lists/${encodeURIComponent(listId)}?n=100&locale=${encodeURIComponent(locale)}`,
+    { bearer: token }
+  )
+  return res?.data ?? []
+}
+
+export async function deleteCustomList(listId: string): Promise<boolean> {
+  const token = await accessToken()
+  const id = accountId()
+  await crFetch(`${CR.API}/content/v2/${id}/custom-lists/${encodeURIComponent(listId)}`, {
+    bearer: token,
+    method: 'DELETE'
+  })
+  return true
+}
+
+export async function renameCustomList(listId: string, title: string): Promise<boolean> {
+  const token = await accessToken()
+  const id = accountId()
+  await crFetch(`${CR.API}/content/v2/${id}/custom-lists/${encodeURIComponent(listId)}`, {
+    bearer: token,
+    method: 'PATCH',
+    json: { title: title.trim() }
+  })
+  return true
+}

@@ -5,6 +5,14 @@ import { crFetch, CR, normalizeLicenseUrl } from './client.js'
 import { accessToken, accountId } from './auth.js'
 import { getSyncQueue } from './syncQueue.js'
 import { invalidateSeriesCaches } from './series.js'
+import { getEffectiveProfilePrefs } from './account.js'
+import {
+  activeRatingCode,
+  checkContentRestriction,
+  formatRestrictedError,
+  isUnrestrictedCode,
+  resolveRatingSystem
+} from './contentRestrictions.js'
 
 // Push watch progress directly to Crunchyroll (seconds). Returns true if persisted upstream.
 export async function pushPlayheadNow(contentId: string, playhead: number): Promise<boolean> {
@@ -126,15 +134,62 @@ function pickThumbnail(images: any): string | null {
 }
 
 export async function resolveStream(episodeId: string, opts: { fetchSoftSubtitles?: boolean } = {}) {
-  const released = await releaseLeakedStreams() // free any slot a prior hard-kill leaked before we open a new one
   const token = await accessToken()
-  // Play (DRM token + manifest + audio versions + burned-in subtitle variants) and the content object
-  // (title + age rating + episode numbering for the player chrome) in parallel.
-  const [play, obj] = await Promise.all([
-    crFetch<any>(`${CR.PLAY}/v1/${episodeId}/tv/samsung/play`, { bearer: token, headers: { Accept: '*/*' } }),
-    crFetch<any>(`${CR.API}/content/v2/cms/objects/${episodeId}?locale=en-US`, { bearer: token }).catch(() => null)
-  ])
-  console.log('[play] resolve', episodeId, '| token', String(play.token).slice(0, 16), '| leaksReleased', released)
+  const profilePrefs = await getEffectiveProfilePrefs()
+  const system = resolveRatingSystem(profilePrefs?.country)
+  const hasRestriction =
+    !!profilePrefs &&
+    !isUnrestrictedCode(system, activeRatingCode(system, profilePrefs.extendedMaturityRating, profilePrefs.matureContent))
+
+  let play: any
+  let obj: any
+
+  if (hasRestriction && profilePrefs) {
+    // Enforce profile Content Restrictions BEFORE opening a stream slot: Crunchyroll's play endpoint
+    // does not block restricted episodes server-side, so check the episode/series rating first.
+    obj = await crFetch<any>(`${CR.API}/content/v2/cms/objects/${episodeId}?locale=en-US`, { bearer: token }).catch(() => null)
+    const o0 = obj?.data?.[0] ?? {}
+    const em0 = o0.episode_metadata ?? o0.movie_metadata ?? {}
+    let contentRating: string | null = em0.extended_maturity_rating?.rating ?? null
+    let contentRatings: string[] = Array.isArray(em0.maturity_ratings) ? em0.maturity_ratings : []
+    let isMature = !!em0.is_mature
+
+    if (!contentRating && !contentRatings.length && !isMature && em0.series_id) {
+      const serObj = await crFetch<any>(`${CR.API}/content/v2/cms/objects/${em0.series_id}?locale=en-US`, { bearer: token }).catch(
+        () => null
+      )
+      const sm = serObj?.data?.[0]?.series_metadata ?? serObj?.data?.[0]?.movie_metadata ?? {}
+      contentRating = sm.extended_maturity_rating?.rating ?? null
+      contentRatings = Array.isArray(sm.maturity_ratings) ? sm.maturity_ratings : []
+      isMature = !!sm.is_mature
+    }
+
+    const check = checkContentRestriction({
+      contentRating,
+      contentRatings,
+      isMature,
+      profileExtended: profilePrefs.extendedMaturityRating,
+      profileMature: profilePrefs.matureContent,
+      country: profilePrefs.country
+    })
+    if (check.restricted) {
+      console.log('[play] blocked by content restriction:', episodeId, '| rated', check.contentRating, '| limit', check.profileLimit)
+      throw new Error(formatRestrictedError(check.contentRating, check.profileLimit))
+    }
+
+    const released = await releaseLeakedStreams()
+    play = await crFetch<any>(`${CR.PLAY}/v1/${episodeId}/tv/samsung/play`, { bearer: token, headers: { Accept: '*/*' } })
+    console.log('[play] resolve', episodeId, '| token', String(play.token).slice(0, 16), '| leaksReleased', released)
+  } else {
+    const released = await releaseLeakedStreams() // free any slot a prior hard-kill leaked before we open a new one
+    // Play (DRM token + manifest + audio versions + burned-in subtitle variants) and the content object
+    // (title + age rating + episode numbering for the player chrome) in parallel.
+    ;[play, obj] = await Promise.all([
+      crFetch<any>(`${CR.PLAY}/v1/${episodeId}/tv/samsung/play`, { bearer: token, headers: { Accept: '*/*' } }),
+      crFetch<any>(`${CR.API}/content/v2/cms/objects/${episodeId}?locale=en-US`, { bearer: token }).catch(() => null)
+    ])
+    console.log('[play] resolve', episodeId, '| token', String(play.token).slice(0, 16), '| leaksReleased', released)
+  }
   liveTokens.add(play.token)
   writeTokens([...readTokens(), { contentId: episodeId, token: play.token }]) // persist for hard-kill cleanup
 

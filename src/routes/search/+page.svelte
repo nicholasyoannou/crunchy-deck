@@ -15,6 +15,28 @@
   let seq = 0 // guards against out-of-order responses overwriting a newer query
   // Steam launch -> rely on the Steam OSK over the native field; bare launch -> in-app keyboard.
   let useOSK = $state(false)
+  let editingSearch = $state(false)
+
+  let inputEl: HTMLInputElement | undefined = $state()
+
+  function beginEditSearch() {
+    editingSearch = true
+    requestAnimationFrame(() => {
+      if (inputEl) {
+        inputEl.focus()
+        const end = inputEl.value.length
+        inputEl.setSelectionRange?.(end, end)
+      }
+    })
+  }
+
+  function finishEditSearch(refocusButton = true) {
+    if (document.activeElement === inputEl) inputEl?.blur()
+    editingSearch = false
+    if (refocusButton) {
+      requestAnimationFrame(() => document.getElementById('search-input-btn')?.focus())
+    }
+  }
 
   onMount(async () => {
     if (!window.cr) {
@@ -28,11 +50,19 @@
       return
     }
     useOSK = !window.cr.steam
-    // Land on the keyboard (bare) or the text field (Steam OSK) so typing starts immediately.
-    requestAnimationFrame(() => document.getElementById(useOSK ? 'key-1-0' : 'search-input')?.focus())
+    if (useOSK) {
+      // Bare launch: land on the in-app keyboard so typing starts immediately.
+      requestAnimationFrame(() => document.getElementById('key-1-0')?.focus())
+    } else {
+      // Steam launch: open the native input once on entry; once dismissed it collapses to a Press-A button.
+      beginEditSearch()
+    }
   })
 
-  onDestroy(() => clearTimeout(timer))
+  onDestroy(() => {
+    clearTimeout(timer)
+    if (document.activeElement === inputEl) inputEl?.blur()
+  })
 
   // Called both by the on-screen keyboard and a physical keyboard typing in the box.
   function onQuery(v: string) {
@@ -64,18 +94,51 @@
 </script>
 
 <div class="h-screen overflow-y-auto px-10 py-8">
-  <!-- query field — focusable so the Steam OSK can attach on a Steam launch -->
+  <!-- query field — Press-A-to-edit button on Steam once dismissed so navigation never re-opens OSK -->
   <div class="mb-4 flex items-center gap-3">
     <span class="text-lg text-white/40">🔍</span>
-    <input
-      id="search-input"
-      data-focusable
-      data-focus-self
-      bind:value={query}
-      oninput={() => onQuery(query)}
-      placeholder="Search series and movies…"
-      class="w-full max-w-xl rounded-card bg-surface-2 px-4 py-3 text-lg outline-none ring-2 ring-transparent select:ring-brand"
-    />
+    {#if useOSK || editingSearch}
+      <input
+        id="search-input"
+        bind:this={inputEl}
+        data-focusable
+        data-focus-self
+        bind:value={query}
+        oninput={() => onQuery(query)}
+        onblur={() => {
+          if (!useOSK) {
+            editingSearch = false
+            requestAnimationFrame(() => {
+              if (!document.activeElement || document.activeElement === document.body) {
+                document.getElementById('search-input-btn')?.focus()
+              }
+            })
+          }
+        }}
+        onkeydown={(e) => {
+          if (!useOSK && (e.key === 'Enter' || e.key === 'Escape')) {
+            e.preventDefault()
+            finishEditSearch(true)
+          }
+        }}
+        placeholder="Search series and movies…"
+        class="w-full max-w-xl rounded-card bg-surface-2 px-4 py-3 text-lg outline-none ring-2 ring-transparent select:ring-brand"
+      />
+    {:else}
+      <button
+        id="search-input-btn"
+        type="button"
+        data-focusable
+        data-focus-self
+        onclick={beginEditSearch}
+        class="group flex w-full max-w-xl items-center justify-between gap-3 rounded-card bg-surface-2 px-4 py-3 text-left text-lg outline-none ring-2 ring-transparent transition select:ring-brand"
+      >
+        <span class="truncate {query ? 'text-white' : 'text-white/35'}">{query || 'Search series and movies…'}</span>
+        <span class="shrink-0 text-xs font-bold text-brand opacity-0 transition group-select:opacity-100">
+          Press A to search
+        </span>
+      </button>
+    {/if}
   </div>
 
   {#if useOSK}

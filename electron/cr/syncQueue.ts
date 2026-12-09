@@ -30,11 +30,12 @@ export interface SyncQueueDeps {
 const emptyState = (): PendingSyncState => ({ playheads: {}, trackers: {} })
 
 export function trackerQueueKey(ctx: EpisodeSyncContext): string {
+  const profilePart = ctx.profileId ? `${ctx.profileId}:` : ''
   const seasonPart = ctx.seasonId || (ctx.seasonNumber != null ? `s${ctx.seasonNumber}` : 's0')
   const epPart =
     ctx.episodeRaw?.trim() ||
     (ctx.episodeNumber != null ? String(ctx.episodeNumber) : ctx.isMovie ? 'movie' : '0')
-  return `${ctx.seriesId}:${seasonPart}:${epPart}`
+  return `${profilePart}${ctx.seriesId}:${seasonPart}:${epPart}`
 }
 
 function normalizeTrackerInput(
@@ -97,6 +98,7 @@ function sanitize(raw: unknown): PendingSyncState {
         durationMs: typeof v.durationMs === 'number' && Number.isFinite(v.durationMs) ? v.durationMs : undefined,
         isClip: typeof v.isClip === 'boolean' ? v.isClip : undefined,
         isMovie: typeof v.isMovie === 'boolean' ? v.isMovie : undefined,
+        profileId: typeof v.profileId === 'string' && v.profileId ? v.profileId : undefined,
         watchedAt,
         updatedAt
       }

@@ -1,13 +1,14 @@
 import { writable, get } from 'svelte/store'
-import type { CrEpisode, CrSeason } from '$lib/api/types'
+import type { CrEpisode, CrSeason, CrSeriesInfo } from '$lib/api/types'
 
 export interface EpisodeOptionsState {
   open: boolean
-  mode: 'episode' | 'series'
+  mode: 'episode' | 'series' | 'info'
   subview: 'main' | 'lists'
   episode: CrEpisode | null
   seriesId: string
   seriesTitle: string
+  seriesInfo: CrSeriesInfo | null
   seasonNumber: number | null
   seasonEpisodes: CrEpisode[]
   seasons: CrSeason[]
@@ -15,6 +16,12 @@ export interface EpisodeOptionsState {
   returnFocusId: string | null
   onPlay: ((epId: string, t?: number) => void) | null
   onToggleWatchlist: (() => Promise<boolean | null> | void) | null
+  /** mode 'series': the trailers the series page has already found (null: none, or not found yet), so the
+   *  Watch trailer row is there from the start or not at all, never popping in while the D-pad moves. */
+  trailer: SeriesTrailer | null
+  seasonTrailer: SeriesTrailer | null // the selected later season's own
+  /** mode 'info': a heading, a short text and a QR code to a web page, for reading on a phone. */
+  info: { eyebrow: string; title: string; text: string; url: string } | null
 }
 
 const CLOSED: EpisodeOptionsState = {
@@ -24,13 +31,17 @@ const CLOSED: EpisodeOptionsState = {
   episode: null,
   seriesId: '',
   seriesTitle: '',
+  seriesInfo: null,
   seasonNumber: null,
   seasonEpisodes: [],
   seasons: [],
   inWatchlist: null,
+  trailer: null,
+  seasonTrailer: null,
   returnFocusId: null,
   onPlay: null,
-  onToggleWatchlist: null
+  onToggleWatchlist: null,
+  info: null
 }
 
 export const episodeOptions = writable<EpisodeOptionsState>(CLOSED)
@@ -55,12 +66,15 @@ export function openEpisodeOptions(params: {
 export function openSeriesOptions(params: {
   seriesId: string
   seriesTitle: string
+  seriesInfo?: CrSeriesInfo | null
   seasons: CrSeason[]
   seasonNumber: number | null
   seasonEpisodes: CrEpisode[]
   inWatchlist: boolean | null
   returnFocusId: string | null
   onToggleWatchlist: (() => Promise<boolean | null> | void) | null
+  trailer: SeriesTrailer | null
+  seasonTrailer: SeriesTrailer | null
 }): void {
   episodeOptions.set({
     ...CLOSED,
@@ -68,6 +82,10 @@ export function openSeriesOptions(params: {
     mode: 'series',
     ...params
   })
+}
+
+export function openInfoSheet(info: NonNullable<EpisodeOptionsState['info']>, returnFocusId: string | null): void {
+  episodeOptions.set({ ...CLOSED, open: true, mode: 'info', info, returnFocusId })
 }
 
 export function setOptionsSubview(subview: 'main' | 'lists'): void {

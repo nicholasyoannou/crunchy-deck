@@ -3,6 +3,8 @@ import { resolveButton, feedCapture } from './bindings'
 import { RepeatTimer } from './repeat'
 import { setInputType } from './inputType'
 import { dispatchCommand } from './commands'
+import { isTrailerOpen } from '$lib/ui/trailerOverlay'
+import { isThemePlayerOpen } from '$lib/ui/themePlayer'
 
 function createPadState(id: string) {
   return {
@@ -56,16 +58,24 @@ export function startGamepadPoller() {
           // skip is bound to L2/R2.
           if (!feedCapture(i)) {
             let cmd = resolveButton(i)
-            if (!cmd && location.pathname === '/home') {
+            if (!cmd && (location.pathname === '/home' || location.pathname === '/watchlist' || location.pathname.startsWith('/series/'))) {
               if (i === 4) cmd = 'prev'
               else if (i === 5) cmd = 'next'
             }
+            if (i === 3 && isThemePlayerOpen()) cmd = 'karaoke' // Y, whatever it's bound to elsewhere
             if (cmd) dispatch(cmd)
+            const inTrailer = isTrailerOpen()
             if (isDirection(cmd)) {
-              state.heldDirBtn = i
-              state.heldDir = cmd
-              repeat.press(now())
-            } else if ((cmd === 'next' || cmd === 'prev') && location.pathname.startsWith('/watch/')) {
+              if (inTrailer && (cmd === 'left' || cmd === 'right')) {
+                state.heldSkipBtn = i
+                state.heldSkipCmd = cmd
+                skipRepeat.press(now())
+              } else {
+                state.heldDirBtn = i
+                state.heldDir = cmd
+                repeat.press(now())
+              }
+            } else if ((cmd === 'next' || cmd === 'prev') && (location.pathname.startsWith('/watch/') || inTrailer)) {
               state.heldSkipBtn = i // start the hold -> continuous scrub
               state.heldSkipCmd = cmd
               skipRepeat.press(now())

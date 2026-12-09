@@ -1,9 +1,12 @@
-import { app, BrowserWindow, components, session, ipcMain, protocol, screen } from 'electron'
+import { app, BrowserWindow, WebContentsView, components, session, ipcMain, protocol, screen } from 'electron'
+import { spawn } from 'node:child_process'
 import path from 'node:path'
 import http from 'node:http'
 import dns from 'node:dns'
 import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type WriteStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { TRAILER_COMMANDS, TRAILER_CSS, TRAILER_CLOSE_SIGNAL, TRAILER_RECOVER_SIGNAL, trailerUiScript, type TrailerCommand } from './trailerUi.js'
+import { fetchSponsorBlockSegments, type TrailerSegment } from './cr/sponsorBlock.js'
 
 // Prefer IPv4: the Steam runtime / gamescope network namespace often has broken IPv6, so Node's default
 // "try IPv6 first" makes every auth/profiles/home request stall on a timeout -> minute-long launches.
@@ -48,6 +51,8 @@ const onGamescope = !!(
 // Capture Chromium/GPU-process failures too. These can occur before the JS logger is installed and are
 // otherwise invisible when Steam starts the packaged app without a terminal.
 app.commandLine.appendSwitch('enable-logging', 'file')
+// Allow trailer embeds (including automatic SABR stall recovery reloads) to autoplay without a gesture.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
 // Steam Gaming Mode is an XWayland client inside gamescope. Electron 38+ may auto-select native Wayland,
 // which is a materially different compositor path from Desktop Mode and can produce a black window or
@@ -55,6 +60,14 @@ app.commandLine.appendSwitch('enable-logging', 'file')
 // platform selection. No 'no-sandbox' switch here: set this late it reaches the main process but not
 // Chromium's already-running sandboxed zygotes, and that half-sandboxed state left the window black.
 if (onGamescope) app.commandLine.appendSwitch('ozone-platform', 'x11')
+
+// Valve's im-steam.so (GTK_IM_MODULE=Steam) blindly spawns `steam -if-running steam://open/keyboard`
+// on every Chromium GtkIMContext focus_in — including focus transitions when leaving/unmounting an
+// input — causing the Steam OSK to reopen right after dismissal. Switch Chromium to GTK's built-in
+// simple IM context and summon the Steam keyboard explicitly on genuine text-input focus instead.
+if (onGamescope && process.env.GTK_IM_MODULE === 'Steam') {
+  process.env.GTK_IM_MODULE = 'gtk-im-context-simple'
+}
 
 // Keep the normal accelerated compositor under gamescope. Disabling it changes video/compositing behavior
 // and has caused black windows on Deck-class systems. CR_NO_GPU remains an explicit recovery switch, while
@@ -276,6 +289,8 @@ function createWindow(loadUrl: string) {
       contextIsolation: true,
       nodeIntegration: false,
       devTools: isDev,
+      // Keep the gamepad poller's rAF active even when a fullscreen WebContentsView (trailer) covers the window.
+      backgroundThrottling: false,
       // Shaka fetches CR's DASH manifest/segments + the Widevine license cross-origin from the
       // renderer (all Bearer-authed); CR's media servers don't answer CORS preflights, so disable
       // web security. Safe here: we only ever load our own bundled SvelteKit app, never remote content.
@@ -321,6 +336,64 @@ function createWindow(loadUrl: string) {
   // changes on the same display (docking/undocking) are handled by display-metrics-changed below.
   win.on('resize', applyZoom)
   win.on('move', applyZoom)
+  win.on('blur', () => {
+    console.log('[win] blur')
+    if (!win.isDestroyed()) win.webContents.send('app:windowFocus', false)
+  })
+  win.on('focus', () => {
+    console.log('[win] focus')
+    if (!win.isDestroyed()) win.webContents.send('app:windowFocus', true)
+  })
+
+  // Under gamescope (--xwayland-count 2), Steam's OSK and overlay run on XWayland :0 without
+  // blurring our X11 window on :1. Watch GAMESCOPE_FOCUSED_APP on :0 via line-buffered `xprop -spy`
+  // (event-driven, zero polling) so the renderer learns the exact millisecond the Steam OSK opens
+  // (appId 769) and closes (back to our SteamAppId).
+  if (onGamescope) {
+    const myAppId = (process.env.SteamAppId ?? '').trim()
+    let lastFocused: boolean | null = null
+    let buf = ''
+    let spy: ReturnType<typeof spawn> | null = null
+    try {
+      spy = spawn('stdbuf', ['-oL', 'xprop', '-display', ':0', '-root', '-spy', 'GAMESCOPE_FOCUSED_APP'], {
+        stdio: ['ignore', 'pipe', 'ignore']
+      })
+      spy.on('error', () => {
+        spy = null
+      })
+      spy.stdout?.on('data', (chunk: Buffer) => {
+        buf += chunk.toString('utf8')
+        let nl: number
+        while ((nl = buf.indexOf('\n')) !== -1) {
+          const line = buf.slice(0, nl).trim()
+          buf = buf.slice(nl + 1)
+          const m = /GAMESCOPE_FOCUSED_APP\(CARDINAL\)\s*=\s*(\d+)/.exec(line)
+          if (!m) continue
+          const appId = m[1]
+          const focused = myAppId ? appId === myAppId : appId !== '769'
+          if (focused !== lastFocused) {
+            lastFocused = focused
+            console.log('[gamescope] focused=' + focused, 'app=' + appId)
+            if (!win.isDestroyed()) win.webContents.send('app:windowFocus', focused)
+          }
+        }
+      })
+    } catch {
+      spy = null
+    }
+    const stopSpy = () => {
+      if (spy && !spy.killed) {
+        try {
+          spy.kill()
+        } catch {
+          /* ignore */
+        }
+      }
+      spy = null
+    }
+    win.on('closed', stopSpy)
+    app.once('will-quit', stopSpy)
+  }
 
   // Blank-screen diagnostics: pinpoint WHERE the load dies (start -> dom-ready -> finish), surface a
   // renderer crash / failed load / its console errors. All land in app.log.
@@ -349,6 +422,7 @@ app.whenReady().then(async () => {
         win.webContents.setZoomFactor(calculateUiScale(win))
       }
     }
+    fitTrailerView()
   })
 
   app.on('child-process-gone', (_e, d) => console.log('[child-gone]', JSON.stringify(d)))
@@ -378,6 +452,33 @@ app.whenReady().then(async () => {
     .catch((err) => console.error('[cdm] init error:', err))
     .then(() => boot('components-ready'))
   ipcMain.handle('cdm:ready', () => cdmReady.then(() => true))
+  let lastOskOpenAt = 0
+  ipcMain.on('app:openKeyboard', () => {
+    if (!onGamescope) return
+    const now = Date.now()
+    if (now - lastOskOpenAt < 450) return
+    lastOskOpenAt = now
+    const steamBin = process.env.STEAM_RUNTIME
+      ? path.join(path.dirname(process.env.STEAM_RUNTIME), 'steam')
+      : 'steam'
+    console.log('[osk] spawn', steamBin, 'steam://open/keyboard')
+    try {
+      const child = spawn(steamBin, ['-if-running', 'steam://open/keyboard'], {
+        detached: true,
+        stdio: 'ignore'
+      })
+      child.on('error', () => {
+        try {
+          spawn('steam', ['-if-running', 'steam://open/keyboard'], { detached: true, stdio: 'ignore' }).unref()
+        } catch {
+          /* ignore */
+        }
+      })
+      child.unref()
+    } catch {
+      /* ignore */
+    }
+  })
   installMediaHeaderRules()
   initSyncQueue({ pushPlayhead: pushPlayheadNow, pushTracker: pushTrackerEpisodeNow })
   // Flush any offline-watched playheads/trackers shortly after launch (auth:status also flushes on sign-in).
@@ -391,14 +492,234 @@ app.whenReady().then(async () => {
   boot('served')
   let win = createWindow(url)
   boot('window-created')
+  initTrailerPlayer(win)
   initUpdater(win) // self-update from GitHub Releases (packaged AppImage only)
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) win = createWindow(url)
+    if (BrowserWindow.getAllWindows().length === 0) {
+      win = createWindow(url)
+      initTrailerPlayer(win)
+    }
   })
 }).catch((err) => {
   console.error('[boot-fatal]', err)
   app.exit(1)
 })
+
+// Isolated, ephemeral (in-memory) WebContentsView for YouTube No-Cookie trailers.
+// The main BrowserWindow uses Crunchyroll's Tizen SMART-TV User-Agent, which causes YouTube's
+// embed JS to display "YouTube is not available". Running the embed in its own WebContentsView
+// gives it a standard Linux Chrome UA matching Electron's Chromium version (avoiding Sec-CH-UA
+// mismatches that trigger BotGuard 60s SABR caps) and a clean HTTPS Referer on main-frame loads.
+const TRAILER_UA = `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${process.versions.chrome || '144.0.0.0'} Safari/537.36`
+let trailerHost: BrowserWindow | null = null
+let trailerView: WebContentsView | null = null
+let trailerIpcRegistered = false
+let trailerSessionReady: Promise<void> | null = null
+
+// Fullscreen: the trailer covers the whole window; our controls are drawn inside it (trailerUi.ts).
+function fitTrailerView() {
+  if (!trailerHost || trailerHost.isDestroyed() || !trailerView) return
+  const [width, height] = trailerHost.getContentSize()
+  trailerView.setBounds({ x: 0, y: 0, width, height })
+  if (!trailerView.webContents.isDestroyed()) {
+    const scale = calculateUiScale(trailerHost)
+    void trailerView.webContents.executeJavaScript(`window.__cdTrailerScale && window.__cdTrailerScale(${scale})`).catch(() => {})
+  }
+}
+
+function destroyTrailerView(notifyRenderer = false) {
+  const view = trailerView
+  trailerView = null
+  if (view) {
+    try {
+      if (trailerHost && !trailerHost.isDestroyed()) {
+        trailerHost.contentView.removeChildView(view)
+      }
+    } catch {
+      /* ignore */
+    }
+    try {
+      if (!view.webContents.isDestroyed()) view.webContents.close()
+    } catch {
+      /* ignore */
+    }
+    void session.fromPartition('trailer-nocookie').clearStorageData() // nothing from YouTube outlives the trailer
+  }
+  if (trailerHost && !trailerHost.isDestroyed()) {
+    trailerHost.webContents.focus() // hand the controller back to the app (the view had taken focus before)
+    if (notifyRenderer) trailerHost.webContents.send('trailer:closed')
+  }
+}
+
+// The trailer's own in-memory session (not `persist:` — cleared on close so nothing outlives a trailer):
+// matching Chrome UA, main-frame HTTPS Referer, and a surgical ad-only filter that blocks ad networks
+// without blocking YouTube's BotGuard / SABR attestation endpoints (which would stall playback at 60s).
+function trailerSession(): Promise<void> {
+  const ses = session.fromPartition('trailer-nocookie')
+  trailerSessionReady ??= Promise.resolve().then(() => {
+    ses.setUserAgent(TRAILER_UA)
+    ses.webRequest.onBeforeRequest(
+      {
+        urls: [
+          '*://*.doubleclick.net/*',
+          '*://*.googleadservices.com/*',
+          '*://*.googlesyndication.com/pagead/*',
+          '*://*.youtube-nocookie.com/pagead/*',
+          '*://*.youtube.com/pagead/*',
+          '*://*.youtube-nocookie.com/api/stats/ads*',
+          '*://*.youtube.com/api/stats/ads*',
+          '*://*.youtube-nocookie.com/get_midroll_info*',
+          '*://*.youtube.com/get_midroll_info*',
+          '*://*.youtube-nocookie.com/youtubei/v1/player/ad_break*',
+          '*://*.youtube.com/youtubei/v1/player/ad_break*'
+        ]
+      },
+      (_details, cb) => cb({ cancel: true })
+    )
+    ses.webRequest.onBeforeSendHeaders({ urls: ['*://*.youtube-nocookie.com/*', '*://*.youtube.com/*'] }, (details, cb) => {
+      const headers = { ...details.requestHeaders }
+      for (const k of Object.keys(headers)) {
+        const lk = k.toLowerCase()
+        if (lk === 'user-agent' || lk === 'accept-language' || (details.resourceType === 'mainFrame' && lk === 'referer')) {
+          delete headers[k]
+        }
+      }
+      headers['User-Agent'] = TRAILER_UA
+      headers['Accept-Language'] = 'en-US,en;q=0.9'
+      if (details.resourceType === 'mainFrame') {
+        headers['Referer'] = 'https://nicholasyoannou.github.io/crunchy-deck/'
+      }
+      cb({ requestHeaders: headers })
+    })
+  })
+  return trailerSessionReady
+}
+
+function initTrailerPlayer(win: BrowserWindow) {
+  trailerHost = win
+  win.on('resize', fitTrailerView)
+  win.on('closed', () => {
+    destroyTrailerView(false)
+    if (trailerHost === win) trailerHost = null
+  })
+  if (trailerIpcRegistered) return
+  trailerIpcRegistered = true
+
+  ipcMain.handle('trailer:open', async (_e, { videoId, title, channel }: { videoId: string; title: string; channel?: string }) => {
+    if (!trailerHost || trailerHost.isDestroyed()) return false
+    const cleanId = String(videoId ?? '').trim()
+    if (!/^[A-Za-z0-9_-]{6,20}$/.test(cleanId)) return false
+    destroyTrailerView(false)
+    await trailerSession()
+
+    const view = new WebContentsView({
+      webPreferences: {
+        session: session.fromPartition('trailer-nocookie'),
+        preload: path.join(__dirname, 'trailerPreload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    })
+    let allowNextNav = false
+    let recoveries = 0
+    const loadEmbedAt = (startSec = 0) => {
+      if (trailerView !== view || view.webContents.isDestroyed()) return
+      allowNextNav = true
+      const startParam = startSec > 0 ? `&start=${Math.floor(startSec)}` : ''
+      const embedUrl =
+        `https://www.youtube-nocookie.com/embed/${encodeURIComponent(cleanId)}` +
+        `?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=0&hl=en${startParam}`
+      void view.webContents.loadURL(embedUrl, {
+        httpReferrer: 'https://nicholasyoannou.github.io/crunchy-deck/',
+        userAgent: TRAILER_UA
+      })
+    }
+    view.setBackgroundColor('#000000')
+    view.webContents.setUserAgent(TRAILER_UA)
+    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    view.webContents.on('will-navigate', (e) => {
+      if (allowNextNav) {
+        allowNextNav = false
+        return
+      }
+      e.preventDefault() // YouTube's own links stay inert
+    })
+    view.webContents.on('console-message', (ev: any, _lvl?: number, legacyMsg?: string) => {
+      const msg = typeof ev?.message === 'string' ? ev.message : legacyMsg
+      if (msg === TRAILER_CLOSE_SIGNAL) {
+        destroyTrailerView(true)
+      } else if (typeof msg === 'string' && msg.startsWith(TRAILER_RECOVER_SIGNAL) && recoveries < 8) {
+        const sec = Math.max(0, Number(msg.slice(TRAILER_RECOVER_SIGNAL.length)) || 0)
+        recoveries++
+        console.log(`[trailer] SABR stall recovery #${recoveries} -> start=${sec}s (${cleanId})`)
+        loadEmbedAt(sec)
+      }
+    })
+    view.webContents.on('before-input-event', (e, input) => {
+      if (input.type !== 'keyDown') return
+      if (input.key === 'Escape' || input.key === 'Backspace') {
+        e.preventDefault()
+        destroyTrailerView(true)
+      } else if (input.key === ' ' || input.key === 'Enter') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('toggle')`).catch(() => {})
+      } else if (input.key === 'ArrowLeft') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('back')`).catch(() => {})
+      } else if (input.key === 'ArrowRight') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('forward')`).catch(() => {})
+      } else if (input.key === 'c' || input.key === 'C') {
+        e.preventDefault()
+        void view.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer('captions')`).catch(() => {})
+      }
+    })
+    let sbSegments: TrailerSegment[] | null = null
+    const pushSegments = () => {
+      if (!sbSegments?.length || trailerView !== view || view.webContents.isDestroyed()) return
+      void view.webContents
+        .executeJavaScript(`window.__cdTrailerSegments && window.__cdTrailerSegments(${JSON.stringify(sbSegments)})`)
+        .catch(() => {})
+    }
+    void fetchSponsorBlockSegments(cleanId).then((segs) => {
+      sbSegments = segs
+      pushSegments()
+    })
+    const injectOverlay = () => {
+      if (view.webContents.isDestroyed()) return
+      const scale = trailerHost && !trailerHost.isDestroyed() ? calculateUiScale(trailerHost) : 1.5
+      void view.webContents.insertCSS(TRAILER_CSS).catch(() => {})
+      void view.webContents
+        .executeJavaScript(trailerUiScript(String(title ?? ''), String(channel ?? ''), scale))
+        .then(pushSegments)
+        .catch(() => {})
+    }
+    view.webContents.on('dom-ready', injectOverlay)
+    view.webContents.on('did-finish-load', () => {
+      injectOverlay()
+      if (trailerView === view && trailerHost && !trailerHost.isDestroyed()) {
+        trailerHost.webContents.focus()
+      }
+    })
+
+    trailerView = view
+    trailerHost.contentView.addChildView(view)
+    fitTrailerView()
+    trailerHost.webContents.focus()
+    loadEmbedAt(0)
+    return true
+  })
+
+  ipcMain.on('trailer:command', (_e, cmd: TrailerCommand) => {
+    if (!trailerView || !TRAILER_COMMANDS.includes(cmd)) return
+    void trailerView.webContents.executeJavaScript(`window.__cdTrailer && window.__cdTrailer(${JSON.stringify(cmd)})`)
+  })
+
+  ipcMain.on('trailer:close', () => {
+    destroyTrailerView(false)
+  })
+}
 
 // Plain graceful quit. On the Deck (Gaming Mode, launched from Steam, including mid-playback) it exits in
 // ~0.1s with every child process gone, and Steam sees the game end within ~0.5s. SIGTERM from Steam's

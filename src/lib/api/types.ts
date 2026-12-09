@@ -10,6 +10,8 @@ export interface CrItem {
   poster?: string
   duration?: number // minutes
   playhead?: number // minutes
+  episodeId?: string // episode cards: the episode itself (`id` is its series)
+  resumeAt?: number // episode cards: seconds to resume from (0 once fully watched)
   episodeNumber?: number
   seasonNumber?: number
   isNew?: boolean
@@ -61,6 +63,15 @@ export interface CrSeriesInfo {
   title: string
   description: string
   background: string
+  audioLocales?: string[]
+  subtitleLocales?: string[]
+  genres?: string[]
+  maturityRating?: string | null
+  contentDescriptors?: string[]
+  publisher?: string | null
+  seasonCount?: number
+  episodeCount?: number
+  availabilityNotes?: string | null
 }
 
 export type CrUpNext = {

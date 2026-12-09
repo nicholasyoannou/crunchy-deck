@@ -21,6 +21,12 @@ contextBridge.exposeInMainWorld('cr', {
   steam: launchedViaSteam,
   log: (m: string) => ipcRenderer.send('cr:log', m),
   quit: () => ipcRenderer.send('app:quit'),
+  openKeyboard: () => ipcRenderer.send('app:openKeyboard'),
+  onWindowFocus: (cb: (focused: boolean) => void) => {
+    const listener = (_e: unknown, focused: boolean) => cb(!!focused)
+    ipcRenderer.on('app:windowFocus', listener)
+    return () => ipcRenderer.removeListener('app:windowFocus', listener)
+  },
   openExternal: (url: string) => ipcRenderer.invoke('app:openExternal', { url }),
   cdm: {
     ready: () => ipcRenderer.invoke('cdm:ready')
@@ -33,9 +39,30 @@ contextBridge.exposeInMainWorld('cr', {
     logout: () => ipcRenderer.invoke('auth:logout'),
     status: () => ipcRenderer.invoke('auth:status'),
     profiles: () => ipcRenderer.invoke('auth:profiles'),
-    switchProfile: (profile_id: string) => ipcRenderer.invoke('auth:switchProfile', { profile_id }),
-    createProfile: (name: string, avatar: string) => ipcRenderer.invoke('auth:createProfile', { name, avatar }),
-    avatars: (locale = appLocale) => ipcRenderer.invoke('auth:avatars', { locale })
+    switchProfile: (profile_id: string, passToken?: string) =>
+      ipcRenderer.invoke('auth:switchProfile', { profile_id, passToken }),
+    createProfile: (name: string, avatar: string, wallpaper?: string, teen?: boolean) =>
+      ipcRenderer.invoke('auth:createProfile', { name, avatar, wallpaper, teen }),
+    updateProfile: (
+      profile_id: string,
+      patch: {
+        profile_name?: string
+        avatar?: string
+        wallpaper?: string
+        maturity_rating?: 'M2' | 'M3'
+        extended_maturity_rating?: Partial<Record<'UN' | 'BR' | 'IN' | 'AU', string>>
+      },
+      passToken?: string
+    ) => ipcRenderer.invoke('auth:updateProfile', { profile_id, patch, passToken }),
+    deleteProfile: (profile_id: string) => ipcRenderer.invoke('auth:deleteProfile', { profile_id }),
+    obtainPassToken: (credentialType: 'profile_pin' | 'password', value: string, profileId?: string) =>
+      ipcRenderer.invoke('auth:obtainPassToken', { credentialType, value, profileId }),
+    setProfilePin: (profile_id: string, pin: string, passToken: string) =>
+      ipcRenderer.invoke('auth:setProfilePin', { profile_id, pin, passToken }),
+    removeProfilePin: (profile_id: string, passToken: string) =>
+      ipcRenderer.invoke('auth:removeProfilePin', { profile_id, passToken }),
+    avatars: (locale = appLocale) => ipcRenderer.invoke('auth:avatars', { locale }),
+    wallpapers: (locale = appLocale) => ipcRenderer.invoke('auth:wallpapers', { locale })
   },
   account: {
     membership: () => ipcRenderer.invoke('account:membership'),
@@ -48,6 +75,7 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('api:row', { desc, locale }),
     series: (id: string, locale = appLocale) => ipcRenderer.invoke('api:series', { id, locale }),
     heroDetail: (id: string, locale = appLocale) => ipcRenderer.invoke('api:heroDetail', { id, locale }),
+    themes: (anilistId: number) => ipcRenderer.invoke('api:themes', { anilistId }),
     episodes: (seasonId: string, locale = appLocale) => ipcRenderer.invoke('api:episodes', { seasonId, locale }),
     search: (query: string, locale = appLocale) => ipcRenderer.invoke('api:search', { query, locale }),
     watchlist: (locale = appLocale) => ipcRenderer.invoke('api:watchlist', { locale }),
@@ -58,6 +86,9 @@ contextBridge.exposeInMainWorld('cr', {
     listAdd: (listId: string, contentId: string) => ipcRenderer.invoke('api:listAdd', { listId, contentId }),
     listRemove: (listId: string, contentId: string) => ipcRenderer.invoke('api:listRemove', { listId, contentId }),
     listCreate: (title: string, initialContentId?: string) => ipcRenderer.invoke('api:listCreate', { title, initialContentId }),
+    listItems: (listId: string, locale = appLocale) => ipcRenderer.invoke('api:listItems', { listId, locale }),
+    listDelete: (listId: string) => ipcRenderer.invoke('api:listDelete', { listId }),
+    listRename: (listId: string, title: string) => ipcRenderer.invoke('api:listRename', { listId, title }),
     browse: (
       opts: { sortBy?: string; type?: string; categories?: string; seasonalTag?: string; n?: number; start?: number } = {},
       locale = appLocale
@@ -108,6 +139,7 @@ contextBridge.exposeInMainWorld('cr', {
   },
   trackers: {
     status: () => ipcRenderer.invoke('trackers:status'),
+    setScope: (scope: 'profile' | 'account') => ipcRenderer.invoke('trackers:setScope', { scope }),
     pairAniList: (clientId?: string, viaPhone?: boolean) => ipcRenderer.invoke('trackers:pairAniList', { clientId, viaPhone }),
     connectAniList: (token: string) => ipcRenderer.invoke('trackers:connectAniList', { token }),
     disconnectAniList: () => ipcRenderer.invoke('trackers:disconnectAniList'),
@@ -121,5 +153,17 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('trackers:toggleSeries', { provider, seriesId, title }),
     syncEpisode: (seriesId: string, episodeNumber: number | null, meta?: Record<string, unknown>) =>
       ipcRenderer.invoke('trackers:syncEpisode', { seriesId, episodeNumber, meta })
+  },
+  trailer: {
+    open: (videoId: string, title: string, channel?: string) => ipcRenderer.invoke('trailer:open', { videoId, title, channel }),
+    command: (cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions') => ipcRenderer.send('trailer:command', cmd),
+    close: () => ipcRenderer.send('trailer:close'),
+    season: (seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string) =>
+      ipcRenderer.invoke('trailer:season', { seriesTitle, seasonTitle, seasonNumber, seriesId }),
+    onClosed: (cb: () => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('trailer:closed', handler)
+      return () => ipcRenderer.removeListener('trailer:closed', handler)
+    }
   }
 })
