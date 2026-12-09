@@ -422,6 +422,7 @@ app.whenReady().then(async () => {
         win.webContents.setZoomFactor(calculateUiScale(win))
       }
     }
+    fitTrailerView()
   })
 
   app.on('child-process-gone', (_e, d) => console.log('[child-gone]', JSON.stringify(d)))
@@ -520,6 +521,10 @@ function fitTrailerView() {
   if (!trailerHost || trailerHost.isDestroyed() || !trailerView) return
   const [width, height] = trailerHost.getContentSize()
   trailerView.setBounds({ x: 0, y: 0, width, height })
+  if (!trailerView.webContents.isDestroyed()) {
+    const scale = calculateUiScale(trailerHost)
+    void trailerView.webContents.executeJavaScript(`window.__cdTrailerScale && window.__cdTrailerScale(${scale})`).catch(() => {})
+  }
 }
 
 function destroyTrailerView(notifyRenderer = false) {
@@ -683,9 +688,10 @@ function initTrailerPlayer(win: BrowserWindow) {
     })
     const injectOverlay = () => {
       if (view.webContents.isDestroyed()) return
+      const scale = trailerHost && !trailerHost.isDestroyed() ? calculateUiScale(trailerHost) : 1.5
       void view.webContents.insertCSS(TRAILER_CSS).catch(() => {})
       void view.webContents
-        .executeJavaScript(trailerUiScript(String(title ?? ''), String(channel ?? '')))
+        .executeJavaScript(trailerUiScript(String(title ?? ''), String(channel ?? ''), scale))
         .then(pushSegments)
         .catch(() => {})
     }

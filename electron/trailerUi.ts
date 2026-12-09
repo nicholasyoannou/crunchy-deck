@@ -29,47 +29,52 @@ html, body, *, #cd-trailer, #cd-trailer * {
   -webkit-user-select: none !important;
 }
 @keyframes cd-spin-kf { to { transform: rotate(360deg); } }
-#cd-trailer { position: fixed; inset: 0; z-index: 2147483647; font-family: system-ui, sans-serif; color: #fff;
-  display: flex; flex-direction: column; justify-content: space-between; }
-#cd-trailer .cd-top, #cd-trailer .cd-bottom { transition: opacity .25s; }
+#cd-trailer { --s: 1; position: fixed; inset: 0; z-index: 2147483647; font-family: system-ui, -apple-system, sans-serif; color: #fff;
+  display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box; }
+#cd-trailer *, #cd-trailer *::before, #cd-trailer *::after { box-sizing: border-box; }
+#cd-trailer .cd-top, #cd-trailer .cd-bottom { transition: opacity .3s; }
 #cd-trailer.cd-hidden .cd-top, #cd-trailer.cd-hidden .cd-bottom { opacity: 0; }
 #cd-trailer .cd-spin-wrap { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   pointer-events: none; opacity: 0; transition: opacity .15s; }
 #cd-trailer .cd-spin-wrap.cd-loading { opacity: 1; }
-#cd-trailer .cd-spin { width: 42px; height: 42px; border-radius: 9999px;
-  border: 3px solid rgba(255, 255, 255, 0.2); border-top-color: #F47521; animation: cd-spin-kf .7s linear infinite; }
-#cd-trailer .cd-top { padding: 28px 40px 60px; background: linear-gradient(#000d, #0000); }
-#cd-trailer .cd-eyebrow { font-size: 12px; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: #F47521; }
-#cd-trailer .cd-title { margin-top: 4px; font-size: 22px; font-weight: 800; line-height: 1.25; }
-#cd-trailer .cd-bottom { padding: 60px 40px 28px; background: linear-gradient(#0000, #000e); }
-#cd-trailer .cd-row { display: flex; align-items: center; gap: 16px; }
-#cd-trailer .cd-play { width: 28px; height: 28px; flex: 0 0 28px; display: inline-flex; align-items: center; justify-content: center; color: #fff; }
-#cd-trailer .cd-play svg { width: 22px; height: 22px; display: block; fill: currentColor; }
-#cd-trailer .cd-bar-hit { flex: 1; padding: 12px 0; display: flex; align-items: center; position: relative; }
-#cd-trailer .cd-bar { position: relative; width: 100%; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.22); overflow: hidden; transition: height .12s; }
-#cd-trailer.cd-scrubbing .cd-bar { height: 9px; border-radius: 5px; }
+#cd-trailer .cd-spin { width: calc(42px * var(--s)); height: calc(42px * var(--s)); border-radius: 9999px;
+  border: calc(3px * var(--s)) solid rgba(255, 255, 255, 0.2); border-top-color: #F47521; animation: cd-spin-kf .7s linear infinite; }
+#cd-trailer .cd-top { padding: calc(28px * var(--s)) calc(40px * var(--s)) calc(64px * var(--s)); background: linear-gradient(rgba(0, 0, 0, 0.8), transparent); }
+#cd-trailer .cd-eyebrow { font-size: calc(12px * var(--s)); font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: #F47521; line-height: 1.3; }
+#cd-trailer .cd-title { margin-top: calc(4px * var(--s)); font-size: calc(24px * var(--s)); font-weight: 800; line-height: 1.25; color: #fff;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+#cd-trailer .cd-bottom { padding: calc(64px * var(--s)) calc(40px * var(--s)) calc(28px * var(--s)); background: linear-gradient(transparent, rgba(0, 0, 0, 0.85)); }
+#cd-trailer .cd-row { display: flex; align-items: center; gap: calc(16px * var(--s)); }
+#cd-trailer .cd-play { width: calc(24px * var(--s)); height: calc(24px * var(--s)); flex: 0 0 calc(24px * var(--s)); display: inline-flex; align-items: center; justify-content: center; color: #fff; }
+#cd-trailer .cd-play svg { width: calc(22px * var(--s)); height: calc(22px * var(--s)); display: block; fill: currentColor; }
+#cd-trailer .cd-bar-hit { flex: 1; padding: calc(10px * var(--s)) 0; display: flex; align-items: center; position: relative; }
+#cd-trailer .cd-bar { position: relative; width: 100%; height: calc(6px * var(--s)); border-radius: 9999px; background: rgba(255, 255, 255, 0.25); overflow: hidden; transition: height .12s; }
+#cd-trailer.cd-scrubbing .cd-bar { height: calc(9px * var(--s)); }
 #cd-trailer .cd-buf { position: absolute; inset: 0 auto 0 0; width: 0; background: rgba(255, 255, 255, 0.30); }
 #cd-trailer .cd-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: #F47521; z-index: 1; }
 #cd-trailer .cd-segs { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
 #cd-trailer .cd-seg { position: absolute; top: 0; bottom: 0; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45); opacity: 0.9; }
-#cd-trailer .cd-thumb { position: absolute; top: 50%; left: 0; width: 14px; height: 14px; border-radius: 9999px;
-  background: #F47521; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.55); transform: translate(-50%, -50%) scale(0);
+#cd-trailer .cd-thumb { position: absolute; top: 50%; left: 0; width: calc(14px * var(--s)); height: calc(14px * var(--s)); border-radius: 9999px;
+  background: #F47521; box-shadow: 0 0 0 calc(2px * var(--s)) rgba(0, 0, 0, 0.55); transform: translate(-50%, -50%) scale(0);
   transition: transform .12s; z-index: 3; pointer-events: none; }
 #cd-trailer.cd-scrubbing .cd-thumb { transform: translate(-50%, -50%) scale(1); }
-#cd-trailer .cd-time { font: 600 14px ui-monospace, monospace; color: #ffffffcc; white-space: nowrap; }
-#cd-trailer .cd-foot { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 10px; }
-#cd-trailer .cd-hints { display: flex; gap: 22px; font-size: 14px; font-weight: 600; color: #ffffffb0; }
+#cd-trailer .cd-time { font: 600 calc(14px * var(--s))/1.3 ui-monospace, monospace; color: rgba(255, 255, 255, 0.8); white-space: nowrap; }
+#cd-trailer .cd-foot { display: flex; align-items: center; justify-content: space-between; gap: calc(16px * var(--s)); margin-top: calc(14px * var(--s)); }
+#cd-trailer .cd-hints { display: flex; align-items: center; gap: calc(24px * var(--s)); font-size: calc(14px * var(--s)); font-weight: 600; color: rgba(255, 255, 255, 0.7); line-height: 1.2; }
+#cd-trailer .cd-hints > span { display: inline-flex; align-items: center; gap: calc(8px * var(--s)); }
 #cd-trailer .cd-hints i { font-style: normal; }
-#cd-trailer .cd-hints b { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px;
-  margin-right: 6px; border-radius: 11px; background: #fff; color: #000; font-size: 12px; }
-#cd-trailer .cd-seg-pill { display: none; align-items: center; gap: 7px; padding: 3px 10px; border-radius: 9999px;
-  background: rgba(20, 21, 25, 0.85); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 12px; font-weight: 700; color: #ffffffe6; }
+#cd-trailer .cd-hints b { display: inline-grid; place-items: center; min-width: calc(20px * var(--s)); height: calc(20px * var(--s)); padding: 0 calc(5px * var(--s));
+  border-radius: 9999px; background: #fff; color: #000; font-size: calc(11px * var(--s)); font-weight: 900; line-height: 1; }
+#cd-trailer .cd-hints b.cd-key-wide { border-radius: calc(6px * var(--s)); padding: 0 calc(6px * var(--s)); }
+#cd-trailer .cd-seg-pill { display: none; align-items: center; gap: calc(7px * var(--s)); padding: calc(4px * var(--s)) calc(12px * var(--s)); border-radius: 9999px;
+  background: rgba(20, 21, 25, 0.85); border: 1px solid rgba(255, 255, 255, 0.14); font-size: calc(12px * var(--s)); font-weight: 700; color: rgba(255, 255, 255, 0.9); }
 #cd-trailer .cd-seg-pill.cd-on { display: inline-flex; }
-#cd-trailer .cd-seg-dot { width: 8px; height: 8px; border-radius: 9999px; flex: 0 0 8px; }
+#cd-trailer .cd-seg-dot { width: calc(8px * var(--s)); height: calc(8px * var(--s)); border-radius: 9999px; flex: 0 0 calc(8px * var(--s)); }
 `
 
 /** The overlay script for one trailer; falls back to `title`/`channel` until YouTube's player reports the live video title & channel. */
-export function trailerUiScript(title: string, channel = ''): string {
+export function trailerUiScript(title: string, channel = '', uiScale = 1.5): string {
+  const safeScale = Number.isFinite(uiScale) && uiScale > 0 ? Number(uiScale.toFixed(2)) : 1.5
   return `(() => {
   if (window.__cdTrailer) return
   // Built with DOM calls: YouTube's pages enforce Trusted Types, so assigning innerHTML would throw.
@@ -99,6 +104,11 @@ export function trailerUiScript(title: string, channel = ''): string {
 
   const root = el('div')
   root.id = 'cd-trailer'
+  root.style.setProperty('--s', String(${safeScale}))
+  window.__cdTrailerScale = (s) => {
+    const n = Number(s)
+    if (Number.isFinite(n) && n > 0) root.style.setProperty('--s', String(n))
+  }
   const spinWrap = el('div', 'cd-spin-wrap cd-loading', '', root)
   el('div', 'cd-spin', '', spinWrap)
   const top = el('div', 'cd-top', '', root)
@@ -117,10 +127,10 @@ export function trailerUiScript(title: string, channel = ''): string {
   const timeEl = el('span', 'cd-time', '', row)
   const foot = el('div', 'cd-foot', '', bottom)
   const hints = el('div', 'cd-hints', '', foot)
-  const hint = (key, label) => { const h = el('span', '', '', hints); el('b', '', key, h); return el('i', '', label, h) }
+  const hint = (key, label) => { const h = el('span', '', '', hints); if (key) el('b', '', key, h); return el('i', '', label, h) }
   const actEl = hint('A', 'Pause')
   actEl.className = 'cd-act'
-  hint('\\u25c0 \\u25b6', '5s')
+  hint('', '\\u25c0 \\u25b6 5s')
   const ccHintWrap = el('span', '', '', hints)
   ccHintWrap.style.display = 'none'
   el('b', '', 'X', ccHintWrap)
