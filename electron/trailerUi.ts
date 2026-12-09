@@ -7,7 +7,6 @@ export const TRAILER_COMMANDS = ['toggle', 'back', 'forward', 'show', 'captions'
 export type TrailerCommand = (typeof TRAILER_COMMANDS)[number]
 
 export const TRAILER_CLOSE_SIGNAL = '__cd_trailer_close__'
-export const TRAILER_RECOVER_SIGNAL = '__cd_trailer_recover__:'
 
 export const TRAILER_CSS = `
 /* Hide every sibling of #player (YouTube's #player-controls header, center pause button, "More videos"
@@ -100,7 +99,6 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
   const fallbackTitle = ${JSON.stringify(title)}
   const fallbackChannel = ${JSON.stringify(channel)}
   const closeSignal = ${JSON.stringify(TRAILER_CLOSE_SIGNAL)}
-  const recoverSignal = ${JSON.stringify(TRAILER_RECOVER_SIGNAL)}
 
   const root = el('div')
   root.id = 'cd-trailer'
@@ -154,11 +152,6 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
   let scrubTimer = 0
   let seekingUntil = 0
   let seekExpected = null
-  let lastAdvanceTime = -1
-  let stalledSince = 0
-  let recoverySent = false
-  let hasPlayed = false
-  let hasUserSeek = false
   let adMuted = false
   let segments = []
   let renderedSegDur = 0
@@ -192,7 +185,8 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
     const p = player(), v = video()
     const st = (p && typeof p.getPlayerState === 'function') ? p.getPlayerState() : -1
     const ended = st === 0 || (!!v && v.ended)
-    const paused = st === 2 || (st === -1 && !!v && v.paused && !ended)
+    // The video element knows: after a seek while paused YouTube still reports 3 (buffering), and A paused again.
+    const paused = !ended && (v ? v.paused : st === 2)
     const playing = !ended && !paused && (st === 1 || st === 3 || (st === -1 && !!v && !v.paused))
     const buffering =
       !ended &&
@@ -201,13 +195,15 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
     return { playing, paused, ended, buffering, st }
   }
 
+  // A seek into YouTube's last moment ends the video at once, often on a black frame it never loaded; stop short of it.
+  const lastSeekable = (dur) => Math.max(0, dur > 6 ? dur - 3 : dur - 0.5)
+
   const commitSeek = (sec) => {
     clearTimeout(scrubTimer)
     scrubTimer = 0
     const dur = getDuration()
-    const next = Math.max(0, dur > 0 ? Math.min(dur - 0.5, sec) : sec)
+    const next = Math.max(0, dur > 0 ? Math.min(lastSeekable(dur), sec) : sec)
     scrubTarget = null
-    hasUserSeek = true
     seekExpected = next
     seekingUntil = Date.now() + 1800
     root.classList.remove('cd-scrubbing')
@@ -361,24 +357,6 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
       seekExpected = null
     }
     const cur = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : liveTime)
-
-    // Watchdog for YouTube's SABR 60s seek stall: ONLY arm after playback has actually started or the user
-    // has sought (never at t=0 during initial load, which would cause an infinite start=0 reload loop!).
-    if (liveTime >= 0.5 && !buffering) hasPlayed = true
-    const targetSec = seekExpected !== null ? seekExpected : liveTime
-    if (paused || ended || scrubTarget !== null || (!hasPlayed && !hasUserSeek) || targetSec < 5) {
-      stalledSince = 0
-    } else if (lastAdvanceTime < 0 || Math.abs(liveTime - lastAdvanceTime) >= 0.15) {
-      lastAdvanceTime = liveTime
-      stalledSince = 0
-    } else if (buffering && !recoverySent && dur > 5) {
-      if (stalledSince === 0) stalledSince = Date.now()
-      else if (Date.now() - stalledSince >= 2800) {
-        recoverySent = true
-        const target = Math.max(5, Math.min(dur - 2, targetSec))
-        console.log(recoverSignal + Math.floor(target))
-      }
-    }
     const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0
     const bufPct = dur > 0 ? Math.max(0, Math.min(100, (getBufferedEnd() / dur) * 100)) : 0
 
@@ -434,7 +412,7 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
       const dur = getDuration()
       const base = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : getTime())
       const step = cmd === 'forward' ? 5 : -5
-      scrubTarget = Math.max(0, dur > 0 ? Math.min(dur - 0.5, base + step) : base + step)
+      scrubTarget = Math.max(0, dur > 0 ? Math.min(lastSeekable(dur), base + step) : base + step)
       root.classList.add('cd-scrubbing')
       clearTimeout(scrubTimer)
       scrubTimer = setTimeout(() => {
@@ -458,10 +436,6 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
     if (r.width <= 0) return
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
     commitSeek(ratio * dur)
-    if (cmd === 'captions') {
-      if (!ccInitDone) syncCaptionsInit(p)
-      if (ccPreferred) applyCaptions(!ccEnabled)
-    }
     show()
     render()
   })
