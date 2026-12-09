@@ -71,4 +71,14 @@ describe('account membership & subscription parsing', () => {
     expect(free.status).toBe('Free')
     expect(free.perks).toEqual([])
   })
+
+  it('prefers the selected multiprofile name and avatar over stale /me/profile primary fields', () => {
+    const info = buildMembershipInfo({
+      jwtBenefits: ['cr_premium'],
+      profile: { profile_name: 'PrimaryUser', avatar: 'main.png' },
+      selectedProfile: { profile_name: 'SecondProfile', avatar: 'sub.png', is_selected: true }
+    })
+    expect(info.profileName).toBe('SecondProfile')
+    expect(info.avatar).toBe('sub.png')
+  })
 })

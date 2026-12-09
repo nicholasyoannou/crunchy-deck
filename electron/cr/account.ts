@@ -78,11 +78,12 @@ function parsePerks(benefits: string[]): string[] {
   return perks
 }
 
-/** Pure parser combining JWT claims, /accounts/v1/me, /accounts/v1/me/profile, and /subs/ payloads. */
+/** Pure parser combining JWT claims, /accounts/v1/me, /accounts/v1/me/profile, selected multiprofile, and /subs/ payloads. */
 export function buildMembershipInfo(input: {
   jwtBenefits?: string[]
   me?: any
   profile?: any
+  selectedProfile?: any
   subsV3?: any
   subsV1?: any
 }): Membership {
@@ -233,8 +234,14 @@ export function buildMembershipInfo(input: {
       (typeof input.profile?.username === 'string' && input.profile.username) ||
       (typeof input.me?.username === 'string' && input.me.username) ||
       null,
-    profileName: (typeof input.profile?.profile_name === 'string' && input.profile.profile_name) || null,
-    avatar: (typeof input.profile?.avatar === 'string' && input.profile.avatar) || null,
+    profileName:
+      (typeof input.selectedProfile?.profile_name === 'string' && input.selectedProfile.profile_name) ||
+      (typeof input.profile?.profile_name === 'string' && input.profile.profile_name) ||
+      null,
+    avatar:
+      (typeof input.selectedProfile?.avatar === 'string' && input.selectedProfile.avatar) ||
+      (typeof input.profile?.avatar === 'string' && input.profile.avatar) ||
+      null,
     createdAt: (typeof input.me?.created === 'string' && input.me.created) || null,
     subscriptionCountry:
       (typeof v1Item?.subscription_country === 'string' && v1Item.subscription_country) ||
@@ -251,10 +258,16 @@ export async function getMembership(): Promise<Membership> {
   const jwtBenefits = Array.isArray(payload?.benefits) ? (payload!.benefits as string[]) : []
   console.log('[membership] benefits', JSON.stringify(jwtBenefits))
 
-  const [me, profile] = await Promise.all([
+  const [me, profile, mp] = await Promise.all([
     crFetch<any>(`${CR.API}/accounts/v1/me`, { bearer: token }).catch(() => null),
-    crFetch<any>(`${CR.API}/accounts/v1/me/profile`, { bearer: token }).catch(() => null)
+    crFetch<any>(`${CR.API}/accounts/v1/me/profile`, { bearer: token }).catch(() => null),
+    getProfiles().catch(() => null)
   ])
+  const selectedProfile =
+    mp?.profiles?.find((x) => x.is_selected) ??
+    (typeof profile?.profile_id === 'string' ? mp?.profiles?.find((x) => x.profile_id === profile.profile_id) : undefined) ??
+    mp?.profiles?.[0] ??
+    null
 
   const externalId =
     (typeof me?.external_id === 'string' && me.external_id) ||
@@ -276,7 +289,7 @@ export async function getMembership(): Promise<Membership> {
     if (subsV1) console.log('[membership] subsV1 keys', Object.keys(subsV1).join(','))
   }
 
-  return buildMembershipInfo({ jwtBenefits, me, profile, subsV3, subsV1 })
+  return buildMembershipInfo({ jwtBenefits, me, profile, selectedProfile, subsV3, subsV1 })
 }
 
 export interface ProfilePrefs {
@@ -323,7 +336,10 @@ export async function getProfilePrefs(): Promise<ProfilePrefs> {
 
   // Prefer /accounts/v1/me/multiprofile's selected profile for maturity restrictions: /me/profile can lag
   // behind PATCH updates until a token refresh, whereas multiprofile reads directly from the profile record.
-  const selected = mp?.profiles?.find((x) => x.is_selected) ?? mp?.profiles?.[0]
+  const selected =
+    mp?.profiles?.find((x) => x.is_selected) ??
+    (profileId ? mp?.profiles?.find((x) => x.profile_id === profileId) : undefined) ??
+    mp?.profiles?.[0]
   if (selected) {
     profileId ||= selected.profile_id
     profileType ||= selected.profile_type

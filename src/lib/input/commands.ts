@@ -65,6 +65,16 @@ function homeIntent(cmd: NavCommand): boolean {
   return true
 }
 
+// Top-level entry routes where Back (B) would otherwise dead-end or bounce back into the `/`
+// redirect loop: open the exit confirmation modal instead.
+export function shouldConfirmExitOnBack(pathname: string, search = ''): boolean {
+  if (pathname === '/home' || pathname === '/' || pathname === '/login') return true
+  // Initial boot profile picker (`/profiles` with no query) has nowhere meaningful to step back to;
+  // in-app switches (`/profiles?pick=1`) and sub-screens (`?new`, `?edit=`, `?pin=`) still use history.back().
+  if (pathname === '/profiles' && !search) return true
+  return false
+}
+
 // Single entry point for ALL input sources (gamepad, keyboard, on-screen test pad).
 export function dispatchCommand(cmd: NavCommand) {
   // Keep: e2e/controller.spec.ts counts dispatched commands from this exact log line.
@@ -206,7 +216,7 @@ export function dispatchCommand(cmd: NavCommand) {
         break
       }
       // Back at a top-level route would otherwise dead-end; confirm exit instead.
-      if (location.pathname === '/home' || location.pathname === '/') {
+      if (shouldConfirmExitOnBack(location.pathname, location.search)) {
         openExit()
       } else {
         // Blur any focused text input cleanly (WITHOUT mutating readOnly while focused, which triggers

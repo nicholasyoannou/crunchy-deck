@@ -252,9 +252,12 @@ export async function updateProfile(profile_id: string, patch: ProfilePatch, pas
   if (typeof patch.profile_name === 'string' && patch.profile_name.trim()) body.profile_name = patch.profile_name.trim()
   if (typeof patch.avatar === 'string') body.avatar = patch.avatar
   if (typeof patch.wallpaper === 'string') body.wallpaper = patch.wallpaper
-  if (patch.maturity_rating === 'M2' || patch.maturity_rating === 'M3') body.maturity_rating = patch.maturity_rating
+  // Crunchyroll's multiprofile v2 endpoint treats extended_maturity_rating and maturity_rating as
+  // mutually exclusive (`mutuallyexclusive` validation error if both are sent in one PATCH).
   if (patch.extended_maturity_rating && typeof patch.extended_maturity_rating === 'object') {
     body.extended_maturity_rating = patch.extended_maturity_rating
+  } else if (patch.maturity_rating === 'M2' || patch.maturity_rating === 'M3') {
+    body.maturity_rating = patch.maturity_rating
   }
   const url = passToken
     ? `${CR.API}/accounts/v2/${encodeURIComponent(accountId())}/multiprofile/${encodeURIComponent(profile_id)}`

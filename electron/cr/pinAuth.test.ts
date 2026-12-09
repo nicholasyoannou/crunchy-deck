@@ -172,4 +172,28 @@ describe('Profile PIN auth endpoints', () => {
       form: { refresh_token: 'tok-refresh', grant_type: 'refresh_token', scope: 'offline_access' }
     })
   })
+
+  it('omits maturity_rating when extended_maturity_rating is provided (mutually exclusive in CR v2)', async () => {
+    crFetchMock.mockResolvedValueOnce({ profile_id: 'prof-9' })
+    crFetchMock.mockResolvedValueOnce({
+      access_token: 'tok-access-4',
+      refresh_token: 'tok-refresh-4',
+      account_id: 'acc-123',
+      expires_in: 3600
+    })
+    await updateProfile(
+      'prof-9',
+      { extended_maturity_rating: { UN: '16' }, maturity_rating: 'M2' },
+      'pt-pwd-123'
+    )
+    expect(crFetchMock).toHaveBeenCalledWith(
+      'https://beta-api.crunchyroll.com/accounts/v2/acc-123/multiprofile/prof-9',
+      {
+        bearer: 'tok-access',
+        method: 'PATCH',
+        headers: { CrPassToken: 'pt-pwd-123' },
+        json: { extended_maturity_rating: { UN: '16' } }
+      }
+    )
+  })
 })

@@ -23,8 +23,8 @@
     DEFAULT_SKIP_BACK,
     DEFAULT_SKIP_FORWARD
   } from '$lib/input/bindings'
-  import { prefs, loadPrefs, savePref } from '$lib/api/prefsStore'
-  import { avatarUrl, onAvatarError, setCurrentProfile } from '$lib/api/profileStore'
+  import { prefs, loadPrefs, savePref, clearPrefs } from '$lib/api/prefsStore'
+  import { avatarUrl, currentProfile, onAvatarError, setCurrentProfile } from '$lib/api/profileStore'
   import { openPicker } from '$lib/ui/picker'
   import {
     pickerOptions,
@@ -38,8 +38,7 @@
     RATING_SYSTEMS,
     resolveRatingSystem,
     activeRatingCode,
-    getRatingOption,
-    isUnrestrictedCode
+    getRatingOption
   } from '$lib/data/contentRatings'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
   import Icon from '$lib/ui/Icon.svelte'
@@ -347,10 +346,7 @@
     contentSavedMsg = ''
     const res = await window.cr.auth.updateProfile(
       profileId,
-      {
-        extended_maturity_rating: { [ratingSystem]: code },
-        maturity_rating: isUnrestrictedCode(ratingSystem, code) ? 'M3' : 'M2'
-      },
+      { extended_maturity_rating: { [ratingSystem]: code } },
       passToken
     )
     if (!res.ok) {
@@ -426,6 +422,7 @@
     busy = true
     await window.cr.auth.logout()
     setCurrentProfile(null)
+    clearPrefs()
     clearHome() // drop the signed-in user's cached home feed
     goto('/login')
   }
@@ -672,14 +669,14 @@
           <div class="flex items-center justify-between gap-4 border-b border-white/5 p-4">
             <div class="flex min-w-0 items-center gap-3.5">
               <img
-                src={avatarUrl(membership?.avatar ?? undefined)}
+                src={avatarUrl($currentProfile?.avatar ?? membership?.avatar ?? undefined)}
                 alt=""
                 onerror={onAvatarError}
                 class="h-12 w-12 shrink-0 rounded-xl bg-surface-2 object-cover ring-1 ring-white/10"
               />
               <div class="min-w-0">
                 <p class="truncate text-base font-extrabold text-white">
-                  {membership?.profileName || membership?.username || 'Crunchyroll Account'}
+                  {$currentProfile?.name || membership?.profileName || membership?.username || 'Crunchyroll Account'}
                 </p>
                 {#if membership?.email}
                   <p class="truncate text-xs text-white/50">{membership.email}</p>
@@ -920,7 +917,7 @@
             <div class="min-w-0">
               <div class="flex items-center gap-2">
                 <span class="truncate font-extrabold text-white">
-                  {membership?.profileName || membership?.username || 'Current profile'}
+                  {$currentProfile?.name || membership?.profileName || membership?.username || 'Current profile'}
                 </span>
                 {#if $prefs?.profileType === 'case_closed'}
                   <span class="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-white/75">Teen</span>
