@@ -157,6 +157,8 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
   let lastAdvanceTime = -1
   let stalledSince = 0
   let recoverySent = false
+  let hasPlayed = false
+  let hasUserSeek = false
   let adMuted = false
   let segments = []
   let renderedSegDur = 0
@@ -205,6 +207,7 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
     const dur = getDuration()
     const next = Math.max(0, dur > 0 ? Math.min(dur - 0.5, sec) : sec)
     scrubTarget = null
+    hasUserSeek = true
     seekExpected = next
     seekingUntil = Date.now() + 1800
     root.classList.remove('cd-scrubbing')
@@ -359,9 +362,11 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
     }
     const cur = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : liveTime)
 
-    // Watchdog for YouTube's SABR 60s stall: if buffering/unstarted with zero playback advance for >= 3.5s
-    // while not paused/ended/scrubbing, ask main.ts to reload the embed cleanly at the exact target timestamp.
-    if (paused || ended || scrubTarget !== null) {
+    // Watchdog for YouTube's SABR 60s seek stall: ONLY arm after playback has actually started or the user
+    // has sought (never at t=0 during initial load, which would cause an infinite start=0 reload loop!).
+    if (liveTime >= 0.5 && !buffering) hasPlayed = true
+    const targetSec = seekExpected !== null ? seekExpected : liveTime
+    if (paused || ended || scrubTarget !== null || (!hasPlayed && !hasUserSeek) || targetSec < 5) {
       stalledSince = 0
     } else if (lastAdvanceTime < 0 || Math.abs(liveTime - lastAdvanceTime) >= 0.15) {
       lastAdvanceTime = liveTime
@@ -370,7 +375,7 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
       if (stalledSince === 0) stalledSince = Date.now()
       else if (Date.now() - stalledSince >= 2800) {
         recoverySent = true
-        const target = Math.max(0, Math.min(dur - 2, seekExpected !== null ? seekExpected : liveTime))
+        const target = Math.max(5, Math.min(dur - 2, targetSec))
         console.log(recoverSignal + Math.floor(target))
       }
     }

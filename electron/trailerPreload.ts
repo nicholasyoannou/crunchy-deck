@@ -6,18 +6,18 @@ import { webFrame } from 'electron'
 const STRIP_ADS_MAIN_WORLD = `(() => {
   if (window.__cdAdStrip) return
   window.__cdAdStrip = true
-  const strip = (obj) => {
-    if (!obj || typeof obj !== 'object') return obj
+  const strip = (obj, depth = 0) => {
+    if (!obj || typeof obj !== 'object' || depth > 4) return obj
     if ('adPlacements' in obj) obj.adPlacements = []
     if ('playerAds' in obj) obj.playerAds = []
     if ('adSlots' in obj) obj.adSlots = []
     if ('adBreakHeartbeatParams' in obj) delete obj.adBreakHeartbeatParams
     if ('adBreakParams' in obj) delete obj.adBreakParams
-    if (obj.playerResponse && typeof obj.playerResponse === 'object') strip(obj.playerResponse)
-    if (obj.PLAYER_VARS && typeof obj.PLAYER_VARS === 'object') strip(obj.PLAYER_VARS)
-    if (obj.args && typeof obj.args === 'object') strip(obj.args)
+    if (obj.playerResponse && typeof obj.playerResponse === 'object') strip(obj.playerResponse, depth + 1)
+    if (obj.PLAYER_VARS && typeof obj.PLAYER_VARS === 'object') strip(obj.PLAYER_VARS, depth + 1)
+    if (obj.args && typeof obj.args === 'object') strip(obj.args, depth + 1)
     if (typeof obj.embedded_player_response === 'string' && /adPlacements|playerAds|adSlots/.test(obj.embedded_player_response)) {
-      try { obj.embedded_player_response = JSON.stringify(strip(origParse(obj.embedded_player_response))) } catch {}
+      try { obj.embedded_player_response = JSON.stringify(strip(origParse(obj.embedded_player_response), depth + 1)) } catch {}
     }
     return obj
   }
