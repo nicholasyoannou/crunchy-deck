@@ -1,5 +1,6 @@
 <script lang="ts">
   import { fade } from 'svelte/transition'
+  import { untrack } from 'svelte'
   import { themePlayer } from './themePlayer'
   import ButtonGlyph from './ButtonGlyph.svelte'
 
@@ -133,7 +134,7 @@
     ended = failed = retrying = false
     buffering = true
     retryCount = 0
-    retryKey += 1
+    untrack(() => (retryKey += 1)) // a fresh <video>; untracked, or every Y swap and 503 retry would re-run this reset
     show()
     const onCmd = (e: Event) => {
       const cmd = (e as CustomEvent<string>).detail
