@@ -5,19 +5,36 @@
 
   // Same look and buttons as the trailer player (electron/trailerUi.ts): A play/pause, Left/Right 10s, B close;
   // Y swaps to the karaoke version (kara.moe) and back, carrying on from the same point.
+  // Scrubbing is debounced and transient HTTP 503 rate-limit errors (v.animethemes.moe nginx limit_req) auto-retry
+  // at the user's target timestamp instead of locking onto an error screen.
+  const RETRY_DELAYS = [2500, 5500, 6500]
+
   let video: HTMLVideoElement | undefined = $state()
   let time = $state(0)
   let duration = $state(0)
+  let bufferedEnd = $state(0)
   let paused = $state(true)
   let ended = $state(false)
+  let buffering = $state(true)
   let shown = $state(true)
   let failed = $state(false)
+  let retrying = $state(false)
+  let retryCount = $state(0)
+  let retryKey = $state(0)
   // The open song's file, kept through the close fade: blanking it there made the fading <video> raise an error that
   // could land on the next song's player.
   let src = $state('')
   let sing = $state(false) // playing the karaoke version
-  let resumeAt = 0 // where to pick up after swapping versions
+  let scrubTarget: number | null = $state(null)
+  let lastSeekTarget: number | null = null
+  let resumeAt = 0 // where to pick up after swapping versions or recovering from a 503
   let hideTimer: ReturnType<typeof setTimeout> | undefined
+  let scrubTimer: ReturnType<typeof setTimeout> | undefined
+  let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+  const shownTime = $derived(scrubTarget ?? time)
+  const progressPct = $derived(duration > 0 ? Math.max(0, Math.min(100, (shownTime / duration) * 100)) : 0)
+  const bufferedPct = $derived(duration > 0 ? Math.max(0, Math.min(100, (bufferedEnd / duration) * 100)) : 0)
 
   const fmt = (s: number) => {
     const t = Math.max(0, Math.floor(s || 0))
@@ -28,8 +45,79 @@
     shown = true
     clearTimeout(hideTimer)
     hideTimer = setTimeout(() => {
-      if (video && !video.paused) shown = false
+      if (video && !video.paused && scrubTarget === null) shown = false
     }, 3000)
+  }
+
+  function isBufferedAt(v: HTMLVideoElement, sec: number): boolean {
+    try {
+      for (let i = 0; i < v.buffered.length; i++) {
+        if (sec >= v.buffered.start(i) && sec <= v.buffered.end(i) - 0.25) return true
+      }
+    } catch {
+      /* ignore */
+    }
+    return false
+  }
+
+  function updateBuffered(v: HTMLVideoElement) {
+    try {
+      if (v.buffered.length > 0) {
+        bufferedEnd = v.buffered.end(v.buffered.length - 1)
+      }
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function commitScrub() {
+    clearTimeout(scrubTimer)
+    scrubTimer = undefined
+    const target = scrubTarget
+    scrubTarget = null
+    if (target === null || !video) return
+    lastSeekTarget = target
+    buffering = !isBufferedAt(video, target)
+    video.currentTime = target
+  }
+
+  function triggerRetryNow() {
+    clearTimeout(retryTimer)
+    retryTimer = undefined
+    clearTimeout(scrubTimer)
+    scrubTimer = undefined
+    resumeAt = scrubTarget ?? lastSeekTarget ?? time
+    scrubTarget = null
+    failed = false
+    retrying = false
+    retryCount = 0
+    buffering = true
+    retryKey += 1
+  }
+
+  function handleVideoError() {
+    if (!$themePlayer.open) return
+    clearTimeout(retryTimer)
+    const target = scrubTarget ?? lastSeekTarget ?? time
+    if (retryCount < RETRY_DELAYS.length) {
+      const delay = RETRY_DELAYS[retryCount]
+      resumeAt = target
+      scrubTarget = null
+      clearTimeout(scrubTimer)
+      scrubTimer = undefined
+      retrying = true
+      buffering = true
+      failed = false
+      retryTimer = setTimeout(() => {
+        if (!$themePlayer.open) return
+        retryCount += 1
+        retryKey += 1
+      }, delay)
+      return
+    }
+    retrying = false
+    buffering = false
+    failed = true
   }
 
   $effect(() => {
@@ -38,24 +126,56 @@
     src = $themePlayer.src
     sing = false
     resumeAt = 0
-    time = duration = 0
+    lastSeekTarget = null
+    scrubTarget = null
+    time = duration = bufferedEnd = 0
     paused = true
-    ended = failed = false
+    ended = failed = retrying = false
+    buffering = true
+    retryCount = 0
+    retryKey += 1
     show()
     const onCmd = (e: Event) => {
       const cmd = (e as CustomEvent<string>).detail
       const v = video
-      if (v && cmd === 'toggle') {
-        if (v.ended) v.currentTime = 0
-        void (v.paused || v.ended ? v.play() : v.pause())
+      if (cmd === 'toggle') {
+        if (failed) {
+          triggerRetryNow()
+        } else if (v) {
+          if (scrubTarget !== null) commitScrub()
+          if (v.ended) v.currentTime = 0
+          void (v.paused || v.ended ? v.play() : v.pause())
+        }
       }
-      if (v && cmd === 'back') v.currentTime = Math.max(0, v.currentTime - 10)
-      if (v && cmd === 'forward' && v.duration) v.currentTime = Math.min(v.duration - 0.5, v.currentTime + 10)
+      if (v && (cmd === 'back' || cmd === 'forward')) {
+        const dur = v.duration || duration
+        const base = scrubTarget ?? v.currentTime
+        const maxT = dur > 1 ? dur - 1 : Math.max(0, dur - 0.25)
+        const next = cmd === 'back' ? Math.max(0, base - 10) : dur > 0 ? Math.min(maxT, base + 10) : base + 10
+        // If already in Chromium's local buffer and not mid-scrub, seek immediately with zero HTTP requests;
+        // otherwise debounce 350ms so rapid presses collapse into one Range request (avoids nginx 503).
+        if (scrubTarget === null && isBufferedAt(v, next)) {
+          lastSeekTarget = next
+          v.currentTime = next
+          time = next
+        } else {
+          scrubTarget = next
+          clearTimeout(scrubTimer)
+          scrubTimer = setTimeout(commitScrub, 350)
+        }
+      }
       if (cmd === 'karaoke' && $themePlayer.karaoke) {
-        resumeAt = v?.currentTime ?? 0
+        clearTimeout(scrubTimer)
+        clearTimeout(retryTimer)
+        resumeAt = scrubTarget ?? v?.currentTime ?? 0
+        scrubTarget = null
+        lastSeekTarget = null
         sing = !sing
         src = sing ? $themePlayer.karaoke : $themePlayer.src
-        failed = false
+        failed = retrying = false
+        buffering = true
+        retryCount = 0
+        retryKey += 1
       }
       show()
     }
@@ -63,6 +183,8 @@
     return () => {
       window.removeEventListener('cr:theme-cmd', onCmd)
       clearTimeout(hideTimer)
+      clearTimeout(scrubTimer)
+      clearTimeout(retryTimer)
       video?.pause() // silent while it fades out
     }
   })
@@ -70,37 +192,79 @@
 
 {#if $themePlayer.open}
   <div id="theme-player" class="fixed inset-0 z-[70] bg-black" transition:fade={{ duration: 150 }}>
-    <!-- svelte-ignore a11y_media_has_caption -->
-    <video
-      bind:this={video}
-      {src}
-      autoplay
-      playsinline
-      ontimeupdate={(e) => (time = e.currentTarget.currentTime)}
-      ondurationchange={(e) => (duration = e.currentTarget.duration)}
-      onloadedmetadata={(e) => {
-        if (resumeAt) e.currentTarget.currentTime = Math.min(resumeAt, e.currentTarget.duration - 0.5)
-        resumeAt = 0
-      }}
-      onplay={() => (paused = ended = false)}
-      onpause={() => (paused = true)}
-      onended={() => (ended = true)}
-      onerror={() => (failed = true)}
-      onclick={() => window.dispatchEvent(new CustomEvent('cr:theme-cmd', { detail: 'toggle' }))}
-      class="h-full w-full object-contain"
-    ></video>
+    {#key retryKey}
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video
+        bind:this={video}
+        {src}
+        autoplay
+        playsinline
+        preload="auto"
+        ontimeupdate={(e) => {
+          time = e.currentTarget.currentTime
+          updateBuffered(e.currentTarget)
+        }}
+        onprogress={(e) => updateBuffered(e.currentTarget)}
+        ondurationchange={(e) => (duration = e.currentTarget.duration)}
+        onloadedmetadata={(e) => {
+          const v = e.currentTarget
+          duration = v.duration || duration
+          if (resumeAt > 0 && v.duration > 1) {
+            v.currentTime = Math.min(resumeAt, v.duration - 1)
+          }
+          resumeAt = 0
+        }}
+        onwaiting={() => (buffering = true)}
+        onseeking={() => {
+          if (video && !isBufferedAt(video, video.currentTime)) buffering = true
+        }}
+        onseeked={() => (buffering = false)}
+        oncanplay={() => {
+          buffering = false
+          retrying = false
+        }}
+        onplaying={() => {
+          paused = ended = buffering = retrying = failed = false
+          retryCount = 0
+          lastSeekTarget = null
+        }}
+        onplay={() => (paused = ended = false)}
+        onpause={() => (paused = true)}
+        onended={() => {
+          ended = true
+          buffering = false
+        }}
+        onerror={handleVideoError}
+        onclick={() => window.dispatchEvent(new CustomEvent('cr:theme-cmd', { detail: 'toggle' }))}
+        class="h-full w-full object-contain"
+      ></video>
+    {/key}
+
+    {#if buffering && !failed && scrubTarget === null}
+      <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-3">
+        <div class="h-10 w-10 animate-spin rounded-full border-[3px] border-white/20 border-t-brand"></div>
+        {#if retrying}
+          <span class="rounded-full bg-black/75 px-3 py-1 text-xs font-semibold text-white/80">
+            Waiting for {sing ? 'kara.moe' : 'AnimeThemes'}…
+          </span>
+        {/if}
+      </div>
+    {/if}
 
     {#if failed}
       <div class="absolute inset-0 grid place-items-center text-center">
         <div>
           <p class="mb-1 font-bold text-white">This video couldn't be played</p>
-          <p class="text-sm text-white/55">{sing ? 'kara.moe' : 'AnimeThemes'} may be unreachable right now.</p>
+          <p class="text-sm text-white/55">{sing ? 'kara.moe' : 'AnimeThemes'} may be rate-limiting or unreachable. Press A to retry.</p>
         </div>
       </div>
     {/if}
 
     <div
-      class="pointer-events-none absolute inset-0 flex flex-col justify-between transition-opacity duration-300 {shown || paused || failed
+      class="pointer-events-none absolute inset-0 flex flex-col justify-between transition-opacity duration-300 {shown ||
+      paused ||
+      failed ||
+      scrubTarget !== null
         ? 'opacity-100'
         : 'opacity-0'}"
     >
@@ -115,13 +279,16 @@
       <div class="bg-gradient-to-t from-black/85 to-transparent px-10 pb-7 pt-16">
         <div class="flex items-center gap-4">
           <span class="w-6 text-center text-xl text-white">{paused || ended ? '▶' : '❚❚'}</span>
-          <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-white/25">
-            <div class="h-full bg-brand" style="width:{duration ? (time / duration) * 100 : 0}%"></div>
+          <div class="relative flex-1 overflow-hidden rounded-full bg-white/25 transition-all {scrubTarget !== null ? 'h-2.5' : 'h-1.5'}">
+            <div class="absolute inset-y-0 left-0 bg-white/30" style="width:{bufferedPct}%"></div>
+            <div class="absolute inset-y-0 left-0 bg-brand" style="width:{progressPct}%"></div>
           </div>
-          <span class="font-mono text-sm font-semibold text-white/80">{fmt(time)} / {fmt(duration)}</span>
+          <span class="font-mono text-sm font-semibold text-white/80">{fmt(shownTime)} / {fmt(duration)}</span>
         </div>
         <div class="mt-3.5 flex items-center gap-6 text-sm font-semibold text-white/70">
-          <span class="inline-flex items-center gap-2"><ButtonGlyph button="a" size="xs" />{ended ? 'Replay' : paused ? 'Play' : 'Pause'}</span>
+          <span class="inline-flex items-center gap-2"
+            ><ButtonGlyph button="a" size="xs" />{failed ? 'Retry' : ended ? 'Replay' : paused ? 'Play' : 'Pause'}</span
+          >
           <span>◀ ▶ 10s</span>
           {#if $themePlayer.karaoke}
             <span class="inline-flex items-center gap-2"><ButtonGlyph button="y" size="xs" />{sing ? 'Original' : 'Karaoke'}</span>
@@ -132,4 +299,3 @@
     </div>
   </div>
 {/if}
-
