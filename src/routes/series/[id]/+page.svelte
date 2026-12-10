@@ -1,5 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { moveFocus } from '$lib/input/navigate'
+  import {
+    autoFocus,
+    beginDeferredInput,
+    endDeferredInput,
+    focusMovedWhileLoading,
+    noteFocusMoved,
+    takeDeferredInput
+  } from '$lib/input/deferredInput'
   import { page } from '$app/stores'
   import { goto } from '$app/navigation'
   import { mapSeriesInfo, mapSeasons, mapEpisodes, placeholder } from '$lib/api/map'
@@ -77,7 +86,7 @@
     }
     epsLoading = false
     phase = 'ready'
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-focusable]')?.focus())
+    settleFocus(document.querySelector<HTMLElement>('#app-content [data-focusable]'))
   }
 
   async function toggleWatchlist(): Promise<boolean | null> {
@@ -182,6 +191,15 @@
     })
   }
 
+  onMount(() => {
+    beginDeferredInput()
+    window.addEventListener('focusin', noteFocusMoved)
+    return () => {
+      window.removeEventListener('focusin', noteFocusMoved)
+      endDeferredInput()
+    }
+  })
+
   onMount(async () => {
     if (!window.cr) {
       phase = 'error'
@@ -210,8 +228,27 @@
     if (want > 0) selected = want
     if (seasons[selected]) await loadEps(seasons[selected].id)
     const ep = spot?.episode != null ? episodes.findIndex((e) => e.episodeNumber === spot.episode) : -1
-    requestAnimationFrame(() => (document.getElementById(`ep-${ep}`) ?? document.querySelector<HTMLElement>('[data-focusable]'))?.focus())
+    settleFocus(document.getElementById(`ep-${ep}`) ?? document.querySelector<HTMLElement>('#app-content [data-focusable]'))
   })
+
+  // The page's own initial focus, unless the user already moved focus while it was loading. Controller input that
+  // arrived while the skeleton had nothing focusable is replayed once the content is up, so it isn't lost.
+  function settleFocus(target: HTMLElement | null) {
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        const queued = takeDeferredInput()
+        const userMoved = focusMovedWhileLoading()
+        endDeferredInput()
+        if (!userMoved && target) autoFocus(() => target.focus())
+        // The user already steered focus once something was focusable; don't add the earlier presses on top.
+        if (userMoved) return
+        for (const q of queued) {
+          if (q.kind === 'move') moveFocus(q.dir)
+          else window.dispatchEvent(new CustomEvent('cr:season-step', { detail: q.step }))
+        }
+      })
+    )
+  }
 </script>
 
 {#if phase === 'error'}

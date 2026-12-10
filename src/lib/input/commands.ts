@@ -1,4 +1,5 @@
 import { moveFocus } from './navigate'
+import { noteCommand } from './deferredInput'
 import type { NavCommand } from './gamepad'
 import { isNavOpen, isExitOpen, openNav, closeNav, openExit, closeExit } from '$lib/nav/overlays'
 import { isPickerOpen, closePicker } from '$lib/ui/picker'
@@ -77,6 +78,21 @@ export function shouldConfirmExitOnBack(pathname: string, search = ''): boolean 
 
 // Single entry point for ALL input sources (gamepad, keyboard, on-screen test pad).
 export function dispatchCommand(cmd: NavCommand) {
+  const focusablesBefore = document.querySelectorAll('#app-content [data-focusable]').length
+  const overlayBefore = overlayOpen()
+  try {
+    runCommand(cmd)
+  } finally {
+    // A press that opened an overlay (e.g. Left opening the side menu) was not lost.
+    noteCommand(cmd, overlayBefore || overlayOpen() ? 1 : focusablesBefore)
+  }
+}
+
+function overlayOpen(): boolean {
+  return isNavOpen() || isExitOpen() || isPickerOpen() || isEpisodeOptionsOpen() || isTrailerOpen() || isThemePlayerOpen() || moduleConsentOpen()
+}
+
+function runCommand(cmd: NavCommand) {
   // Keep: e2e/controller.spec.ts counts dispatched commands from this exact log line.
   window.cr?.log(`[cmd] ${cmd} @ ${location.pathname}`)
 
