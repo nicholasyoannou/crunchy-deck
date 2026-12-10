@@ -3,8 +3,10 @@ import { test, expect, type Page } from '@playwright/test'
 // A series page driven with a simulated controller. `window.cr` is a stand-in: a two-season show whose series
 // trailer is Season 1's, and a Season 2 trailer found by the per-season lookup.
 
-async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
-  await page.addInitScript(() => {
+// `hold` keeps `window.cr.api.series()` (or `.episodes()`) waiting until the test calls `release()`, so the page can be
+// driven while it is still showing its skeleton.
+async function open(page: Page, path = '/series/S1', focused = '#hero-play', hold?: 'series' | 'episodes') {
+  await page.addInitScript((hold?: 'series' | 'episodes') => {
     const w = window as any
     const ok = <T,>(data: T) => Promise.resolve({ ok: true, data })
     const no = async () => ({ ok: false, error: 'a stand-in' })
@@ -27,14 +29,17 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
     ]
     w.cr = new Proxy(
       {
-        log: () => {},
+        log: (m: string) => {
+          if (String(m).startsWith('[cmd]')) ((w.__cmds ??= []) as string[]).push(String(m))
+        },
         version: '0.0.0',
         steam: false,
         onWindowFocus: () => () => {},
         auth: fallback({ status: () => ok({ authenticated: true }) }),
         api: fallback({
-          series: () =>
-            ok({
+          series: async () => {
+            if (hold === 'series') await new Promise<void>((r) => (w.__releaseSeries = r))
+            return ok({
               series: {
                 id: 'S1',
                 title: 'A Made-Up Show',
@@ -52,7 +57,8 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
               },
               seasons,
               upNext: null
-            }),
+            })
+          },
           themes: (anilistId: number) => {
             w.__calls.push(`themes:${anilistId}`)
             return ok([
@@ -88,10 +94,12 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
                 fully_watched: false
               }
             ]),
-          episodes: (seasonId: string) =>
-            ok(
+          episodes: async (seasonId: string) => {
+            if (hold === 'episodes') await new Promise<void>((r) => (w.__releaseEps = r))
+            return ok(
               ['First', 'Second'].map((t, i) => ({ id: `${seasonId}-e${i + 1}`, title: `${t} of ${seasonId}`, episode_number: i + 1, season_number: seasonId === 's1' ? 1 : 2 }))
             )
+          }
         }),
         // Just enough for the player to know what's playing (the video itself fails to load in a test).
         player: fallback({
@@ -121,9 +129,9 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
       },
       { get: (t, k) => (k in t ? (t as any)[k] : fallback({})) }
     )
-  })
+  }, hold)
   await page.goto(path)
-  await expect(page.locator(focused)).toBeFocused({ timeout: 60_000 })
+  if (!hold) await expect(page.locator(focused)).toBeFocused({ timeout: 60_000 })
 }
 
 async function press(page: Page, button: number) {
@@ -289,4 +297,78 @@ test('Series info is its own page: details, trailers per season, and openings an
 
   await page.keyboard.press('Backspace') // B: back to the series
   await expect(page).toHaveURL(/\/series\/S1$/)
+})
+
+// Like press(), but keeps the button held until the gamepad poller has dispatched the command (logged as `[cmd] ...`),
+// so parallel workers on a busy machine can't skip over a fixed-length press.
+async function pressAndWait(page: Page, button: number) {
+  const set = (pressed: boolean) =>
+    page.evaluate(({ button, pressed }) => {
+      ;(window as any).__pads[0].buttons[button] = { pressed, touched: pressed, value: Number(pressed) }
+    }, { button, pressed })
+  const dispatched = () => page.evaluate(() => ((window as any).__cmds ?? []).length as number)
+  const before = await dispatched()
+  await set(true)
+  await expect.poll(dispatched, { timeout: 5000 }).toBeGreaterThan(before)
+  await set(false)
+  await page.waitForTimeout(150)
+}
+
+async function release(page: Page, name: '__releaseSeries' | '__releaseEps') {
+  await expect.poll(() => page.evaluate((n) => typeof (window as any)[n] === 'function', name)).toBe(true)
+  await page.evaluate((n) => (window as any)[n](), name)
+}
+const contentFocusables = (page: Page) => page.locator('#app-content [data-focusable]').count()
+
+test('Down pressed while the series skeleton has nothing focusable is applied once the page is up', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 'series')
+  await expect.poll(() => contentFocusables(page)).toBe(0)
+  await pressAndWait(page, 13) // Down
+  await release(page, '__releaseSeries')
+  await expect(page.locator('#ep-0')).toBeVisible()
+  // Without the fix this lands on #hero-play: the press was dropped.
+  await expect(page.locator('#season-0')).toBeFocused()
+})
+
+test('no controller input while loading: the series page still opens on its first element', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 'series')
+  await expect.poll(() => contentFocusables(page)).toBe(0)
+  await release(page, '__releaseSeries')
+  await expect(page.locator('#hero-play')).toBeFocused()
+})
+
+test('Down pressed while the episodes are skeleton-loading is not reset when they arrive', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 'episodes')
+  await expect(page.locator('#hero-play')).toBeFocused()
+  await pressAndWait(page, 13) // Down: hero -> first season chip
+  await expect(page.locator('#season-0')).toBeFocused()
+  await release(page, '__releaseEps')
+  await expect(page.locator('#ep-0')).toBeVisible()
+  // Without the fix the page's own initial focus pulls it back to #hero-play.
+  await page.waitForTimeout(300)
+  await expect(page.locator('#season-0')).toBeFocused()
+})
+
+test('R1 pressed while the series skeleton has nothing focusable switches season once the page is up', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 'series')
+  await expect.poll(() => contentFocusables(page)).toBe(0)
+  await pressAndWait(page, 5) // R1
+  await release(page, '__releaseSeries')
+  await expect(page.locator('#ep-0')).toBeVisible()
+  await expect(page.locator('#ep-0')).toContainText('First of s2')
+  await expect(page.locator('#season-1')).toBeFocused()
+})
+
+test('Left pressed while the series skeleton is up opens the side menu and is not replayed later', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 'series')
+  await expect.poll(() => contentFocusables(page)).toBe(0)
+  await pressAndWait(page, 14) // Left
+  await expect(page.locator('nav')).toBeVisible()
+  await pressAndWait(page, 1) // B: close the menu
+  await expect(page.locator('nav')).toHaveCount(0)
+  await release(page, '__releaseSeries')
+  await expect(page.locator('#ep-0')).toBeVisible()
+  await page.waitForTimeout(300)
+  await expect(page.locator('nav')).toHaveCount(0)
+  await expect(page.locator('#hero-play')).toBeFocused()
 })
