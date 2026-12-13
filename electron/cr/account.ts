@@ -2,7 +2,22 @@
 // re-mints it per profile), so GET/PATCH /accounts/v1/me/profile read+write the CURRENTLY selected
 // profile — exactly the per-profile prefs the official apps sync.
 import { crFetch, CR } from './client.js'
-import { accessToken, accountCountry, getProfiles, profileGeneration, type ExtendedMaturityRating } from './auth.js'
+import { accessToken, accountCountry, accountId, getProfiles, profileGeneration, type ExtendedMaturityRating } from './auth.js'
+
+/** Pure: whether a /subs/v4/accounts/{id}/subscriptions payload has its current subscription on hold (failed renewal). */
+export function isSubscriptionOnHold(v4: any): boolean | null {
+  if (!Array.isArray(v4?.subscriptions)) return null
+  return v4.subscriptions.some((s: any) => s?.current !== false && (s?.status === 'hold' || s?.plan?.onHold === true))
+}
+
+// Only v4 reports a hold: v3 still says is_active while a failed renewal is pending. null = couldn't tell.
+export async function subscriptionOnHold(): Promise<boolean | null> {
+  const token = await accessToken()
+  const v4 = await crFetch<any>(`${CR.API}/subs/v4/accounts/${encodeURIComponent(accountId())}/subscriptions`, {
+    bearer: token
+  }).catch(() => null)
+  return isSubscriptionOnHold(v4)
+}
 
 function decodeJwt(token: string): Record<string, unknown> | null {
   try {

@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { buildMembershipInfo } from './account.js'
+import { buildMembershipInfo, isSubscriptionOnHold } from './account.js'
+
+describe('isSubscriptionOnHold (/subs/v4/accounts/{id}/subscriptions)', () => {
+  it('flags a current subscription whose payment is on hold', () => {
+    // Shape from a real web HAR: renewal failed, invoice pending, v3 still says is_active.
+    const v4 = { subscriptions: [{ current: true, status: 'hold', plan: { sku: 'cr_premium.1_month', onHold: true, inGrace: false } }] }
+    expect(isSubscriptionOnHold(v4)).toBe(true)
+  })
+
+  it('is false for an active subscription and null when the payload is unusable', () => {
+    expect(isSubscriptionOnHold({ subscriptions: [{ current: true, status: 'active', plan: { onHold: false } }] })).toBe(false)
+    expect(isSubscriptionOnHold({ subscriptions: [] })).toBe(false)
+    expect(isSubscriptionOnHold(null)).toBe(null)
+  })
+})
 
 describe('account membership & subscription parsing', () => {
   it('parses full Mega Fan monthly subscription details from subsV3 + subsV1 + me', () => {

@@ -12,6 +12,7 @@
 
   let profiles = $state<CrProfile[]>([])
   let maxProfiles = $state(1)
+  let tierMaxProfiles = $state(1)
   let phase = $state<'loading' | 'ready' | 'error'>('loading')
   let error = $state('')
   let busy = $state(false)
@@ -85,8 +86,47 @@
     )
   }
 
+  // Without premium (lapsed or on hold) CR marks profiles past tier_max_profiles can_switch:false and refuses the
+  // switch even with the right PIN. Say why with Crunchyroll's own wording, as its web/app pickers do.
+  const MEMBERSHIP_URL = 'https://www.crunchyroll.com/account/membership'
+  let onHold: boolean | null | undefined // undefined = not asked yet
+  async function showPremiumBlocked(kind: 'profile' | 'add', returnFocusId: string) {
+    if (onHold === undefined) {
+      const r = await window.cr.account.onHold()
+      onHold = r.ok ? r.data : null
+    }
+    const what = kind === 'add' ? 'create profiles' : 'continue using all your profiles'
+    openInfoSheet(
+      onHold
+        ? {
+            eyebrow: 'Premium on hold',
+            title: 'Your subscription is on hold',
+            text: `To ${what}, log in with your main profile and update your payment info. Scan to open your membership on your phone.`,
+            url: MEMBERSHIP_URL
+          }
+        : kind === 'add'
+          ? {
+              eyebrow: 'Premium',
+              title: 'Get More With a Premium Membership',
+              text: 'Create more profiles by upgrading your membership. Scan to upgrade on your phone.',
+              url: MEMBERSHIP_URL
+            }
+          : {
+              eyebrow: 'Premium',
+              title: 'Continue Using All Your Profiles by Resubscribing',
+              text: 'This profile needs a Crunchyroll Premium membership. Scan to resubscribe on your phone.',
+              url: MEMBERSHIP_URL
+            },
+      returnFocusId
+    )
+  }
+
   async function choose(p: CrProfile) {
     if (busy) return
+    if (p.can_switch === false) {
+      await showPremiumBlocked('profile', `profile-${profiles.indexOf(p)}`)
+      return
+    }
     if (p.is_pin_protected) {
       openPinPrompt(p, 'switch')
       return
@@ -433,6 +473,10 @@
   }
 
   function startCreate() {
+    if (profiles.length >= tierMaxProfiles) {
+      void showPremiumBlocked('add', 'profile-add')
+      return
+    }
     formName = `Profile ${profiles.length + 1}`
     formAvatar = randomAvatar()
     formWallpaper = randomWallpaper()
@@ -593,6 +637,7 @@
     }
     profiles = res.data.profiles
     maxProfiles = res.data.maxProfiles
+    tierMaxProfiles = res.data.tierMaxProfiles
     return true
   }
 
@@ -768,7 +813,16 @@
               class="relative h-32 w-32 overflow-hidden rounded-2xl bg-surface-2 opacity-80 ring-2 ring-white/10 transition duration-150 group-select:opacity-100 group-select:scale-105 group-select:ring-4 group-select:ring-brand"
             >
               <img src={AVATAR(p.avatar)} alt={label(p)} onerror={onAvatarError} class="h-full w-full object-cover" />
-              {#if p.is_pin_protected}
+              {#if p.can_switch === false}
+                <!-- CR's own premium-blocked style: 60% black over the avatar and its gold crown, replacing the PIN badge. -->
+                <span
+                  title="Needs Premium"
+                  aria-label="Needs Premium"
+                  class="absolute inset-0 grid place-items-center bg-black/60 text-[#FAB818]"
+                >
+                  <Icon name="crown" size={44} stroke={1.8} />
+                </span>
+              {:else if p.is_pin_protected}
                 <span
                   title="PIN protected"
                   aria-label="PIN protected"

@@ -157,6 +157,7 @@ export interface Profile {
   is_selected?: boolean
   is_primary?: boolean
   is_pin_protected?: boolean
+  can_switch?: boolean // false = past the plan's tier_max_profiles (premium lapsed/on hold); CR refuses the switch
   profile_type?: string
   maturity_rating?: string
   extended_maturity_rating?: ExtendedMaturityRating
@@ -171,13 +172,15 @@ export interface ProfilePatch {
 }
 
 // The account's profiles (GET /accounts/v1/me/multiprofile, Bearer-authed) and how many the plan allows.
-export async function getProfiles(): Promise<{ profiles: Profile[]; maxProfiles: number }> {
+export async function getProfiles(): Promise<{ profiles: Profile[]; maxProfiles: number; tierMaxProfiles: number }> {
   const token = await accessToken()
   const res: any = await crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token })
   const profiles: Profile[] = res?.profiles ?? []
   cachedProfiles = profiles
   updateProfileContextFromList(profiles)
-  return { profiles, maxProfiles: Number(res?.max_profiles) || profiles.length }
+  const maxProfiles = Number(res?.max_profiles) || profiles.length
+  // How many profiles the current plan allows: drops to 1 while premium is lapsed or on hold.
+  return { profiles, maxProfiles, tierMaxProfiles: Number(res?.tier_max_profiles) || maxProfiles }
 }
 
 /** Resolves the active profile ID and whether it is the account's main (primary) profile. */
