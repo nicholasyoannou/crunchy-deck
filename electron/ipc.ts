@@ -54,7 +54,7 @@ import { loadHistory } from './cr/history.js'
 import { resolveStream, releaseStream, setPlayhead } from './cr/stream.js'
 import { skipMarkers, nextEpisode } from './cr/markers.js'
 import { requestDeviceCode, pollDeviceToken } from './cr/device.js'
-import { getMembership, getProfilePrefs, setProfilePrefs, type ProfilePrefsPatch } from './cr/account.js'
+import { getMembership, getProfilePrefs, setProfilePrefs, subscriptionOnHold, type ProfilePrefsPatch } from './cr/account.js'
 
 type Result<T> = { ok: true; data: T } | { ok: false; error: string; authExpired?: boolean }
 
@@ -112,6 +112,7 @@ export function registerIpc() {
     wrap(() => switchProfile(profile_id, passToken))
   )
   ipcMain.handle('account:membership', () => wrap(() => getMembership()))
+  ipcMain.handle('account:onHold', () => wrap(() => subscriptionOnHold()))
   ipcMain.handle('account:getPrefs', () => wrap(() => getProfilePrefs()))
   ipcMain.handle('account:setPrefs', (_e, { patch }: { patch: ProfilePrefsPatch }) => wrap(() => setProfilePrefs(patch)))
   ipcMain.handle('api:home', (_e, { locale }: { locale?: string }) => wrap(() => loadHome(locale)))

@@ -16,6 +16,7 @@ interface CrBridge {
   setLocale(locale: string): void // content-metadata locale for subsequent api:* calls (follows the display-language pref)
   account: {
     membership(): Promise<CrResult<AccountMembership>>
+    onHold(): Promise<CrResult<boolean | null>>
     getPrefs(): Promise<CrResult<CrProfilePrefs>>
     setPrefs(patch: Partial<CrProfilePrefs>): Promise<CrResult<{ ok: true }>>
   }
@@ -23,7 +24,7 @@ interface CrBridge {
     login(username: string, password: string): Promise<CrResult<{ authenticated: boolean; account_id?: string; country?: string }>>
     logout(): Promise<CrResult<void>>
     status(): Promise<CrResult<{ authenticated: boolean; offline?: boolean; account_id?: string; country?: string }>>
-    profiles(): Promise<CrResult<{ profiles: CrProfile[]; maxProfiles: number }>>
+    profiles(): Promise<CrResult<{ profiles: CrProfile[]; maxProfiles: number; tierMaxProfiles: number }>>
     switchProfile(profile_id: string, passToken?: string): Promise<CrResult<{ profile_id: string; account_id?: string }>>
     createProfile(name: string, avatar: string, wallpaper?: string, teen?: boolean): Promise<CrResult<CrProfile>>
     updateProfile(
@@ -414,6 +415,7 @@ declare global {
     is_selected?: boolean
     is_primary?: boolean
     is_pin_protected?: boolean
+    can_switch?: boolean
     profile_type?: string
     maturity_rating?: string
     extended_maturity_rating?: ExtendedMaturityRating

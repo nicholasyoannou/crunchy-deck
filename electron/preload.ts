@@ -66,6 +66,7 @@ contextBridge.exposeInMainWorld('cr', {
   },
   account: {
     membership: () => ipcRenderer.invoke('account:membership'),
+    onHold: () => ipcRenderer.invoke('account:onHold'),
     getPrefs: () => ipcRenderer.invoke('account:getPrefs'),
     setPrefs: (patch: Record<string, unknown>) => ipcRenderer.invoke('account:setPrefs', { patch })
   },
