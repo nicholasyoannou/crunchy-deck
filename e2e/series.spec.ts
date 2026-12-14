@@ -3,8 +3,15 @@ import { test, expect, type Page } from '@playwright/test'
 // A series page driven with a simulated controller. `window.cr` is a stand-in: a two-season show whose series
 // trailer is Season 1's, and a Season 2 trailer found by the per-season lookup.
 
-async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
-  await page.addInitScript(() => {
+// `hold` keeps the named API call pending until the test releases it, so pages can be driven while
+// still showing their loading skeleton.
+async function open(
+  page: Page,
+  path = '/series/S1',
+  focused = '#hero-play',
+  hold?: 'episodes' | 's1-episodes' | 'browse'
+) {
+  await page.addInitScript((hold?: 'episodes' | 's1-episodes' | 'browse') => {
     const w = window as any
     const ok = <T,>(data: T) => Promise.resolve({ ok: true, data })
     const no = async () => ({ ok: false, error: 'a stand-in' })
@@ -88,10 +95,28 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
                 fully_watched: false
               }
             ]),
-          episodes: (seasonId: string) =>
-            ok(
+          episodes: async (seasonId: string) => {
+            if (hold === 'episodes' || (hold === 's1-episodes' && seasonId === 's1')) {
+              await new Promise<void>((r) => (w.__releaseEps = r))
+            }
+            return ok(
               ['First', 'Second'].map((t, i) => ({ id: `${seasonId}-e${i + 1}`, title: `${t} of ${seasonId}`, episode_number: i + 1, season_number: seasonId === 's1' ? 1 : 2 }))
             )
+          },
+          browse: async (opts?: { sortBy?: string }) => {
+            const sort = opts?.sortBy ?? 'popularity'
+            if (hold === 'browse' && sort === 'popularity') {
+              await new Promise<void>((r) => (w.__releaseBrowse = r))
+            }
+            return ok([
+              {
+                id: `B-${sort}`,
+                title: `Show (${sort})`,
+                type: 'series',
+                images: {}
+              }
+            ])
+          }
         }),
         // Just enough for the player to know what's playing (the video itself fails to load in a test).
         player: fallback({
@@ -121,7 +146,7 @@ async function open(page: Page, path = '/series/S1', focused = '#hero-play') {
       },
       { get: (t, k) => (k in t ? (t as any)[k] : fallback({})) }
     )
-  })
+  }, hold)
   await page.goto(path)
   await expect(page.locator(focused)).toBeFocused({ timeout: 60_000 })
 }
@@ -289,4 +314,58 @@ test('Series info is its own page: details, trailers per season, and openings an
 
   await page.keyboard.press('Backspace') // B: back to the series
   await expect(page).toHaveURL(/\/series\/S1$/)
+})
+
+async function release(page: Page, name: '__releaseEps' | '__releaseBrowse') {
+  await expect.poll(() => page.evaluate((n) => typeof (window as any)[n] === 'function', name)).toBe(true)
+  await page.evaluate((n) => (window as any)[n](), name)
+}
+
+test('moving focus on the hero or seasons while episodes skeleton-load is not yanked back to Play when episodes arrive', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 'episodes')
+  // Hero is focused immediately while episodes are still loading, so the very first press moves.
+  await press(page, 15) // Right -> #hero-more
+  await expect(page.locator('#hero-more')).toBeFocused()
+  await release(page, '__releaseEps')
+  await expect(page.locator('#ep-0')).toBeVisible()
+  await page.waitForTimeout(250)
+  await expect(page.locator('#hero-more')).toBeFocused()
+})
+
+test('switching seasons while Season 1 episodes are still loading keeps Season 2 episodes and focus even if Season 1 resolves late', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 's1-episodes')
+  await press(page, 5) // R1 -> Season 2 (resolves immediately while Season 1 is still held)
+  await expect(page.locator('#season-1')).toBeFocused()
+  await expect(page.locator('#ep-0')).toContainText('First of s2')
+  // Now let the slow Season 1 request resolve late: it must not overwrite Season 2 or steal focus.
+  await release(page, '__releaseEps')
+  await page.waitForTimeout(250)
+  await expect(page.locator('#season-1')).toBeFocused()
+  await expect(page.locator('#ep-0')).toContainText('First of s2')
+})
+
+test('opening the side menu while episodes are loading keeps focus inside the menu when episodes arrive', async ({ page }) => {
+  await open(page, '/series/S1', '#hero-play', 'episodes')
+  await press(page, 14) // Left at left edge -> opens NavMenu
+  await expect(page.locator('nav')).toBeVisible()
+  await expect(page.locator('#nav-search')).toBeFocused()
+  await press(page, 13) // Down inside NavMenu -> #nav-home
+  await expect(page.locator('#nav-home')).toBeFocused()
+  await release(page, '__releaseEps')
+  await expect(page.locator('#ep-0')).toBeVisible()
+  await page.waitForTimeout(250)
+  await expect(page.locator('#nav-home')).toBeFocused()
+})
+
+test('Browse keeps sort chip focus and ignores stale sort results while posters are loading', async ({ page }) => {
+  await open(page, '/browse', '#sort-0', 'browse')
+  await press(page, 15) // Right -> #sort-1 (Newest)
+  await expect(page.locator('#sort-1')).toBeFocused()
+  await page.keyboard.press('Enter') // switch to Newest while Popular is still held
+  await expect(page.locator('#browse-0')).toContainText('Show (newly_added)')
+  // Now let the stale Popular response resolve: it must not overwrite Newest or steal focus to #sort-0.
+  await release(page, '__releaseBrowse')
+  await page.waitForTimeout(250)
+  await expect(page.locator('#sort-1')).toBeFocused()
+  await expect(page.locator('#browse-0')).toContainText('Show (newly_added)')
 })

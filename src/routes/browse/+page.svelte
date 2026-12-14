@@ -26,8 +26,23 @@
   let start = 0
   let hasMore = $state(false)
   let loadingMore = $state(false)
+  let mounted = true
+  let fetchReq = 0
+
+  function focusIfIdle() {
+    requestAnimationFrame(() => {
+      if (!mounted) return
+      const root = document.getElementById('app-content')
+      if (root?.hasAttribute('inert')) return
+      const a = document.activeElement
+      if (!a || a === document.body || a === root) {
+        document.querySelector<HTMLElement>('#app-content [data-focusable]')?.focus()
+      }
+    })
+  }
 
   async function fetchPage(reset: boolean) {
+    const req = ++fetchReq
     if (reset) {
       start = 0
       items = []
@@ -36,6 +51,7 @@
       loadingMore = true
     }
     const res = await window.cr.api.browse({ sortBy: sort, categories, seasonalTag, n: N, start })
+    if (!mounted || req !== fetchReq) return
     if (!res.ok) {
       loadingMore = false
       if (authGuard(res)) return
@@ -65,22 +81,32 @@
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 700) fetchPage(false)
   }
 
-  onMount(async () => {
+  onMount(() => {
+    mounted = true
+    void init()
+    return () => {
+      mounted = false
+    }
+  })
+
+  async function init() {
     if (!window.cr) {
       phase = 'error'
       error = 'Preload bridge unavailable.'
       return
     }
     const s = await window.cr.auth.status()
+    if (!mounted) return
     if (!s.ok || !s.data.authenticated) {
       goto('/login')
       return
     }
+    // Sort chips are already rendered while posters load; focus immediately and never steal focus if moved.
+    focusIfIdle()
     await fetchPage(true)
-    requestAnimationFrame(() =>
-      document.querySelector<HTMLElement>('#app-content [data-focusable]')?.focus()
-    )
-  })
+    if (!mounted) return
+    focusIfIdle()
+  }
 </script>
 
 <div class="h-screen overflow-y-auto px-10 py-8" onscroll={onScroll}>
