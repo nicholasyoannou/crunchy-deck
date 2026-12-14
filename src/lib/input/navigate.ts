@@ -1,4 +1,3 @@
-import { autoFocus } from './deferredInput'
 import {
   nearestInDirection,
   resolveOverride,
@@ -121,6 +120,6 @@ export function ensureFocus() {
       Array.from(document.querySelectorAll<HTMLElement>('[data-focusable]')).find(
         (e) => !e.closest('[inert]') && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA'
       ) ?? null
-    if (next) autoFocus(() => next.focus())
+    next?.focus()
   }
 }

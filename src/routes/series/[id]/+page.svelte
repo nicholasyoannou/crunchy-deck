@@ -1,14 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { moveFocus } from '$lib/input/navigate'
-  import {
-    autoFocus,
-    beginDeferredInput,
-    endDeferredInput,
-    focusMovedWhileLoading,
-    noteFocusMoved,
-    takeDeferredInput
-  } from '$lib/input/deferredInput'
   import { page } from '$app/stores'
   import { goto } from '$app/navigation'
   import { mapSeriesInfo, mapSeasons, mapEpisodes, placeholder } from '$lib/api/map'
@@ -36,6 +27,27 @@
   let inWatchlist: boolean | null = $state(null)
   let wlBusy = false
   let error = $state('')
+  let mounted = true
+  let epsReq = 0
+
+  // Focus `resolve()` only if the page is still mounted, no overlay has #app-content inert, and
+  // focus hasn't already moved to another control on the page.
+  function focusIfIdle(resolve: () => HTMLElement | null, allowReplacingId?: string) {
+    requestAnimationFrame(() => {
+      if (!mounted) return
+      const root = document.getElementById('app-content')
+      if (root?.hasAttribute('inert')) return
+      const a = document.activeElement as HTMLElement | null
+      const idle =
+        !a ||
+        a === document.body ||
+        a === root ||
+        (!!allowReplacingId && a.id === allowReplacingId)
+      if (!idle) return
+      const el = resolve()
+      if (el && !el.closest('[inert]')) el.focus()
+    })
+  }
 
   const restriction = $derived.by(() => {
     if (!info?.maturityRating || !$prefs) return null
@@ -62,6 +74,7 @@
 
   async function showDownloaded() {
     const snap = await refreshDownloads()
+    if (!mounted) return
     if (!saved.length) {
       phase = 'error'
       error = 'No downloaded episodes of this series are left.'
@@ -86,7 +99,7 @@
     }
     epsLoading = false
     phase = 'ready'
-    settleFocus(document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+    focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
   }
 
   async function toggleWatchlist(): Promise<boolean | null> {
@@ -106,9 +119,11 @@
   }
 
   async function loadEps(seasonId: string) {
+    const req = ++epsReq
     epsLoading = true
     episodes = []
     const res = await window.cr.api.episodes(seasonId)
+    if (!mounted || req !== epsReq) return
     episodes = res.ok ? mapEpisodes(res.data) : []
     epsLoading = false
   }
@@ -192,15 +207,14 @@
   }
 
   onMount(() => {
-    beginDeferredInput()
-    window.addEventListener('focusin', noteFocusMoved)
+    mounted = true
+    void init()
     return () => {
-      window.removeEventListener('focusin', noteFocusMoved)
-      endDeferredInput()
+      mounted = false
     }
   })
 
-  onMount(async () => {
+  async function init() {
     if (!window.cr) {
       phase = 'error'
       error = 'Preload bridge unavailable.'
@@ -208,7 +222,13 @@
     }
     if (downloadedView) return showDownloaded()
     void loadPrefs()
+    // Fire watchlist check alongside series metadata (still non-blocking) so the Watchlist button
+    // is usually ready before the hero paints instead of shifting the More button mid-navigation.
+    void window.cr.api.watchlistCheck(startId).then((r) => {
+      if (mounted && r.ok) inWatchlist = r.data
+    })
     const res = await window.cr.api.series(startId)
+    if (!mounted) return
     if (!res.ok) {
       if (authGuard(res)) return
       phase = 'error'
@@ -219,35 +239,22 @@
     seasons = mapSeasons(res.data.seasons)
     upNext = res.data.upNext
     phase = 'ready'
-    // non-blocking: resolve the bookmark state once the page is up
-    window.cr.api.watchlistCheck(startId).then((r) => {
-      if (r.ok) inWatchlist = r.data
-    })
+    // Focus the hero as soon as it renders so the first D-pad press works while episodes still load.
+    focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
     // Back from the player: open on the season of what was playing, with that episode selected.
     const want = spot ? seasons.findIndex((s) => s.number === spot.season) : -1
     if (want > 0) selected = want
-    if (seasons[selected]) await loadEps(seasons[selected].id)
-    const ep = spot?.episode != null ? episodes.findIndex((e) => e.episodeNumber === spot.episode) : -1
-    settleFocus(document.getElementById(`ep-${ep}`) ?? document.querySelector<HTMLElement>('#app-content [data-focusable]'))
-  })
-
-  // The page's own initial focus, unless the user already moved focus while it was loading. Controller input that
-  // arrived while the skeleton had nothing focusable is replayed once the content is up, so it isn't lost.
-  function settleFocus(target: HTMLElement | null) {
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => {
-        const queued = takeDeferredInput()
-        const userMoved = focusMovedWhileLoading()
-        endDeferredInput()
-        if (!userMoved && target) autoFocus(() => target.focus())
-        // The user already steered focus once something was focusable; don't add the earlier presses on top.
-        if (userMoved) return
-        for (const q of queued) {
-          if (q.kind === 'move') moveFocus(q.dir)
-          else window.dispatchEvent(new CustomEvent('cr:season-step', { detail: q.step }))
-        }
-      })
-    )
+    if (seasons[selected]) {
+      const initialReq = epsReq + 1
+      await loadEps(seasons[selected].id)
+      if (!mounted || epsReq !== initialReq) return
+      const ep = spot?.episode != null ? episodes.findIndex((e) => e.episodeNumber === spot.episode) : -1
+      if (ep >= 0) {
+        focusIfIdle(() => document.getElementById(`ep-${ep}`), 'hero-play')
+      } else {
+        focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+      }
+    }
   }
 </script>
 
