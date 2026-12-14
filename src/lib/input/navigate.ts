@@ -47,6 +47,30 @@ function findVerticalScroller(el: HTMLElement): HTMLElement | null {
   return null
 }
 
+function loadingSectionRects(scope: ParentNode): DOMRect[] {
+  return Array.from(scope.querySelectorAll<HTMLElement>('[data-loading-section]'))
+    .filter((e) => !e.closest('[inert]') && (e.offsetParent !== null || e.getClientRects().length > 0))
+    .map((e) => e.getBoundingClientRect())
+    .filter((r) => r.height > 0)
+}
+
+function hasLoadingSectionBetween(
+  scope: ParentNode,
+  fromRect: DOMRect,
+  toRect: DOMRect,
+  direction: 'up' | 'down'
+): boolean {
+  for (const r of loadingSectionRects(scope)) {
+    if (direction === 'down' && r.top >= fromRect.bottom - 4 && r.top < toRect.top - 4) return true
+    if (direction === 'up' && r.bottom <= fromRect.top + 4 && r.bottom > toRect.bottom + 4) return true
+  }
+  return false
+}
+
+function hasLoadingSectionBelow(scope: ParentNode, refRect: DOMRect): boolean {
+  return loadingSectionRects(scope).some((r) => r.top >= refRect.bottom - 4)
+}
+
 export function moveFocus(direction: Direction): boolean {
   const active = document.activeElement as HTMLElement | null
   if (!active || !active.id || active.id === 'app-content') {
@@ -57,10 +81,14 @@ export function moveFocus(direction: Direction): boolean {
   const override = resolveOverride(readOverrides(active), direction)
   const targetId = override ?? nearestInDirection(active.id, focusables(), direction)
   if (!targetId) {
-    // Already on the topmost/bottommost focusable: still reveal any non-focusable header/footer text.
+    // Already on the topmost/bottommost focusable: still reveal any non-focusable header/footer text,
+    // unless a skeleton section is still loading below (don't scroll past loading sections).
     if (direction === 'up' || direction === 'down') {
       const sc = findVerticalScroller(active)
       if (sc) {
+        if (direction === 'down' && hasLoadingSectionBelow(sc, active.getBoundingClientRect())) {
+          return false
+        }
         const edge = direction === 'up' ? 0 : sc.scrollHeight
         if (Math.abs(sc.scrollTop - edge) > 2) sc.scrollTo?.({ top: edge, behavior: 'smooth' })
       }
@@ -69,6 +97,14 @@ export function moveFocus(direction: Direction): boolean {
   }
   const target = document.getElementById(targetId)
   if (!target) return false
+  // Wait for skeleton sections between active and target instead of skipping over loading rows.
+  if (!override && (direction === 'up' || direction === 'down')) {
+    const sc = findVerticalScroller(active)
+    const scope: ParentNode = sc && sc.contains(target) ? sc : document
+    if (hasLoadingSectionBetween(scope, active.getBoundingClientRect(), target.getBoundingClientRect(), direction)) {
+      return false
+    }
+  }
   target.focus()
   if (target.hasAttribute('data-scroll-top')) {
     // Hero controls: reveal the WHOLE hero by snapping the nearest scroll container to the very top,
@@ -89,7 +125,9 @@ export function moveFocus(direction: Direction): boolean {
       const tRect = target.getBoundingClientRect()
       const atTop = direction === 'up' && !inScroller.some((f) => f.rect.y < tRect.top - 4)
       const atBottom =
-        direction === 'down' && !inScroller.some((f) => f.rect.y + f.rect.height > tRect.bottom + 4)
+        direction === 'down' &&
+        !inScroller.some((f) => f.rect.y + f.rect.height > tRect.bottom + 4) &&
+        !hasLoadingSectionBelow(sc, tRect)
       if (atTop) {
         sc.scrollTo?.({ top: 0, behavior: 'smooth' })
         return true

@@ -147,7 +147,7 @@
         <Row {row} index={i} />
       {/each}
       {#if hasMore}
-        <div bind:this={sentinel} class="py-4">
+        <div bind:this={sentinel} data-loading-section class="py-4">
           <div class="shimmer mb-3 h-5 w-48 rounded"></div>
           <div class="flex gap-4 overflow-hidden">
             {#each Array(6) as _card}

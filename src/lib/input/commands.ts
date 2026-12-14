@@ -51,14 +51,25 @@ function playerSkip(delta: number): boolean {
   return true
 }
 
+function firstLoadedHomeCard(): HTMLElement | null {
+  for (const section of Array.from(document.querySelectorAll<HTMLElement>('#app-content section'))) {
+    if (section.classList.contains('hidden')) continue
+    // Wait for the top visible row to finish loading instead of jumping past it to a lower row.
+    if (section.hasAttribute('data-loading-section')) return null
+    const card = section.querySelector<HTMLElement>('[data-focusable]')
+    if (card) return card
+  }
+  return null
+}
+
 // Home starts with NOTHING focused so the hero carousel auto-advances. Resolve the first D-pad press
-// by intent: up/right -> hero, down -> Continue Watching, left -> menu. Once something real is focused,
+// by intent: up/right -> hero, down -> first loaded row, left -> menu. Once something real is focused,
 // fall through to normal spatial nav.
 function homeIntent(cmd: NavCommand): boolean {
   if (location.pathname !== '/home') return false
   const a = document.activeElement as HTMLElement | null
   if (a && a.id && a.id !== 'app-content') return false
-  if (cmd === 'down') document.getElementById('r0i0')?.focus()
+  if (cmd === 'down') firstLoadedHomeCard()?.focus()
   else if (cmd === 'left') openNav()
   else if (cmd === 'up' || cmd === 'right') document.getElementById('hero-play')?.focus()
   else return false
