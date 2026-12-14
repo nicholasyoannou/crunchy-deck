@@ -1,4 +1,4 @@
-import { app, BrowserWindow, WebContentsView, components, session, ipcMain, protocol, screen } from 'electron'
+import { app, BrowserWindow, WebContentsView, components, session, ipcMain, protocol, screen, shell } from 'electron'
 import { spawn } from 'node:child_process'
 import path from 'node:path'
 import http from 'node:http'
@@ -458,26 +458,32 @@ app.whenReady().then(async () => {
     const now = Date.now()
     if (now - lastOskOpenAt < 450) return
     lastOskOpenAt = now
-    const steamBin = process.env.STEAM_RUNTIME
-      ? path.join(path.dirname(process.env.STEAM_RUNTIME), 'steam')
-      : 'steam'
-    console.log('[osk] spawn', steamBin, 'steam://open/keyboard')
-    try {
-      const child = spawn(steamBin, ['-if-running', 'steam://open/keyboard'], {
-        detached: true,
-        stdio: 'ignore'
-      })
-      child.on('error', () => {
-        try {
-          spawn('steam', ['-if-running', 'steam://open/keyboard'], { detached: true, stdio: 'ignore' }).unref()
-        } catch {
-          /* ignore */
-        }
-      })
-      child.unref()
-    } catch {
-      /* ignore */
+    const candidates = [
+      process.env.STEAM_RUNTIME ? path.join(path.dirname(process.env.STEAM_RUNTIME), 'steam') : null,
+      '/usr/bin/steam',
+      'steam',
+      path.join(app.getPath('home'), '.local', 'share', 'Steam', 'steam.sh')
+    ].filter((v, i, a): v is string => !!v && a.indexOf(v) === i)
+
+    const trySpawn = (index: number) => {
+      const bin = candidates[index]
+      if (!bin) {
+        void shell.openExternal('steam://open/keyboard').catch(() => {})
+        return
+      }
+      console.log('[osk] spawn', bin, 'steam://open/keyboard')
+      try {
+        const child = spawn(bin, ['-if-running', 'steam://open/keyboard'], {
+          detached: true,
+          stdio: 'ignore'
+        })
+        child.on('error', () => trySpawn(index + 1))
+        child.unref()
+      } catch {
+        trySpawn(index + 1)
+      }
     }
+    trySpawn(0)
   })
   installMediaHeaderRules()
   initSyncQueue({ pushPlayhead: pushPlayheadNow, pushTracker: pushTrackerEpisodeNow })
