@@ -78,7 +78,12 @@
   })
 </script>
 
-<section bind:this={section} class="mb-5" class:hidden={items !== null && items.length === 0}>
+<section
+  bind:this={section}
+  data-loading-section={items === null ? '' : undefined}
+  class="mb-5"
+  class:hidden={items !== null && items.length === 0}
+>
   <h2 class="mb-1.5 text-lg font-bold text-white/80">{row.title}</h2>
   <!-- -mx-10/px-10 full-bleeds the scroll track so the focus ring + glow have room at the
        first/last card instead of being clipped by overflow-x; cards stay aligned with the header. -->

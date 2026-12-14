@@ -189,6 +189,8 @@ export function describeFailure(code: string | null, message: string | null): st
       return 'A request failed on the network. Check the connection and try again.'
     case 'ffmpeg':
       return 'Downloads need ffmpeg, and none was found. Install it, or put it beside the application.'
+    case 'ffmpeg-missing':
+      return 'FFmpeg was not installed. Downloads need FFmpeg to save episodes.'
     case 'io':
       return 'The file could not be written. Check the free space in the downloads folder.'
     case 'invalid-input':

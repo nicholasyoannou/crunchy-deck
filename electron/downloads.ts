@@ -28,6 +28,13 @@ import {
 } from './cr/offlineVault.js'
 import { releaseStream, resolveStream, setPlayhead as syncRemotePlayhead } from './cr/stream.js'
 import { loadSeries } from './cr/series.js'
+import {
+  findManagedFfmpeg,
+  findSystemFfmpeg,
+  installManagedFfmpeg,
+  managedFfmpegSpec,
+  type FfmpegInstallProgress
+} from './cr/ffmpegInstall.js'
 import { wrap } from './ipc.js'
 
 // Offline media cache: an episode sealed directly into a device-bound CDV2 container by the
@@ -100,10 +107,20 @@ export interface DownloadStartOptions {
   explicitGuid?: boolean
 }
 
-/** Waiting for the user's agreement before the Widevine module is fetched and installed. */
+/** Waiting for the user's agreement before Widevine and/or Crunchy Deck's private FFmpeg copy are installed. */
 export interface ModuleConsent {
   version: string
   browserCopy: string | null
+  needsWidevine: boolean
+  needsFfmpeg: boolean
+  ffmpegSizeMb: number | null
+}
+
+/** Live progress reported while the consent modal installs Widevine and/or FFmpeg. */
+export interface SetupProgress {
+  stage: 'widevine' | 'ffmpeg'
+  received: number
+  total: number | null
 }
 
 /** What `media-cache-helper status` says about the build and the machine. */
@@ -132,8 +149,10 @@ export interface DownloadSnapshot {
   settings: DownloadSettings
   items: DownloadItem[]
   consent: ModuleConsent | null
+  canInstallFfmpeg?: boolean
   setupBusy: boolean
   setupError: string | null
+  setupProgress?: SetupProgress | null
   diskFreeBytes: number | null
   cacheBytes: number
   /** What a series page needs offline, per series with downloads (art as vault URLs). */
@@ -182,7 +201,9 @@ const DOWNLOAD_ENCODER_ARGS = ['--encoder', 'auto', '--crf', '20']
 
 export interface QueueDeps {
   tool: string | null // the program; null when this build has none
-  ffmpeg: string | null // a copy shipped beside the program; null leaves it to the PATH
+  ffmpeg: string | null | (() => string | null) // bundled or app-private ffmpeg; null leaves it to the PATH
+  ffmpegSizeMb?: number | null
+  installFfmpeg?(onProgress: (p: FfmpegInstallProgress) => void): Promise<string>
   dataDir: string // where the program keeps the module and its licence acceptance
   resolve(episodeId: string): Promise<StreamForJob>
   release(contentId: string, videoToken: string): Promise<unknown>
@@ -313,8 +334,10 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
   const listeners = new Set<() => void>()
   let consent: ModuleConsent | null = null
   let lastStatus: ToolStatus | null = null
+  let installedFfmpeg: string | null = null
   let setupBusy = false
   let setupError: string | null = null
+  let setupProgress: SetupProgress | null = null
   let used = !!deps.initialUsed || items.length > 0
   let pumping = false
   let seq = 0
@@ -330,7 +353,13 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
 
   const push = () => listeners.forEach((l) => l())
 
-  const args = (extra: string[]) => ['--data-dir', deps.dataDir, ...(deps.ffmpeg ? ['--ffmpeg', deps.ffmpeg] : []), ...extra]
+  const resolveFfmpeg = (): string | null =>
+    (typeof deps.ffmpeg === 'function' ? deps.ffmpeg() : deps.ffmpeg) ?? installedFfmpeg
+
+  const args = (extra: string[]) => {
+    const ffmpegBin = resolveFfmpeg()
+    return ['--data-dir', deps.dataDir, ...(ffmpegBin ? ['--ffmpeg', ffmpegBin] : []), ...extra]
+  }
 
   /** Runs one command of the program to its end and answers what it printed. */
   function run(extra: string[]): Promise<string> {
@@ -358,15 +387,25 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
   }
 
   /** Makes sure the program can download here. Resolves when it can, and leaves `consent` set
-   *  when the user has not yet agreed to install the module (nothing is downloaded beforehand). */
+   *  when the user has not yet agreed to install Widevine and/or Crunchy Deck's private FFmpeg
+   *  (nothing is downloaded beforehand). */
   async function ensureModule(): Promise<void> {
     if (!deps.tool) throw new Failure('sidecar-missing', '')
     const status = JSON.parse(await run(['status'])) as ToolStatus
     lastStatus = status
     if (!status.module?.supported) throw new Failure('unsupported-platform', '')
-    if (!status.ffmpeg && !deps.ffmpeg) throw new Failure('ffmpeg', '')
-    if (moduleReady(status) || consent) return
-    consent = { version: status.module.browserCopy ?? '', browserCopy: status.module.browserCopy }
+    const needsWidevine = !moduleReady(status)
+    const needsFfmpeg = !status.ffmpeg && !resolveFfmpeg()
+    if (needsFfmpeg && !deps.installFfmpeg) throw new Failure('ffmpeg', '')
+    if (!needsWidevine && !needsFfmpeg) return
+    if (consent) return
+    consent = {
+      version: needsWidevine ? (status.module.browserCopy ?? '') : '',
+      browserCopy: needsWidevine ? status.module.browserCopy : null,
+      needsWidevine,
+      needsFfmpeg,
+      ffmpegSizeMb: needsFfmpeg ? (deps.ffmpegSizeMb ?? null) : null
+    }
   }
 
   const next = () => items.find((i) => i.state === 'queued')
@@ -645,8 +684,10 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
       settings: s,
       items: items.map(copy),
       consent: consent ? { ...consent } : null,
+      canInstallFfmpeg: !!deps.installFfmpeg,
       setupBusy,
       setupError,
+      setupProgress: setupProgress ? { ...setupProgress } : null,
       diskFreeBytes: getDiskFree(s.dir, forceDisk),
       cacheBytes
     }
@@ -863,22 +904,42 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
     },
     async accept() {
       if (!consent || !deps.tool) return
-      const staged = JSON.parse(await run(['module', 'stage']))
-      const version = String(staged.version ?? consent.version ?? '')
-      await run(['module', 'accept', ...(version ? ['--module-version', version] : [])])
-      consent = null
-      setupError = null
-      await refreshStatus()
-      push()
-      void pump()
+      try {
+        if (consent.needsWidevine) {
+          setupProgress = { stage: 'widevine', received: 0, total: null }
+          push()
+          const staged = JSON.parse(await run(['module', 'stage']))
+          const version = String(staged.version ?? consent.version ?? '')
+          await run(['module', 'accept', ...(version ? ['--module-version', version] : [])])
+          consent = { ...consent, needsWidevine: false }
+        }
+        if (consent.needsFfmpeg) {
+          if (!deps.installFfmpeg) throw new Failure('ffmpeg', '')
+          setupProgress = { stage: 'ffmpeg', received: 0, total: null }
+          push()
+          installedFfmpeg = await deps.installFfmpeg((p) => {
+            setupProgress = { stage: 'ffmpeg', received: p.received, total: p.total }
+            push()
+          })
+          consent = { ...consent, needsFfmpeg: false }
+        }
+        consent = null
+        setupError = null
+        await refreshStatus()
+        void pump()
+      } finally {
+        setupProgress = null
+        push()
+      }
     },
     decline() {
       if (!consent) return
+      const code = consent.needsWidevine ? 'module-missing' : 'ffmpeg-missing'
       consent = null
       for (const item of items) {
         if (item.state === 'queued') {
           item.state = 'failed'
-          item.error = describeFailure('module-missing', null)
+          item.error = describeFailure(code, null)
         }
       }
       push()
@@ -1502,16 +1563,32 @@ export function initDownloads() {
     return (m?.[2] === 'poster' ? s?.posterFile : s?.backgroundFile) ?? null
   }
 
-  const ffmpeg = tool ? findFfmpeg(tool) : null
+  const bundledFfmpeg = tool ? findFfmpeg(tool) : null
+  const ffmpegBinDir = path.join(app.getPath('userData'), 'bin')
+  const managedSpec = managedFfmpegSpec()
+  // Priority: bundled sidecar copy -> system PATH (never download if already installed) -> app-private copy.
+  const resolveFfmpeg = (): string | null => {
+    if (bundledFfmpeg) return bundledFfmpeg
+    const managed = findManagedFfmpeg(ffmpegBinDir)
+    if (findSystemFfmpeg(process.env.PATH, process.platform, managed)) return null
+    return managed
+  }
   const queue = createQueue(
     {
       tool,
-      ffmpeg,
+      ffmpeg: resolveFfmpeg,
+      ffmpegSizeMb: managedSpec?.approxSizeMb ?? null,
+      installFfmpeg: managedSpec
+        ? async (onProgress) => {
+            const res = await installManagedFfmpeg(ffmpegBinDir, { onProgress })
+            return res.path
+          }
+        : undefined,
       dataDir: path.join(app.getPath('userData'), 'wdv-cdm'),
       resolve: (episodeId) => resolveStream(episodeId, { fetchSoftSubtitles: true }),
       release: releaseStream,
       getPrefs: () => getProfilePrefs().catch(() => null),
-      saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, ffmpeg, masterKey),
+      saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, resolveFfmpeg(), masterKey),
       saveThumbnail: (outPath, url) => fetchAndSaveThumbnail(outPath, url, masterKey),
       saveSeries,
       vaultKeyHex: deriveDeviceWrapKey(masterKey).toString('hex'),

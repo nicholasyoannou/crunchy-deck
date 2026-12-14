@@ -269,8 +269,15 @@ declare global {
     authExpired: boolean
     addedAt: number
   }
-  /** The Widevine module waiting for the user's consent to download and accept. */
-  type ModuleConsent = { version: string; browserCopy: string | null }
+  /** Widevine and/or app-private FFmpeg waiting for the user's consent to download and set up. */
+  type ModuleConsent = {
+    version: string
+    browserCopy: string | null
+    needsWidevine?: boolean
+    needsFfmpeg?: boolean
+    ffmpegSizeMb?: number | null
+  }
+  type SetupProgress = { stage: 'widevine' | 'ffmpeg'; received: number; total: number | null }
   type CustomList = { id: string; title: string; total: number; hasItem: boolean }
   type TrackerScope = 'profile' | 'account'
   type TrackerAccountStatus = {
@@ -350,8 +357,10 @@ declare global {
     settings: DownloadSettings
     items: DownloadItem[]
     consent: ModuleConsent | null
+    canInstallFfmpeg?: boolean
     setupBusy?: boolean
     setupError?: string | null
+    setupProgress?: SetupProgress | null
     diskFreeBytes?: number | null
     cacheBytes?: number
     series?: Record<string, OfflineSeries>

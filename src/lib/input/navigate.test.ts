@@ -90,4 +90,51 @@ describe('navigate (dom)', () => {
     expect(document.activeElement).toBe(first)
     expect(scrolled[scrolled.length - 1]).toBe(0)
   })
+
+  it('does not scroll to the bottom or jump past loading skeleton sections when holding down', () => {
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2400, configurable: true })
+    Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true })
+    const scrolled: number[] = []
+    scroller.scrollTo = ((opts: any) => scrolled.push(opts.top)) as any
+    document.body.appendChild(scroller)
+
+    const mkBtn = (id: string, y: number) => {
+      const b = document.createElement('button')
+      b.id = id
+      b.setAttribute('data-focusable', '')
+      b.getBoundingClientRect = () => ({ x: 0, y, width: 200, height: 100, top: y, left: 0, right: 200, bottom: y + 100, toJSON() {} })
+      b.getClientRects = () => [{}] as any
+      scroller.appendChild(b)
+      return b
+    }
+
+    const row0 = mkBtn('r0i0', 100)
+    const skeleton = document.createElement('section')
+    skeleton.setAttribute('data-loading-section', '')
+    skeleton.getBoundingClientRect = () => ({ x: 0, y: 260, width: 800, height: 180, top: 260, left: 0, right: 800, bottom: 440, toJSON() {} })
+    skeleton.getClientRects = () => [{}] as any
+    scroller.appendChild(skeleton)
+
+    // Case 1: Only Row 0 is loaded, skeleton row is below -> Down must NOT scroll to scrollHeight.
+    row0.focus()
+    expect(moveFocus('down')).toBe(false)
+    expect(document.activeElement).toBe(row0)
+    expect(scrolled).toEqual([])
+
+    // Case 2: Row 2 loads before Row 1 -> Down from Row 0 must wait instead of jumping over Row 1 onto Row 2.
+    const row2 = mkBtn('r2i0', 500)
+    expect(moveFocus('down')).toBe(false)
+    expect(document.activeElement).toBe(row0)
+    expect(scrolled).toEqual([])
+
+    // Case 3: Row 1 finishes loading -> Down moves cleanly to Row 1, then Row 2.
+    skeleton.removeAttribute('data-loading-section')
+    const row1 = mkBtn('r1i0', 280)
+    expect(moveFocus('down')).toBe(true)
+    expect(document.activeElement).toBe(row1)
+    expect(moveFocus('down')).toBe(true)
+    expect(document.activeElement).toBe(row2)
+  })
 })
