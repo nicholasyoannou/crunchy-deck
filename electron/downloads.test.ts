@@ -209,7 +209,13 @@ describe('the download queue', () => {
     const h = harness(program)
     h.queue.start('ep-1')
     await until(() => !!h.queue.snapshotSync().consent, 'the consent prompt to be offered')
-    expect(h.queue.snapshotSync().consent).toEqual({ version: '4.10.2710.0', browserCopy: '4.10.2710.0' })
+    expect(h.queue.snapshotSync().consent).toEqual({
+      version: '4.10.2710.0',
+      browserCopy: '4.10.2710.0',
+      needsWidevine: true,
+      needsFfmpeg: false,
+      ffmpegSizeMb: null
+    })
     expect(program.runs.some((a) => a.includes('stage'))).toBe(false) // never downloads Widevine before consent
     expect(h.queue.snapshotSync().items[0].state).toBe('queued')
     expect(program.jobs).toHaveLength(0) // nothing is downloaded before the answer
@@ -325,6 +331,108 @@ describe('the download queue', () => {
     await until(() => finished(h.queue.snapshotSync().items), 'the item to finish')
     expect(h.queue.snapshotSync().items[0].state).toBe('done')
     expect(program.runs[0]).toContain('/sidecar/ffmpeg')
+  })
+
+  it('offers to download private FFmpeg alongside Widevine when system ffmpeg is missing, and skips it when present', async () => {
+    const program = new FakeProgram()
+    program.status = { ...program.status, ffmpeg: null }
+    let installedPath: string | null = null
+    const installFfmpeg = vi.fn(async (onProgress) => {
+      onProgress({ received: 1024, total: 2048 })
+      installedPath = '/userData/bin/ffmpeg'
+      program.status = { ...program.status, ffmpeg: 'ffmpeg version N-btbn' }
+      return installedPath
+    })
+    const h = harness(program, {
+      ffmpeg: () => installedPath,
+      ffmpegSizeMb: 62,
+      installFfmpeg
+    })
+
+    h.queue.start('ep-1')
+    await until(() => !!h.queue.snapshotSync().consent, 'the combined consent prompt')
+    expect(h.queue.snapshotSync().consent).toEqual({
+      version: '4.10.2710.0',
+      browserCopy: '4.10.2710.0',
+      needsWidevine: true,
+      needsFfmpeg: true,
+      ffmpegSizeMb: 62
+    })
+    expect(installFfmpeg).not.toHaveBeenCalled()
+
+    await h.queue.accept()
+    await until(() => finished(h.queue.snapshotSync().items), 'the download to finish')
+    expect(installFfmpeg).toHaveBeenCalledTimes(1)
+    expect(h.queue.snapshotSync().items[0].state).toBe('done')
+    expect(program.runs.some((r) => r.includes('download') && r.includes('/userData/bin/ffmpeg'))).toBe(true)
+  })
+
+  it('installs only private FFmpeg when Widevine is already accepted and system ffmpeg is missing', async () => {
+    const program = new FakeProgram()
+    program.status = { ...program.status, ffmpeg: null, module: { ...program.status.module, consented: true, installed: '4.10.2710.0' } }
+    let installedPath: string | null = null
+    const installFfmpeg = vi.fn(async () => {
+      installedPath = '/userData/bin/ffmpeg'
+      program.status = { ...program.status, ffmpeg: 'ffmpeg version N-btbn' }
+      return installedPath
+    })
+    const h = harness(program, { ffmpeg: () => installedPath, ffmpegSizeMb: 62, installFfmpeg })
+
+    h.queue.start('ep-1')
+    await until(() => !!h.queue.snapshotSync().consent, 'ffmpeg-only consent')
+    expect(h.queue.snapshotSync().consent).toEqual({
+      version: '',
+      browserCopy: null,
+      needsWidevine: false,
+      needsFfmpeg: true,
+      ffmpegSizeMb: 62
+    })
+
+    await h.queue.accept()
+    await until(() => finished(h.queue.snapshotSync().items), 'the download to finish')
+    expect(installFfmpeg).toHaveBeenCalledTimes(1)
+    expect(program.runs.some((r) => r.includes('stage'))).toBe(false)
+    expect(program.runs.some((r) => r.includes('accept'))).toBe(false)
+    expect(h.queue.snapshotSync().items[0].state).toBe('done')
+  })
+
+  it('never calls installFfmpeg when system ffmpeg is already present', async () => {
+    const program = new FakeProgram()
+    const installFfmpeg = vi.fn(async () => '/userData/bin/ffmpeg')
+    const h = harness(program, { ffmpegSizeMb: 62, installFfmpeg })
+
+    h.queue.start('ep-1')
+    await until(() => !!h.queue.snapshotSync().consent, 'widevine-only consent')
+    expect(h.queue.snapshotSync().consent?.needsFfmpeg).toBe(false)
+
+    await h.queue.accept()
+    await until(() => finished(h.queue.snapshotSync().items), 'the download to finish')
+    expect(installFfmpeg).not.toHaveBeenCalled()
+    expect(h.queue.snapshotSync().items[0].state).toBe('done')
+  })
+
+  it('keeps Widevine accepted if FFmpeg install fails so retrying only downloads FFmpeg', async () => {
+    const program = new FakeProgram()
+    program.status = { ...program.status, ffmpeg: null }
+    let attempts = 0
+    const installFfmpeg = vi.fn(async () => {
+      attempts++
+      if (attempts === 1) throw new Error('network dropped')
+      program.status = { ...program.status, ffmpeg: 'ffmpeg version N-btbn' }
+      return '/userData/bin/ffmpeg'
+    })
+    const h = harness(program, { ffmpegSizeMb: 62, installFfmpeg })
+
+    h.queue.start('ep-1')
+    await until(() => !!h.queue.snapshotSync().consent, 'consent prompt')
+    await expect(h.queue.accept()).rejects.toThrow('network dropped')
+    expect(h.queue.snapshotSync().consent).toMatchObject({ needsWidevine: false, needsFfmpeg: true })
+
+    await h.queue.accept()
+    await until(() => finished(h.queue.snapshotSync().items), 'download after retry')
+    expect(installFfmpeg).toHaveBeenCalledTimes(2)
+    expect(program.runs.filter((r) => r.includes('stage'))).toHaveLength(1)
+    expect(h.queue.snapshotSync().items[0].state).toBe('done')
   })
 
   it('says so when the build has no downloader', async () => {

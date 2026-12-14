@@ -22,19 +22,39 @@ type Item = {
   addedAt: number
 }
 
-async function openDownloads(page: Page) {
-  await page.addInitScript(() => {
+async function openDownloads(page: Page, opts: { missingFfmpeg?: boolean } = {}) {
+  await page.addInitScript((opts: { missingFfmpeg?: boolean }) => {
     const w = window as any
     const calls: string[] = []
     let listener: ((change: unknown) => void) | null = null
     const state = {
       used: false,
-      tool: { engines: ['module'], module: { supported: true, browserCopy: '4.10.2710.0', installed: null, consented: false }, ffmpeg: 'ffmpeg version 7.1' },
+      canInstallFfmpeg: true,
+      tool: {
+        engines: ['module'],
+        module: { supported: true, browserCopy: '4.10.2710.0', installed: null, consented: false },
+        ffmpeg: opts.missingFfmpeg ? null : 'ffmpeg version 7.1'
+      },
       settings: { dir: 'C:/Users/me/Downloads/Crunchy Deck', maxHeight: 1080 },
-      consent: null as { version: string; browserCopy: string | null } | null,
+      consent: null as {
+        version: string
+        browserCopy: string | null
+        needsWidevine?: boolean
+        needsFfmpeg?: boolean
+        ffmpegSizeMb?: number | null
+      } | null,
       items: [] as Item[]
     }
-    const emit = () => listener?.({ available: true, used: state.used, tool: state.tool, items: state.items, consent: state.consent, settings: state.settings })
+    const emit = () =>
+      listener?.({
+        available: true,
+        used: state.used,
+        canInstallFfmpeg: state.canInstallFfmpeg,
+        tool: state.tool,
+        items: state.items,
+        consent: state.consent,
+        settings: state.settings
+      })
     const ok = <T,>(data: T) => Promise.resolve({ ok: true, data })
     const item = (over: Partial<Item>): Item => ({
       id: 'd1',
@@ -58,14 +78,25 @@ async function openDownloads(page: Page) {
       snapshot: () => ok({ available: true, ...state }),
       setup: async () => {
         calls.push('setup')
-        state.consent = { version: '4.10.2710.0', browserCopy: '4.10.2710.0' }
+        const needsFfmpeg = !state.tool.ffmpeg
+        state.consent = {
+          version: '4.10.2710.0',
+          browserCopy: '4.10.2710.0',
+          needsWidevine: true,
+          needsFfmpeg,
+          ffmpegSizeMb: needsFfmpeg ? 62 : null
+        }
         emit()
         return ok(undefined)
       },
       acceptModule: async () => {
         calls.push('accept')
         state.consent = null
-        state.tool = { ...state.tool, module: { ...state.tool.module, consented: true, installed: '4.10.2710.0' } }
+        state.tool = {
+          ...state.tool,
+          ffmpeg: state.tool.ffmpeg ?? 'ffmpeg version N-btbn',
+          module: { ...state.tool.module, consented: true, installed: '4.10.2710.0' }
+        }
         emit()
         return ok(undefined)
       },
@@ -112,7 +143,7 @@ async function openDownloads(page: Page) {
         emit()
       }
     }
-  })
+  }, opts)
   await page.goto('/downloads')
   // As long a wait as a cold dev server needs: it compiles the route and re-optimizes its
   // dependencies on the way, and reloads the page once, which this wait survives.
@@ -212,4 +243,21 @@ test('Downloads stays hidden in the menu until a download is triggered', async (
   await page.evaluate(() => (window as any).__fake.start())
   await expect(page.locator('#nav-downloads')).toBeVisible()
   await expect(page.locator('#nav-downloads')).toHaveAttribute('aria-current', 'page')
+})
+
+test('when system ffmpeg is missing, setup tells the user it will also download a private copy of FFmpeg', async ({ page }) => {
+  await openDownloads(page, { missingFfmpeg: true })
+  await expect(page.getByText('ffmpeg wasn\'t found: video downloads need it.')).toHaveCount(0)
+  await expect(page.getByText(/private copy of FFmpeg/i)).toBeVisible()
+
+  await page.keyboard.press('Enter') // "Set up…"
+  await expect(page.locator('#consent-decline')).toBeFocused()
+  await expect(page.getByText(/private copy of FFmpeg \(~62 MB\)/)).toBeVisible()
+  await expect(page.getByText(/nothing is installed system-wide/i)).toBeVisible()
+  await expect(page.getByText('GNU GPL v3')).toBeVisible()
+
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Enter')
+  await expect(page.locator('#consent-accept')).toHaveCount(0)
+  await expect(page.locator('#dl-setup')).toHaveCount(0)
 })

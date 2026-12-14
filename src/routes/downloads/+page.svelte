@@ -33,6 +33,8 @@
   const moduleReady = $derived(
     !!tool?.module.supported && tool.module.consented && !!(tool.module.installed || tool.module.browserCopy)
   )
+  const needsFfmpegSetup = $derived(!!tool?.module.supported && !tool?.ffmpeg && !!$downloads.canInstallFfmpeg)
+  const needsSetup = $derived(!moduleReady || needsFfmpegSetup)
 
   const activeItems = $derived($downloads.items.filter(isActive))
   const savedItems = $derived([...$downloads.items].filter((i) => i.state === 'done').reverse())
@@ -122,16 +124,24 @@
       </p>
     {:else}
       <div class="space-y-6 pb-10 [&>section:not(#dl-saved)]:max-w-2xl">
-        {#if !tool?.module.supported || !moduleReady || !tool?.ffmpeg}
+        {#if !tool?.module.supported || needsSetup || !tool?.ffmpeg}
           <!-- Only what blocks downloading shows here; the downloader's settings live in Settings › Downloads. -->
           <section class="rounded-card bg-surface-1 p-4 text-sm">
             {#if !tool?.module.supported}
               <p class="text-white/70">Downloading isn't supported on this system.</p>
-            {:else if !moduleReady}
+            {:else if needsSetup}
               <div class="flex items-center justify-between gap-3">
                 <span class="min-w-0">
                   <span class="block font-bold text-white/85">Set up downloads</span>
-                  <span class="block text-xs text-white/45">Installs the Widevine module once, so episodes can be saved for offline viewing.</span>
+                  <span class="block text-xs text-white/45">
+                    {#if !moduleReady && needsFfmpegSetup}
+                      Installs the Widevine module and a private copy of FFmpeg once, so episodes can be saved for offline viewing.
+                    {:else if !moduleReady}
+                      Installs the Widevine module once, so episodes can be saved for offline viewing.
+                    {:else}
+                      Downloads a private copy of FFmpeg for Crunchy Deck, so episodes can be saved for offline viewing.
+                    {/if}
+                  </span>
                 </span>
                 <button
                   id="dl-setup"
@@ -146,7 +156,7 @@
                 <p class="mt-2 text-xs text-red-400">{$downloads.setupError}</p>
               {/if}
             {/if}
-            {#if tool?.module.supported && !tool?.ffmpeg}
+            {#if tool?.module.supported && !tool?.ffmpeg && !$downloads.canInstallFfmpeg}
               <p class="mt-2 text-xs text-brand">ffmpeg wasn't found: video downloads need it.</p>
             {/if}
           </section>

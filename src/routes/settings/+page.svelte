@@ -1152,9 +1152,22 @@
           {/if}
           <div class="flex items-center justify-between gap-3 px-4 py-3.5">
             <span class="text-white/80">ffmpeg</span>
-            <span class="text-right text-white/55">
-              {#if ffmpegVersion}{ffmpegVersion}{:else}<span class="text-brand">Not found: video needs it</span>{/if}
-            </span>
+            {#if ffmpegVersion}
+              <span class="text-right text-white/55">{ffmpegVersion}</span>
+            {:else if dlTool?.module.supported && $downloads.canInstallFfmpeg && dlModuleReady}
+              <button
+                id="set-dl-ffmpeg-setup"
+                data-focusable
+                data-focus-self
+                disabled={!!$downloads.setupBusy}
+                onclick={() => window.cr.downloads.setup()}
+                class={dlRowButton}>{$downloads.setupBusy ? 'Setting up…' : 'Set up…'}</button
+              >
+            {:else if dlTool?.module.supported && $downloads.canInstallFfmpeg}
+              <span class="text-right text-white/55">Included with setup</span>
+            {:else}
+              <span class="text-right text-brand">Not found: video needs it</span>
+            {/if}
           </div>
         </div>
         <p class="mt-2 px-1 text-xs text-white/35">
