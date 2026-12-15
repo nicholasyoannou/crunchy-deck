@@ -42,4 +42,6 @@ const malClientId = (process.env.CR_MAL_CLIENT_ID || localEnv.CR_MAL_CLIENT_ID |
 mkdirSync('dist-electron', { recursive: true })
 writeFileSync('dist-electron/package.json', JSON.stringify({ type: 'commonjs' }))
 writeFileSync('dist-electron/tracker-keys.json', JSON.stringify({ anilistClientId, malClientId }))
-writeFileSync('dist-electron/helper-integrity.json', JSON.stringify(collectHelperHashes()))
+// Vault binding secret (`CR_VAULT_APP_SECRET`) is compiled strictly into the native helper binary
+// (XOR-obfuscated) and is NEVER written into app.asar or helper-integrity.json.
+writeFileSync('dist-electron/helper-integrity.json', JSON.stringify({ hashes: collectHelperHashes() }))

@@ -24,15 +24,32 @@ jobs:
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
       - run: pnpm install --frozen-lockfile
+      # Generate a fresh per-release ephemeral Ed25519 keypair in runner memory so the compiled
+      # helper verifies `resources/app.asar.sig` without persisting any signing key outside CI.
+      - run: |
+          node -e '
+            const crypto = require("node:crypto");
+            const fs = require("node:fs");
+            const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+            const spki = publicKey.export({ type: "spki", format: "der" });
+            const rawPubHex = spki.subarray(spki.length - 32).toString("hex");
+            const pkcs8B64 = privateKey.export({ type: "pkcs8", format: "der" }).toString("base64");
+            console.log("::add-mask::" + pkcs8B64);
+            fs.appendFileSync(process.env.GITHUB_ENV, `CR_ASAR_VERIFY_PUBKEY=${rawPubHex}\nCR_ASAR_SIGN_KEY=${pkcs8B64}\n`);
+          '
       # Build optional offline media cache helper before build:electron so postbuild-electron.mjs
       # records its SHA-256 digest in dist-electron/helper-integrity.json. Forks without the secret
       # skip cleanly; when CR_CACHE_HELPER_REPO is set, a fetch/build error fails the release.
       - run: |
-          if [ -n "$CR_CACHE_HELPER_REPO" ]; then export CR_CACHE_HELPER_REQUIRED=1; fi
+          if [ -n "$CR_CACHE_HELPER_REPO" ]; then
+            export CR_CACHE_HELPER_REQUIRED=1
+            export CR_REQUIRE_VAULT_SECRET=1
+          fi
           pnpm build:sidecar
         env:
           CR_CACHE_HELPER_REPO: ${{ secrets.CR_CACHE_HELPER_REPO }}
           CR_CACHE_HELPER_TOKEN: ${{ secrets.CR_CACHE_HELPER_TOKEN }}
+          CR_VAULT_APP_SECRET: ${{ secrets.CR_VAULT_APP_SECRET }}
       # Settings › About lists contributors from GitHub, refreshed at each release (keeps the committed list on error).
       - run: node scripts/gen-contributors.mjs
         env:
@@ -46,6 +63,7 @@ jobs:
       - run: pnpm exec electron-builder --linux --publish always -c.extraMetadata.version="${GITHUB_REF_NAME#v}"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CR_REQUIRE_ASAR_SIGN: '1'
       # Populate the draft release title (vX.Y.Z) and auto-generated PR/changelog notes so drafts
       # aren't created blank by electron-builder.
       - run: |

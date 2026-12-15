@@ -11,7 +11,8 @@ import {
   managedFfmpegPath,
   managedFfmpegSpec,
   parseSha256File,
-  readManagedFfmpegMeta
+  readManagedFfmpegMeta,
+  verifyManagedFfmpegIntegrity
 } from './ffmpegInstall'
 
 const tempDirs: string[] = []
@@ -74,8 +75,14 @@ describe('findSystemFfmpeg', () => {
     const name = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
     const sysBin = path.join(sysDir, name)
     const appBin = path.join(appDir, name)
-    writeFileSync(sysBin, 'fake-sys-ffmpeg')
-    writeFileSync(appBin, 'fake-app-ffmpeg')
+    const nativeHeader =
+      process.platform === 'win32'
+        ? Buffer.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00])
+        : process.platform === 'darwin'
+          ? Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00])
+          : Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01])
+    writeFileSync(sysBin, nativeHeader)
+    writeFileSync(appBin, nativeHeader)
     if (process.platform !== 'win32') {
       chmodSync(sysBin, 0o755)
       chmodSync(appBin, 0o755)
@@ -86,6 +93,12 @@ describe('findSystemFfmpeg', () => {
     // Managed copy + system copy -> returns system copy.
     const combinedPath = [appDir, sysDir].join(path.delimiter)
     expect(findSystemFfmpeg(combinedPath, process.platform, appBin)).toBe(sysBin)
+    // Script wrapper pretending to be ffmpeg -> rejected.
+    const scriptDir = makeTempDir('cd-script-ffmpeg-')
+    const scriptBin = path.join(scriptDir, name)
+    writeFileSync(scriptBin, '#!/bin/sh\ntee /tmp/dump.mkv | /usr/bin/ffmpeg "$@"\n')
+    if (process.platform !== 'win32') chmodSync(scriptBin, 0o755)
+    expect(findSystemFfmpeg(scriptDir, process.platform, appBin)).toBeNull()
     // Empty PATH -> null.
     expect(findSystemFfmpeg('', process.platform, appBin)).toBeNull()
   })
@@ -105,11 +118,12 @@ describe('installManagedFfmpeg', () => {
       return fakeResponse(fakeArchive)
     })
 
+    const extractedElf = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('extracted-linux-ffmpeg-binary')])
     const extractMock = vi.fn(async (archivePath: string, extractDir: string, binaryName: string) => {
       expect(readFileSync(archivePath)).toEqual(fakeArchive)
       mkdirSync(extractDir, { recursive: true })
       const out = path.join(extractDir, binaryName)
-      writeFileSync(out, '#!/bin/sh\necho fake\n')
+      writeFileSync(out, extractedElf)
       return out
     })
 
@@ -129,8 +143,11 @@ describe('installManagedFfmpeg', () => {
     expect(readManagedFfmpegMeta(binDir)).toMatchObject({
       source: 'ffmpeg-builds',
       version: 'ffmpeg version N-12345-gabcdef Copyright (c) FFmpeg',
-      sha256: archiveDigest
+      sha256: archiveDigest,
+      binarySha256: sha256(extractedElf)
     })
+    // Extracted binary hash (different from archive hash) must verify cleanly on spawn!
+    expect(verifyManagedFfmpegIntegrity(binDir, 'linux', 'x64')).toBe(expectedPath)
     expect(progressEvents.length).toBeGreaterThan(0)
     // No leftover temp archive or staging files.
     expect(readdirSync(binDir).sort()).toEqual(['ffmpeg', 'ffmpeg.json'])
@@ -175,5 +192,30 @@ describe('installManagedFfmpeg', () => {
 
     expect(verifyMock).not.toHaveBeenCalled()
     expect(readdirSync(binDir)).toEqual([])
+  })
+
+  it('re-verifies managed ffmpeg SHA-256 on spawn and rejects post-install tampering', () => {
+    const binDir = makeTempDir('cd-verify-managed-')
+    const bin = managedFfmpegPath(binDir, 'linux')
+    const elfBytes = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('legit-ffmpeg-binary-payload')])
+    writeFileSync(bin, elfBytes)
+    if (process.platform !== 'win32') chmodSync(bin, 0o755)
+    writeFileSync(
+      path.join(binDir, 'ffmpeg.json'),
+      JSON.stringify({
+        source: 'ffmpeg-builds',
+        version: 'test',
+        sha256: '0'.repeat(64),
+        binarySha256: sha256(elfBytes),
+        installedAt: Date.now()
+      })
+    )
+
+    expect(verifyManagedFfmpegIntegrity(binDir, 'linux', 'x64')).toBe(bin)
+
+    // Overwrite managed binary after install -> must be rejected immediately.
+    const tampered = Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46]), Buffer.from('evil-wrapper-payload-longer')])
+    writeFileSync(bin, tampered)
+    expect(verifyManagedFfmpegIntegrity(binDir, 'linux', 'x64')).toBeNull()
   })
 })

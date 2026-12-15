@@ -12,11 +12,12 @@
 //   CR_CACHE_HELPER_REF=<sha|tag>     revision override (defaults to PIN below)
 //   CR_FFMPEG=<path>                  optional ffmpeg binary to bundle alongside the helper
 import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PIN = '8f511b196ac24335176f2deb0f0eaddfc6f908b6'
+const PIN = 'b3dbb64671c5dda5aa28731aa31ca7d6528aea5a'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const key = `${process.platform}-${process.arch}`
@@ -100,12 +101,22 @@ try {
   const repoUrl = env('CR_CACHE_HELPER_REPO')
   const token = env('CR_CACHE_HELPER_TOKEN')
   const ref = env('CR_CACHE_HELPER_REF') || PIN
+  const appSecret = env('CR_VAULT_APP_SECRET')
+  const asarPubKey = env('CR_ASAR_VERIFY_PUBKEY')
+  const pinnedFfmpeg = env('CR_PINNED_FFMPEG_SHA256')
+  if (process.env.CR_REQUIRE_VAULT_SECRET === '1' && !appSecret) {
+    throw new Error('CR_VAULT_APP_SECRET is required when CR_REQUIRE_VAULT_SECRET=1')
+  }
+  const stampFingerprint = [appSecret, asarPubKey, pinnedFfmpeg].filter(Boolean).join('|')
+  const stampId = stampFingerprint
+    ? `${ref}:${crypto.createHash('sha256').update(stampFingerprint).digest('hex').slice(0, 12)}`
+    : ref
 
   if (binPath) {
     ship(binPath, out, mode)
     writeFileSync(stamp, 'prebuilt\n')
     console.log(`[helper] ready (${key})`)
-  } else if (existsSync(out) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === ref) {
+  } else if (existsSync(out) && existsSync(stamp) && readFileSync(stamp, 'utf8').trim() === stampId) {
     console.log(`[helper] ${key} up to date`)
   } else if (!repoUrl) {
     if (existsSync(out)) {
@@ -131,12 +142,19 @@ try {
       const rustFlags = [process.env.RUSTFLAGS, `--remap-path-prefix=${src}=.`].filter(Boolean).join(' ')
       run('cargo', ['build', '--quiet', '--release', '--locked', '--bins', '--target-dir', targetDir], {
         cwd: src,
-        env: { ...process.env, CARGO_TERM_PROGRESS_WHEN: 'never', RUSTFLAGS: rustFlags }
+        env: {
+          ...process.env,
+          CARGO_TERM_PROGRESS_WHEN: 'never',
+          RUSTFLAGS: rustFlags,
+          ...(appSecret ? { CD_APP_KEY_SALT: appSecret } : {}),
+          ...(asarPubKey ? { CD_ASAR_VERIFY_PUBKEY: asarPubKey } : {}),
+          ...(pinnedFfmpeg ? { CD_PINNED_FFMPEG_SHA256: pinnedFfmpeg } : {})
+        }
       })
       const built = findBuiltBinary(path.join(targetDir, 'release'))
       if (!built) throw new Error('compiled helper binary not found in target/release')
       ship(built, out, mode)
-      writeFileSync(stamp, `${ref}\n`)
+      writeFileSync(stamp, `${stampId}\n`)
       console.log(`[helper] ready (${key})`)
     } catch (err) {
       if (process.env.CR_CACHE_HELPER_REQUIRED === '1') throw err

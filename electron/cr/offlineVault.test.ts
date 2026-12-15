@@ -7,6 +7,7 @@ import {
   VAULT_CHUNK_SIZE,
   VAULT_HEADER_SIZE,
   addCounter128,
+  bindVaultAppKey,
   createVaultReadStream,
   isVaultFile,
   loadOrCreateDeviceKey,
@@ -14,6 +15,7 @@ import {
   sealBufferToVault,
   sealFileToVault,
   sealSecretString,
+  setVaultAppSalt,
   unsealSecretString,
   vaultPlaintextSize
 } from './offlineVault.js'
@@ -183,5 +185,44 @@ describe('offlineVault (CDV2 chunked AES-256-GCM)', () => {
     // 3. Legacy Desktop Mode raw safeStorage blob opened in Desktop Mode -> succeeds & flags reseal!
     const legacySafe = kwalletOn.encryptString(payload)
     expect(unsealSecretString(legacySafe, kwalletOn, 'linux')).toEqual({ text: payload, needsReseal: true })
+  })
+
+  it('binds CDV2/CDVS keys with build-time app salt while keeping legacy pre-salt CDV2 files readable', () => {
+    const dir = tmpDir()
+    const masterKey = crypto.randomBytes(32)
+    const salt = 'cc'.repeat(32)
+    const wrongSalt = 'dd'.repeat(32)
+
+    try {
+      // 1. Legacy file sealed before app salt existed
+      setVaultAppSalt('')
+      const legacyPath = path.join(dir, 'legacy.cdv')
+      const legacyPlain = Buffer.from('legacy-episode-bytes')
+      sealBufferToVault(legacyPlain, legacyPath, masterKey)
+
+      // 2. Enable CI app salt -> legacy file remains readable, new file requires matching app salt
+      setVaultAppSalt(salt)
+      expect(openVaultBuffer(legacyPath, masterKey).equals(legacyPlain)).toBe(true)
+
+      const saltedPath = path.join(dir, 'salted.cdv')
+      const saltedPlain = Buffer.from('hardened-episode-bytes')
+      sealBufferToVault(saltedPlain, saltedPath, masterKey)
+      expect(openVaultBuffer(saltedPath, masterKey).equals(saltedPlain)).toBe(true)
+
+      // Wrong salt or no salt cannot open the hardened file
+      setVaultAppSalt(wrongSalt)
+      expect(() => openVaultBuffer(saltedPath, masterKey)).toThrow()
+      setVaultAppSalt('')
+      expect(() => openVaultBuffer(saltedPath, masterKey)).toThrow()
+
+      // Domain separation between CDV2 and CDVS
+      const k2 = bindVaultAppKey(masterKey, salt, 'cdv2-app-bind')
+      const ks = bindVaultAppKey(masterKey, salt, 'cdvs-app-bind')
+      expect(k2.equals(masterKey)).toBe(false)
+      expect(ks.equals(masterKey)).toBe(false)
+      expect(k2.equals(ks)).toBe(false)
+    } finally {
+      setVaultAppSalt('')
+    }
   })
 })

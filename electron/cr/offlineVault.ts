@@ -99,6 +99,31 @@ function deviceFingerprint(): Buffer {
   return cachedFingerprint
 }
 
+let configuredVaultAppSalt = ''
+
+/** Configures the build-time application secret mixed into CDV2/CDVS keys (matches `CD_APP_KEY_SALT`
+ *  compiled into `media-cache-helper`). Empty string disables extra binding for standalone dev builds. */
+export function setVaultAppSalt(salt: string | null | undefined): void {
+  configuredVaultAppSalt = typeof salt === 'string' ? salt.trim() : ''
+}
+
+/** Returns the active build-time app secret (empty in standalone dev builds without `CR_VAULT_APP_SECRET`). */
+export function getVaultAppSalt(): string {
+  return configuredVaultAppSalt
+}
+
+/** Domain-separated HMAC-SHA256 binding matching `vault::bind_app_key_with_salt` in the helper. */
+export function bindVaultAppKey(
+  rawKey: Buffer,
+  saltRaw: string | null | undefined,
+  domain: 'cdv2-app-bind' | 'cdvs-app-bind'
+): Buffer {
+  const trimmed = (saltRaw ?? '').trim()
+  if (!trimmed) return rawKey
+  const saltBytes = /^[0-9a-f]{64}$/i.test(trimmed) ? Buffer.from(trimmed, 'hex') : Buffer.from(trimmed, 'utf8')
+  return crypto.createHmac('sha256', saltBytes).update(domain, 'ascii').update(rawKey).digest()
+}
+
 /** Combines the OS-keyring master key with this device's hardware fingerprint via HKDF-SHA256,
  *  so even copying both offline-vault.key and .cdv files to another device will not decrypt. */
 export function deriveDeviceWrapKey(masterKey: Buffer): Buffer {
@@ -329,9 +354,22 @@ function parseHeader(filePath: string, masterKey: Buffer): ParsedV1 | ParsedV2 {
 
   if (probe.subarray(0, 4).equals(VAULT_MAGIC_V2)) {
     if (probe.length < VAULT_HEADER_SIZE || probe[4] !== 2) throw new Error('Offline file header is invalid')
-    const wrapKey = deriveDeviceWrapKey(masterKey)
-    const expectedMac = crypto.createHmac('sha256', wrapKey).update(probe.subarray(0, 92)).digest()
-    if (!crypto.timingSafeEqual(expectedMac, probe.subarray(92, 124))) {
+    const baseWrapKey = deriveDeviceWrapKey(masterKey)
+    const primaryWrapKey = bindVaultAppKey(baseWrapKey, configuredVaultAppSalt, 'cdv2-app-bind')
+    const prefix = probe.subarray(0, 92)
+    const fileMac = probe.subarray(92, 124)
+    let wrapKey: Buffer | null = null
+    const primaryMac = crypto.createHmac('sha256', primaryWrapKey).update(prefix).digest()
+    if (crypto.timingSafeEqual(primaryMac, fileMac)) {
+      wrapKey = primaryWrapKey
+    } else if (configuredVaultAppSalt) {
+      // Backward compatibility for CDV2 containers sealed before CI app-salt binding was enabled.
+      const legacyMac = crypto.createHmac('sha256', baseWrapKey).update(prefix).digest()
+      if (crypto.timingSafeEqual(legacyMac, fileMac)) {
+        wrapKey = baseWrapKey
+      }
+    }
+    if (!wrapKey) {
       throw new Error('Offline file cannot be played on this device')
     }
     const chunkSize = probe.readUInt32BE(8)
@@ -388,7 +426,7 @@ export async function sealFileToVault(
 ): Promise<number> {
   const plaintextSize = statSync(srcPath).size
   const totalChunks = plaintextSize === 0 ? 0 : Math.ceil(plaintextSize / chunkSize)
-  const wrapKey = deriveDeviceWrapKey(masterKey)
+  const wrapKey = bindVaultAppKey(deriveDeviceWrapKey(masterKey), configuredVaultAppSalt, 'cdv2-app-bind')
   const cek = crypto.randomBytes(32)
   const baseNonce = crypto.randomBytes(12)
   const header = buildHeaderV2(wrapKey, cek, baseNonce, chunkSize, plaintextSize)
@@ -436,7 +474,7 @@ export async function sealFileToVault(
 
 /** Encrypts a small in-memory buffer (subtitles, thumbnail) directly to a CDV2 file without touching clear disk. */
 export function sealBufferToVault(plain: Buffer, destPath: string, masterKey: Buffer): void {
-  const wrapKey = deriveDeviceWrapKey(masterKey)
+  const wrapKey = bindVaultAppKey(deriveDeviceWrapKey(masterKey), configuredVaultAppSalt, 'cdv2-app-bind')
   const cek = crypto.randomBytes(32)
   const baseNonce = crypto.randomBytes(12)
   const chunkSize = VAULT_CHUNK_SIZE

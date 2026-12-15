@@ -3,12 +3,15 @@ import crypto from 'node:crypto'
 import {
   accessSync,
   chmodSync,
+  closeSync,
   constants as fsConstants,
   createWriteStream,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -44,7 +47,10 @@ export interface ManagedFfmpegSpec {
 export interface ManagedFfmpegMeta {
   source: 'ffmpeg-builds' | 'ffmpeg-static'
   version: string
+  /** SHA-256 of the downloaded archive (`.tar.xz` or `.gz`) verified at install time. */
   sha256: string
+  /** SHA-256 of the extracted executable binary on disk, re-verified before spawning. */
+  binarySha256: string
   installedAt: number
 }
 
@@ -146,6 +152,50 @@ export function findManagedFfmpeg(binDir: string, platform: NodeJS.Platform = pr
   }
 }
 
+let verifiedManagedCache: { bin: string; mtimeMs: number; ctimeMs: number; size: number; expected: string } | null = null
+
+/** Re-verifies Crunchy Deck's app-private FFmpeg against its install-time extracted binary SHA-256
+ *  recorded in `ffmpeg.json` before spawning, caching by `(path, mtimeMs, ctimeMs, size)`. */
+export function verifyManagedFfmpegIntegrity(
+  binDir: string,
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch
+): string | null {
+  const bin = findManagedFfmpeg(binDir, platform)
+  if (!bin) return null
+  if (!isNativeBinary(bin, platform)) return null
+  const meta = readManagedFfmpegMeta(binDir)
+  // Always compare against the extracted binary digest (not `spec.expectedSha256`, which is the
+  // compressed `.gz` download archive digest).
+  const expected = (meta?.binarySha256 || '').trim().toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(expected)) return null
+  try {
+    const st = statSync(bin)
+    const settled = Math.abs(Date.now() - st.mtimeMs) > 2000 && Math.abs(Date.now() - st.ctimeMs) > 2000
+    if (
+      settled &&
+      verifiedManagedCache &&
+      verifiedManagedCache.bin === bin &&
+      verifiedManagedCache.mtimeMs === st.mtimeMs &&
+      verifiedManagedCache.ctimeMs === st.ctimeMs &&
+      verifiedManagedCache.size === st.size &&
+      verifiedManagedCache.expected === expected
+    ) {
+      return bin
+    }
+    const actual = crypto.createHash('sha256').update(readFileSync(bin)).digest('hex')
+    if (actual.length !== expected.length) return null
+    if (!crypto.timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expected, 'utf8'))) {
+      verifiedManagedCache = null
+      return null
+    }
+    verifiedManagedCache = settled ? { bin, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size, expected } : null
+    return bin
+  } catch {
+    return null
+  }
+}
+
 export function readManagedFfmpegMeta(binDir: string): ManagedFfmpegMeta | null {
   try {
     const parsed = JSON.parse(readFileSync(managedFfmpegMetaPath(binDir), 'utf8'))
@@ -154,6 +204,68 @@ export function readManagedFfmpegMeta(binDir: string): ManagedFfmpegMeta | null 
     }
   } catch {
     /* missing or corrupt metadata */
+  }
+  return null
+}
+
+function isNativeBinary(filePath: string, platform: NodeJS.Platform): boolean {
+  let fd: number | null = null
+  try {
+    fd = openSync(filePath, 'r')
+    const head = Buffer.alloc(4)
+    if (readSync(fd, head, 0, 4, 0) < 4) return false
+    if (platform === 'linux') {
+      // ELF magic: 0x7f 'E' 'L' 'F' (rejects `#!` wrapper scripts).
+      return head[0] === 0x7f && head[1] === 0x45 && head[2] === 0x4c && head[3] === 0x46
+    }
+    if (platform === 'darwin') {
+      const magic = head.readUInt32BE(0)
+      return (
+        magic === 0xfeedface ||
+        magic === 0xcefaedfe ||
+        magic === 0xfeedfacf ||
+        magic === 0xcffaedfe ||
+        magic === 0xcafebabe ||
+        magic === 0xbebafeca
+      )
+    }
+    if (platform === 'win32') {
+      // PE/MZ header: 'M' 'Z'
+      return head[0] === 0x4d && head[1] === 0x5a
+    }
+    return true
+  } catch {
+    return false
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+const TRUSTED_SYSTEM_FFMPEG_PATHS: Partial<Record<NodeJS.Platform, readonly string[]>> = {
+  linux: ['/usr/bin/ffmpeg', '/usr/local/bin/ffmpeg'],
+  darwin: ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg']
+}
+
+/** Checks fixed root-owned system locations first so an unprivileged `PATH=~/fake:$PATH` wrapper
+ *  cannot shadow the OS-installed FFmpeg (e.g. SteamOS read-only `/usr/bin/ffmpeg`). */
+export function findTrustedSystemFfmpeg(platform: NodeJS.Platform = process.platform): string | null {
+  const candidates = TRUSTED_SYSTEM_FFMPEG_PATHS[platform] ?? []
+  for (const candidate of candidates) {
+    try {
+      const st = statSync(candidate)
+      if (!st.isFile() || st.size === 0) continue
+      if (platform !== 'win32') accessSync(candidate, fsConstants.X_OK)
+      if (!isNativeBinary(candidate, platform)) continue
+      return candidate
+    } catch {
+      /* try next */
+    }
   }
   return null
 }
@@ -178,6 +290,7 @@ export function findSystemFfmpeg(
         const st = statSync(candidate)
         if (!st.isFile() || st.size === 0) continue
         if (platform !== 'win32') accessSync(candidate, fsConstants.X_OK)
+        if (!isNativeBinary(candidate, platform)) continue
         return candidate
       } catch {
         /* not present or not executable */
@@ -354,7 +467,8 @@ export async function installManagedFfmpeg(
     if (platform !== 'win32') chmodSync(readyBin, 0o755)
     const version = await (deps.verify ?? verifyExecutable)(readyBin)
 
-    // 4. Atomically move verified binary into place and record metadata.
+    // 4. Hash the extracted executable, atomically move into place, and record metadata.
+    const binarySha256 = crypto.createHash('sha256').update(readFileSync(readyBin)).digest('hex')
     if (platform === 'win32' && existsSync(targetBin)) {
       rmSync(targetBin, { force: true })
     }
@@ -363,6 +477,7 @@ export async function installManagedFfmpeg(
       source: spec.source,
       version,
       sha256: actualSha256,
+      binarySha256,
       installedAt: Date.now()
     }
     writeFileSync(managedFfmpegMetaPath(binDir), JSON.stringify(meta, null, 2), { mode: 0o600 })

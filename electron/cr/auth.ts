@@ -175,7 +175,13 @@ export interface ProfilePatch {
 export async function getProfiles(): Promise<{ profiles: Profile[]; maxProfiles: number; tierMaxProfiles: number }> {
   const token = await accessToken()
   const res: any = await crFetch(`${CR.API}/accounts/v1/me/multiprofile`, { bearer: token })
-  const profiles: Profile[] = res?.profiles ?? []
+  const listed: Profile[] = res?.profiles ?? []
+  // CR's is_selected is account-wide: the profile last picked on ANY device. This device acts as the
+  // profile its own token was minted for, so mark that one selected when the token names it.
+  const tokenPid = decodeJwtProfileId(token)
+  const profiles = listed.some((p) => p.profile_id === tokenPid)
+    ? listed.map((p) => ({ ...p, is_selected: p.profile_id === tokenPid }))
+    : listed
   cachedProfiles = profiles
   updateProfileContextFromList(profiles)
   const maxProfiles = Number(res?.max_profiles) || profiles.length

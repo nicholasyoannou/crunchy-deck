@@ -43,6 +43,7 @@ vi.mock('./client.js', () => {
 
 import {
   adoptToken,
+  getProfiles,
   obtainPassToken,
   removeProfilePin,
   setProfilePin,
@@ -195,5 +196,22 @@ describe('Profile PIN auth endpoints', () => {
         json: { extended_maturity_rating: { UN: '16' } }
       }
     )
+  })
+})
+
+describe('getProfiles', () => {
+  it("marks this device's token profile selected, not CR's account-wide pick", async () => {
+    crFetchMock.mockReset()
+    const payload = Buffer.from(JSON.stringify({ profile_id: 'prof-kid' })).toString('base64url')
+    adoptToken({ access_token: `h.${payload}.s`, refresh_token: 'r', account_id: 'acc-123', expires_in: 3600 })
+    crFetchMock.mockResolvedValueOnce({
+      profiles: [
+        { profile_id: 'prof-main', is_primary: true, is_selected: true },
+        { profile_id: 'prof-kid', is_selected: false }
+      ]
+    })
+    const { profiles } = await getProfiles()
+    expect(profiles.find((p) => p.is_selected)?.profile_id).toBe('prof-kid')
+    expect(profiles.filter((p) => p.is_selected)).toHaveLength(1)
   })
 })
