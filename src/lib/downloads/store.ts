@@ -24,6 +24,15 @@ export const downloads = writable<DownloadSnapshot>({
 export const downloadsUnlocked = (s: DownloadSnapshot): boolean =>
   s.available && (!!s.used || s.items.length > 0)
 
+/** True when the offline helper is bundled and Widevine module consent and/or FFmpeg still need setup. */
+export function needsMediaSetup(s: DownloadSnapshot): boolean {
+  if (!s.available || !s.tool) return false
+  const mod = s.tool.module
+  const widevineReady = !!(mod?.supported && mod?.consented && (mod?.installed || mod?.browserCopy))
+  const ffmpegReady = !!s.tool.ffmpeg
+  return !(widevineReady && ffmpegReady)
+}
+
 export const QUALITY_OPTIONS: { value: number | null; label: string }[] = [
   { value: null, label: 'Best' },
   { value: 1080, label: '1080p' },

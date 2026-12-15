@@ -8,6 +8,15 @@
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import {
+    watchTogether,
+    attachPlayer,
+    broadcastHostSubtitles,
+    notifyLocalPause,
+    notifyLocalPlay,
+    notifyLocalSeek,
+    setHostOnly
+  } from '$lib/watchTogether/session'
 
   const downloadId = $derived($page.params.id ?? '')
 
@@ -354,6 +363,61 @@
     void loadEpisode(id)
   })
 
+  // Watch Together: attach offline player (supports Sync and zero-reencode CDVS-encrypted LAN fan-out).
+  let lanOfflineShare: { downloadId: string; lanToken: string; lanStreamKey: string; baseSecs: number } | null = null
+  $effect(() => {
+    if (status !== 'playing' || !item) return
+    const curItem = item
+    return attachPlayer({
+      episodeId: curItem.episodeId,
+      seriesId: curItem.seriesId ?? null,
+      title: curItem.title,
+      seriesTitle: curItem.seriesTitle,
+      seasonNumber: curItem.seasonNumber,
+      episodeNumber: curItem.episodeNumber,
+      canShareVideo: true,
+      prepareVideoShare: async () => {
+        if (lanOfflineShare?.downloadId === curItem.id) return true
+        const res = await window.cr?.watchTogether?.offlineShareStart?.(curItem.id, video?.currentTime ?? cur)
+        if (res?.ok) lanOfflineShare = res.data
+        return true
+      },
+      getLanStream: () =>
+        lanOfflineShare && lanOfflineShare.downloadId === curItem.id
+          ? {
+              kind: 'offline',
+              sessionId: lanOfflineShare.downloadId,
+              lanToken: lanOfflineShare.lanToken,
+              lanStreamKey: lanOfflineShare.lanStreamKey,
+              baseSecs: lanOfflineShare.baseSecs,
+              durationSecs: dur || 0
+            }
+          : null,
+      releaseVideoShare: () => {
+        lanOfflineShare = null
+        void window.cr?.watchTogether?.offlineShareStop?.()
+      },
+      getVideo: () => video ?? null,
+      applySync: ({ play, seekTo, playbackRate }) => {
+        if (!video) return
+        if (typeof seekTo === 'number' && Number.isFinite(seekTo)) {
+          seekTarget = seekTo
+          seeking = true
+          video.currentTime = seekTo
+        }
+        if (typeof playbackRate === 'number' && Number.isFinite(playbackRate)) {
+          video.playbackRate = playbackRate
+        }
+        if (play === true && video.paused) void video.play().catch(() => {})
+        else if (play === false && !video.paused) video.pause()
+      }
+    })
+  })
+
+  $effect(() => {
+    broadcastHostSubtitles(curSub !== 'off' ? activeCueLines : [])
+  })
+
   onMount(() => {
     nextStyle = getNextEpStyle()
     window.addEventListener('cr:seek', onSeekEvent)
@@ -417,14 +481,17 @@
     onseeked={() => {
       seeking = false
       cur = video.currentTime
+      notifyLocalSeek(video.currentTime)
     }}
     onplay={() => {
       paused = false
       showOverlay()
+      notifyLocalPlay()
     }}
     onpause={() => {
       paused = true
       savePlayhead()
+      notifyLocalPause()
     }}
     onended={() => {
       paused = true
@@ -449,6 +516,28 @@
       />
     {/each}
   </video>
+
+  <!-- Watch Together HUD badge & toast -->
+  {#if $watchTogether.active}
+    <div
+      class="pointer-events-none absolute right-8 top-6 z-20 flex flex-col items-end gap-2 transition-opacity duration-200"
+      style="opacity:{overlay || $watchTogether.toast ? 1 : 0}"
+    >
+      <div class="flex items-center gap-2 rounded-full bg-black/75 px-3.5 py-1.5 text-xs font-bold text-white ring-1 ring-white/15">
+        <span class="h-2 w-2 rounded-full bg-brand"></span>
+        <span>{$watchTogether.peers.length + 1} watching</span>
+        {#if $watchTogether.role === 'host' && $watchTogether.lanHost}
+          <span class="font-mono text-emerald-300">LAN Video</span>
+        {/if}
+        {#if $watchTogether.roomCode}<span class="font-mono text-brand">{$watchTogether.roomCode}</span>{/if}
+      </div>
+      {#if $watchTogether.toast}
+        <div class="rounded-full bg-black/80 px-3.5 py-1 text-xs font-semibold text-white/90 ring-1 ring-white/15">
+          {$watchTogether.toast.text}
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   <!-- Crisp TV-grade subtitle cue overlay -->
   {#if curSub !== 'off' && activeCueLines.length > 0}
@@ -584,7 +673,7 @@
           data-focusable
           data-up="#pl-seek"
           data-left="#pl-back10"
-          data-right="#pl-audio"
+          data-right={$watchTogether.active && $watchTogether.role === 'host' ? '#pl-wt-lock' : '#pl-audio'}
           onclick={() => skip(10)}
           class="grid h-11 w-11 place-items-center rounded-full text-lg text-white/90 outline-none transition select:bg-white/20"
           aria-label="Forward 10 seconds">⟳</button
@@ -592,11 +681,28 @@
 
         <div class="grow"></div>
 
+        {#if $watchTogether.active && $watchTogether.role === 'host'}
+          <button
+            id="pl-wt-lock"
+            data-focusable
+            data-up="#pl-seek"
+            data-left="#pl-fwd10"
+            data-right="#pl-audio"
+            onclick={() => {
+              showOverlay()
+              setHostOnly(!$watchTogether.hostOnly)
+            }}
+            class="flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-semibold outline-none transition select:bg-white/20 {$watchTogether.hostOnly
+              ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40'
+              : 'text-white/90'}"
+          >{$watchTogether.hostOnly ? 'Host Only' : 'Shared Controls'}</button>
+        {/if}
+
         <button
           id="pl-audio"
           data-focusable
           data-up="#pl-seek"
-          data-left="#pl-fwd10"
+          data-left={$watchTogether.active && $watchTogether.role === 'host' ? '#pl-wt-lock' : '#pl-fwd10'}
           data-right="#pl-subs"
           onclick={() => openMenu('audio')}
           class="rounded-md px-3 py-2 text-sm font-semibold text-white/90 outline-none transition select:bg-white/20"

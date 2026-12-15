@@ -24,6 +24,7 @@
   import { spoilerFree, shouldHideEpisodeDetails, episodeFallbackTitle } from '$lib/playback/spoilerFree'
   import { mapEpisodes } from '$lib/api/map'
   import { openTrailerOverlay } from './trailerOverlay'
+  import { hostParty, watchTogether } from '$lib/watchTogether/session'
   import ButtonGlyph from './ButtonGlyph.svelte'
   import TrackerIcon from './TrackerIcon.svelte'
   import QRCode from 'qrcode'
@@ -148,6 +149,16 @@
     const id = dl.id
     closeEpisodeOptions()
     goto(`/watch/offline/${id}`)
+  }
+
+  async function startWatchTogetherOnEpisode() {
+    if (!ep) return
+    if (!$watchTogether.active) await hostParty()
+    if (dl && dl.state === 'done') {
+      playOffline()
+    } else {
+      playOnline()
+    }
   }
 
   function downloadOne() {
@@ -667,6 +678,18 @@
             </svg>
             <span class="min-w-0 flex-1">
               <span class="block">{dlDone ? 'Stream online' : ep.playhead && !ep.watched ? 'Resume episode' : 'Play episode'}</span>
+            </span>
+          </button>
+
+          <button id="ep-opt-watch-together" data-focusable data-focus-self onclick={startWatchTogetherOnEpisode} class={rowCls}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="h-5 w-5 shrink-0 text-white/70 transition group-select:text-brand">
+              <path d="M9 7m-4 0a4 4 0 1 0 8 0a4 4 0 1 0 -8 0" /><path d="M3 21v-2a4 4 0 0 1 4 -4h4a4 4 0 0 1 4 4v2" /><path d="M16 3.13a4 4 0 0 1 0 7.75" /><path d="M21 21v-2a4 4 0 0 0 -3 -3.85" />
+            </svg>
+            <span class="min-w-0 flex-1">
+              <span class="block">{$watchTogether.active ? 'Play for Watch Together' : 'Watch Together'}</span>
+              <span class="block truncate text-xs font-normal text-white/45">
+                {$watchTogether.active ? 'Everyone in your room follows along' : 'Host a room and watch with friends'}
+              </span>
             </span>
           </button>
 

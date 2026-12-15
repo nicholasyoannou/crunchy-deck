@@ -25,6 +25,8 @@
           goto('/downloads') // offline with saved episodes -> open Downloads directly
           return
         }
+        goto('/watch-together?join') // offline with no local episodes -> jump straight to nearby offline join
+        return
       }
     } catch {
       /* fall through to login */

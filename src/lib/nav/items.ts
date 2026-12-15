@@ -20,7 +20,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { key: 'home', label: 'Home', icon: 'home', route: '/home' },
       { key: 'watchlist', label: 'My Lists', icon: 'bookmark', route: '/watchlist' },
       { key: 'history', label: 'History', icon: 'history', route: '/history' },
-      { key: 'downloads', label: 'Downloads', icon: 'download', route: '/downloads' }
+      { key: 'downloads', label: 'Downloads', icon: 'download', route: '/downloads' },
+      { key: 'watch-together', label: 'Watch Together', icon: 'users', route: '/watch-together' }
     ]
   },
   {

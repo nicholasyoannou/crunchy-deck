@@ -5,6 +5,7 @@ import { setInputType } from './inputType'
 import { dispatchCommand } from './commands'
 import { isTrailerOpen } from '$lib/ui/trailerOverlay'
 import { isThemePlayerOpen } from '$lib/ui/themePlayer'
+import { isWtIntroOpen } from '$lib/watchTogether/intro'
 
 function createPadState(id: string) {
   return {
@@ -63,6 +64,7 @@ export function startGamepadPoller() {
               else if (i === 5) cmd = 'next'
             }
             if (i === 3 && isThemePlayerOpen()) cmd = 'karaoke' // Y, whatever it's bound to elsewhere
+            if (i === 3 && isWtIntroOpen()) cmd = 'skipIntro'
             if (cmd) dispatch(cmd)
             const inTrailer = isTrailerOpen()
             if (isDirection(cmd)) {

@@ -8,6 +8,9 @@ import { isThemePlayerOpen, closeThemePlayer } from '$lib/ui/themePlayer'
 import { getSkipSeconds } from '$lib/playback/skip'
 import { moduleConsentOpen } from '$lib/downloads/store'
 import { isSteamChordActive } from './steamChord'
+import { isJoinMomentBlocking, dismissJoinMoment } from '$lib/watchTogether/joinMoment'
+import { hasPendingJoinRequests } from '$lib/watchTogether/session'
+import { isWtIntroOpen, stepWtIntro, closeWtIntro, introHandlesSetup } from '$lib/watchTogether/intro'
 
 // A focused region that scrolls (the Widevine module's licence, for instance) scrolls with Up/Down.
 // At its edge in that direction it hands focus on to the element named there, if any, so a long
@@ -93,7 +96,7 @@ export function dispatchCommand(cmd: NavCommand) {
 
   // The Widevine module licence dialog traps ALL input until answered so nothing beneath (NavMenu,
   // player seeks, Search) can fire behind it. Back answers no.
-  if (moduleConsentOpen()) {
+  if (moduleConsentOpen() && !introHandlesSetup()) {
     if (cmd === 'up' || cmd === 'down') {
       if (!scrollRegion(cmd)) moveFocus(cmd)
     } else if (cmd === 'left' || cmd === 'right') {
@@ -158,6 +161,38 @@ export function dispatchCommand(cmd: NavCommand) {
     return
   }
 
+  // Watch Together Host Accept/Decline prompt traps input so D-pad can't seek video underneath.
+  if (hasPendingJoinRequests()) {
+    if (cmd === 'left' || cmd === 'right' || cmd === 'up' || cmd === 'down') moveFocus(cmd)
+    else if (cmd === 'confirm') (document.activeElement as HTMLElement | null)?.click()
+    return
+  }
+
+  // Watch Together "Joining… / Couldn't join" card traps input: A presses its one button, B cancels or closes.
+  if (isJoinMomentBlocking()) {
+    if (cmd === 'confirm') (document.activeElement as HTMLElement | null)?.click()
+    else if (cmd === 'cancel') dismissJoinMoment()
+    return
+  }
+
+  // Watch Together's first-visit explainer traps input: A presses the selected button, B goes back, Y skips it.
+  // The D-pad never turns pages (as on Nintendo's own explainers): Up/Down move between the setup step's
+  // stacked buttons, Left/Right between its "Later" pop-up's two buttons. Dispatched to WatchTogetherIntro.
+  if (isWtIntroOpen()) {
+    if (cmd === 'skipIntro') {
+      closeWtIntro()
+    } else if (cmd === 'confirm' || cmd === 'right' || cmd === 'left' || cmd === 'cancel' || cmd === 'up' || cmd === 'down') {
+      if (document.getElementById('wt-intro')) {
+        window.dispatchEvent(new CustomEvent('cr:wt-intro', { detail: cmd }))
+      } else if (cmd === 'confirm') {
+        stepWtIntro(1)
+      } else if (cmd === 'cancel') {
+        stepWtIntro(-1)
+      }
+    }
+    return
+  }
+
   // A single-select overlay (language picker) traps input: D-pad moves within its list, A selects,
   // B closes. The page beneath is [inert] so moveFocus only sees the picker's options.
   if (isPickerOpen()) {
@@ -214,8 +249,8 @@ export function dispatchCommand(cmd: NavCommand) {
       ;(document.activeElement as HTMLElement | null)?.click()
       break
     case 'cancel':
-      if (document.getElementById('pl-menu')) {
-        window.dispatchEvent(new CustomEvent('cr:closemenu')) // close the player's settings panel first
+      if (document.getElementById('pl-menu') || document.getElementById('wt-room-settings') || document.getElementById('wt-code-keyboard')) {
+        window.dispatchEvent(new CustomEvent('cr:closemenu')) // close the player's settings panel (or a Watch Together drawer / keyboard) first
         break
       }
       if (isNavOpen()) {

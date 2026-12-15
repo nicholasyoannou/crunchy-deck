@@ -3,6 +3,7 @@
   import { cubicOut } from 'svelte/easing'
   import { downloads, fmtBytes, refreshDownloads } from '$lib/downloads/store'
   import ButtonGlyph from './ButtonGlyph.svelte'
+  import { introOwnsSetup } from '$lib/watchTogether/intro'
 
   // Concise offline-download setup prompt: explains what Crunchy Deck will fetch (Google's
   // Widevine CDM and/or an app-private copy of FFmpeg when the system doesn't already have it)
@@ -17,6 +18,8 @@
   const FFMPEG_GPL = 'https://www.gnu.org/licenses/gpl-3.0.html'
 
   const consent = $derived($downloads.consent)
+  // The Watch Together explainer shows its own agreement and progress while it's on its setup step.
+  const shown = $derived(!!consent && !$introOwnsSetup)
   const needsWidevine = $derived(consent ? (consent.needsWidevine ?? true) : false)
   const needsFfmpeg = $derived(!!consent?.needsFfmpeg)
   const ffmpegSize = $derived(consent?.ffmpegSizeMb ? `~${consent.ffmpegSizeMb} MB` : null)
@@ -61,7 +64,7 @@
   }
 
   $effect(() => {
-    const open = !!$downloads.consent
+    const open = shown
     if (open && !wasOpen) {
       const active = document.activeElement as HTMLElement | null
       previousFocus = active && active !== document.body ? active : null
@@ -83,7 +86,7 @@
   })
 </script>
 
-{#if consent}
+{#if shown && consent}
   <div class="fixed inset-0 z-[60] grid place-items-center bg-black/75 p-8" transition:fade={{ duration: 150 }}>
     <div
       class="w-full max-w-lg overflow-hidden rounded-2xl bg-[#141519] shadow-2xl ring-1 ring-white/10"

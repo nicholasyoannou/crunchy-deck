@@ -22,9 +22,14 @@
   import TrailerOverlay from '$lib/ui/TrailerOverlay.svelte'
   import ThemePlayer from '$lib/ui/ThemePlayer.svelte'
   import { themePlayer, isThemePlayerOpen } from '$lib/ui/themePlayer'
+  import { isWtIntroOpen, introOwnsSetup } from '$lib/watchTogether/intro'
   import UpdateBanner from '$lib/ui/UpdateBanner.svelte'
   import DownloadBanner from '$lib/ui/DownloadBanner.svelte'
   import ModuleConsent from '$lib/ui/ModuleConsent.svelte'
+  import JoinMoment from '$lib/watchTogether/JoinMoment.svelte'
+  import JoinApprovalPrompt from '$lib/watchTogether/JoinApprovalPrompt.svelte'
+  import { joinMoment } from '$lib/watchTogether/joinMoment'
+  import { watchTogether } from '$lib/watchTogether/session'
 
   let { children } = $props()
 
@@ -67,7 +72,7 @@
     const onKey = (e: KeyboardEvent) => {
       const a = document.activeElement
       const typing = !!a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA')
-      let cmd: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'cancel' | 'options' | 'karaoke' | null = null
+      let cmd: 'up' | 'down' | 'left' | 'right' | 'confirm' | 'cancel' | 'options' | 'karaoke' | 'skipIntro' | null = null
       if (e.key === 'ArrowUp') cmd = 'up'
       else if (e.key === 'ArrowDown') cmd = 'down'
       else if (e.key === 'ArrowLeft') cmd = typing ? null : 'left'
@@ -76,6 +81,7 @@
       else if (e.key === 'Backspace' || e.key === 'Escape') cmd = typing ? null : 'cancel'
       else if (e.key === 'ContextMenu' || e.key === 'm' || e.key === 'M') cmd = typing ? null : 'options'
       else if ((e.key === 'y' || e.key === 'Y') && isThemePlayerOpen()) cmd = 'karaoke'
+      else if ((e.key === 'y' || e.key === 'Y') && isWtIntroOpen()) cmd = 'skipIntro'
       if (!cmd) return
       e.preventDefault()
       dispatchCommand(cmd)
@@ -95,7 +101,7 @@
   })
 </script>
 
-<div id="app-content" tabindex="-1" class="outline-none" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || $trailerOverlay.open || $themePlayer.open || !!$downloads.consent}>
+<div id="app-content" tabindex="-1" class="outline-none" inert={$navOpen || $exitOpen || $picker.open || $episodeOptions.open || $trailerOverlay.open || $themePlayer.open || (!!$downloads.consent && !$introOwnsSetup) || (!!$joinMoment && $joinMoment.kind !== 'success') || ($watchTogether.role === 'host' && $watchTogether.pendingRequests.length > 0)}>
   {@render children()}
 </div>
 <NavMenu />
@@ -107,3 +113,5 @@
 <UpdateBanner />
 <ModuleConsent />
 <DownloadBanner />
+<JoinMoment />
+<JoinApprovalPrompt />

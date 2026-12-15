@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte'
+  import { onMount, onDestroy, untrack } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
   import { goto, afterNavigate } from '$app/navigation'
@@ -11,7 +11,22 @@
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree } from '$lib/playback/spoilerFree'
   import { setSeriesReturn } from '$lib/playback/seriesReturn'
+  import { downloads } from '$lib/downloads/store'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
+  import {
+    watchTogether,
+    areAllPeersOnLan,
+    attachPlayer,
+    fallbackGuestSyncToLanVideo,
+    notifyHostLanStream,
+    notifyLocalBuffering,
+    notifyLocalPause,
+    notifyLocalPlay,
+    notifyLocalSeek,
+    setHostLanVideoMode,
+    setHostOnly
+  } from '$lib/watchTogether/session'
+  import { LiveMsePlayer } from '$lib/watchTogether/liveMse'
   import shaka from 'shaka-player/dist/shaka-player.compiled.js'
 
   type Stream = {
@@ -95,6 +110,8 @@
   // route-driven episode loading (so "Next episode" + Back re-load without a remount)
   let ready = $state(false)
   let loadedId = ''
+  const liveMse = new LiveMsePlayer()
+  let lanLiveShare = $state(false)
 
   const LICENSE = 'https://cr-license-proxy.prd.crunchyrollsvc.com/v1/license/widevine'
   const CERT =
@@ -141,15 +158,34 @@
     if (seekTimer) clearTimeout(seekTimer)
     seekTimer = setTimeout(commitSeek, 280) // one real seek after the burst of skips settles
   }
+  function seekVideoTo(target: number) {
+    if (!video) return
+    seekTarget = target
+    seeking = true
+    if (liveMse.active && !liveMse.isBuffered(target)) {
+      buffering = true
+      void liveMse
+        .seek(target)
+        .then(() => {
+          cur = video.currentTime
+          notifyLocalSeek(video.currentTime)
+        })
+        .catch((err) => window.cr?.log(`[wt] live MSE seek error: ${String(err)}`))
+        .finally(() => {
+          buffering = false
+          seeking = false
+        })
+    } else {
+      video.currentTime = target
+    }
+  }
   function commitSeek() {
     if (!video) {
       scrubbing = false
       return
     }
     // record the target + mark an in-flight seek so the thumb stays put while the region buffers
-    seekTarget = scrubTime
-    seeking = true
-    video.currentTime = scrubTime
+    seekVideoTo(scrubTime)
     scrubbing = false
   }
   // pointer (touch/mouse) scrubbing on the bar
@@ -213,17 +249,91 @@
     setTimeout(() => (showRating = false), 3600)
   }
 
+  /** Transitions the host's online <video> from Shaka EME to an ephemeral non-EME live fMP4
+   *  stream so LAN guests on the same Wi-Fi can watch via single-encode LAN HTTP fan-out.
+   *  Shaka stays untouched until the helper confirms `LiveReady`, so a failed startup never interrupts playback. */
+  async function enterLanLiveShare(guid: string, sub: string, atTime: number, autoplay: boolean): Promise<boolean> {
+    if (!video) return false
+    let shakaDetached = false
+    try {
+      const maxHeight = curQuality === 'auto' ? 1080 : curQuality
+      const info = await liveMse.start(video, {
+        episodeId: guid,
+        subtitleLocale: sub,
+        startSecs: atTime,
+        maxHeight,
+        autoplay,
+        beforeAttach: async () => {
+          buffering = true
+          releaseNow()
+          if (player) {
+            await player.detach().catch(() => {})
+          }
+          if (video.mediaKeys && typeof video.setMediaKeys === 'function') {
+            await video.setMediaKeys(null).catch(() => {})
+          }
+          shakaDetached = true
+        },
+        onSessionStarted: (desc) => {
+          notifyHostLanStream({ kind: 'live', ...desc }, s?.contentId ?? guid)
+        }
+      })
+      lanLiveShare = true
+      if (info.durationSecs > 0) dur = info.durationSecs
+      cur = video.currentTime || atTime
+      buffering = false
+      seeking = false
+      return true
+    } catch (err) {
+      window.cr?.log(`[wt] enterLanLiveShare failed, keeping Shaka: ${String(err)}`)
+      liveMse.stop()
+      lanLiveShare = false
+      if (shakaDetached) {
+        await doLoad(guid, sub, atTime, false)
+      } else {
+        buffering = false
+      }
+      return false
+    }
+  }
+
   // ---- track switching (audio + subs reload; quality is in-player) --------
+  let loadSeq = 0
   async function doLoad(guid: string, sub: string, atTime: number, initial: boolean) {
+    // If a Watch Together guest is already in LAN video mode (e.g. navigated back from the stream
+    // onto an earlier /watch/[id] history entry), return to the room lobby instead of re-fetching
+    // an online stream that may fail with "subscription not available".
+    if ($watchTogether.active && $watchTogether.role === 'guest' && $watchTogether.mode === 'lan-video') {
+      void goto('/watch-together', { replaceState: true })
+      return
+    }
+    const myLoad = ++loadSeq
+    if (!initial && lanLiveShare) {
+      audioGuid = guid
+      curSub = sub
+      await enterLanLiveShare(guid, sub, atTime, !video?.paused)
+      return
+    }
+    const wasLive = liveMse.active || lanLiveShare
+    if (wasLive) {
+      liveMse.stop()
+      lanLiveShare = false
+    }
     if (initial && s) releaseNow() // free the previous episode's stream slot before opening a new one
     if (initial) {
+      status = 'loading'
       markers = null
       next = null
     }
     buffering = true
     const res = await window.cr.player.stream(guid)
+    if (destroyed || myLoad !== loadSeq) {
+      if (res.ok && res.data.videoToken && res.data.contentId) {
+        void window.cr.player.release(res.data.contentId, res.data.videoToken)
+      }
+      return
+    }
     if (!res.ok) {
-      if (authGuard(res)) return
       const restricted = parseRestrictedError(res.error)
       if (restricted) {
         restrictedInfo = restricted
@@ -232,6 +342,8 @@
         requestAnimationFrame(() => document.getElementById('pl-restricted-back')?.focus())
         return
       }
+      if (fallbackGuestSyncToLanVideo(`stream resolve: ${res.error}`)) return
+      if (authGuard(res)) return
       status = 'error'
       errorMsg = res.error
       buffering = false
@@ -251,18 +363,57 @@
       if (p?.subtitleLanguage && s.hardSubs[p.subtitleLanguage]) sub = p.subtitleLanguage
     }
     curSub = sub
+    // Fast-path Next Episode: when hosting with active LAN video viewers, start directly in live
+    // MSE instead of loading Shaka EME first and immediately tearing it back down.
+    const wt = get(watchTogether)
+    const directLanLive =
+      initial &&
+      wt.active &&
+      wt.role === 'host' &&
+      (wt.mode === 'lan-video' || wt.peers.some((p) => p.transport === 'lan' && p.watchingStream)) &&
+      !!get(downloads).available &&
+      !!window.cr?.watchTogether?.liveStart
+    if (directLanLive) {
+      releaseNow()
+      const ok = await enterLanLiveShare(audioGuid, curSub, atTime, true)
+      if (ok) {
+        status = 'playing'
+        buffering = false
+        Promise.all([window.cr.player.markers(guid), window.cr.player.nextEpisode(guid)]).then(([mk, nx]) => {
+          if (mk.ok) markers = mk.data
+          if (nx.ok) next = nx.data
+        })
+        playRatingIntro()
+        showOverlay()
+        focusEl('pl-play')
+        return
+      }
+    }
     const manifest = sub !== 'off' && s.hardSubs[sub]?.url ? s.hardSubs[sub].url : s.manifestUrl
     try {
+      // If Shaka was detached for live MSE (or <video> was cleared by liveMse.stop()), cleanly
+      // re-attach so Shaka creates a fresh open MediaSource instead of throwing on a stale one.
+      if (wasLive || !player.getMediaElement()) {
+        await player.detach().catch(() => {})
+        if (video) {
+          video.removeAttribute('src')
+          video.load()
+          await player.attach(video)
+        }
+      }
+      if (destroyed || myLoad !== loadSeq) return
       player.configure({ drm: { servers: { 'com.widevine.alpha': s.licenseUrl || LICENSE } } })
       await player.load(manifest, atTime > 0 ? atTime : undefined)
+      if (destroyed || myLoad !== loadSeq) return
       cur = atTime // reflect the start/resume position immediately so Skip Intro doesn't flash at cur=0 before the seek settles
     } catch (e: any) {
       const d = e?.detail
       const m = d ? `Shaka ${d.category}.${d.code} :: ${JSON.stringify(d.data ?? [])}` : 'Load failed: ' + (e?.code ?? e)
       window.cr.log?.(m)
+      releaseNow()
+      if (fallbackGuestSyncToLanVideo(m)) return
       status = 'error'
       errorMsg = m.slice(0, 220)
-      releaseNow()
       return
     }
     refreshQualities()
@@ -348,6 +499,13 @@
 
   const subLocales = $derived(s ? Object.keys(s.hardSubs).filter(Boolean) : [])
   const ratingText = $derived(s?.meta.maturityRating ?? '')
+  const canLanShare = $derived(!!$downloads.available && typeof window !== 'undefined' && !!window.cr?.watchTogether?.liveStart)
+  const showLanVideoBtn = $derived(
+    $watchTogether.active &&
+      $watchTogether.role === 'host' &&
+      (lanLiveShare || (areAllPeersOnLan($watchTogether) && canLanShare))
+  )
+  const showHostOnlyBtn = $derived($watchTogether.active && $watchTogether.role === 'host')
 
   // Deterministic Left/Right chain across the control row (audio/subs are conditional, so the cone
   // can't be trusted across the wide gap). Each button reads its neighbour from this list.
@@ -355,6 +513,8 @@
     'pl-play',
     'pl-back10',
     'pl-fwd10',
+    ...(showHostOnlyBtn ? ['pl-wt-lock'] : []),
+    ...(showLanVideoBtn ? ['pl-wt-lan'] : []),
     ...(s && s.versions.length > 1 ? ['pl-audio'] : []),
     ...(subLocales.length ? ['pl-subs'] : []),
     'pl-quality'
@@ -432,6 +592,7 @@
     if (destroyed) return // left the page while waiting: don't build a player nobody will destroy
     shaka.polyfill.installAll()
     if (!shaka.Player.isBrowserSupported()) {
+      if (fallbackGuestSyncToLanVideo('Browser/CDM unsupported')) return
       status = 'error'
       errorMsg = 'Browser/CDM unsupported.'
       return
@@ -479,6 +640,7 @@
       const m = d ? `Shaka ${d.category}.${d.code} :: ${JSON.stringify(d.data ?? [])}` : 'unknown'
       window.cr.log?.(m)
       if (status !== 'playing') {
+        if (fallbackGuestSyncToLanVideo(m)) return
         status = 'error'
         errorMsg = m.slice(0, 220)
       }
@@ -532,9 +694,7 @@
   )
   function skipMarker() {
     if (!video || !skipBlock) return
-    seekTarget = skipBlock.end
-    seeking = true
-    video.currentTime = skipBlock.end
+    seekVideoTo(skipBlock.end)
     showOverlay()
     focusEl('pl-play')
   }
@@ -594,6 +754,8 @@
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
     syncProgress() // final progress push on back/exit
+    liveMse.stop()
+    lanLiveShare = false
     releaseNow()
     player?.destroy()
   })
@@ -642,6 +804,61 @@
 
   // active drag > in-flight seek (held at target) > live playhead
   const shownTime = $derived(scrubbing ? scrubTime : seeking ? seekTarget : cur)
+
+  // Watch Together: attach online player (Sync over LAN/P2P + ephemeral LAN-only Video Share via helper).
+  // Track only episodeId + canShare so refreshing the Shaka stream token for the same episode never
+  // tears down and re-runs attachPlayer().
+  const attachedEpId = $derived.by(() => (status === 'playing' && s ? s.contentId : ''))
+  $effect(() => {
+    const epId = attachedEpId
+    const canShare = !!$downloads.available && !!window.cr?.watchTogether?.liveStart
+    if (!epId) return
+    const stream = untrack(() => s)
+    if (!stream) return
+    return attachPlayer({
+      episodeId: epId,
+      seriesId: stream.meta.seriesId ?? null,
+      title: stream.meta.title,
+      seriesTitle: stream.meta.seriesTitle,
+      seasonNumber: stream.meta.seasonNumber,
+      episodeNumber: stream.meta.episodeNumber,
+      canShareVideo: canShare,
+      prepareVideoShare: canShare
+        ? async () => {
+            if (lanLiveShare && liveMse.active) return true
+            const liveT = video && Number.isFinite(video.currentTime) && video.currentTime > 0.5 ? video.currentTime : 0
+            const at = liveT > 0 ? liveT : cur
+            return enterLanLiveShare(audioGuid || epId, curSub, at, !video?.paused)
+          }
+        : undefined,
+      getLanStream: () => {
+        const desc = liveMse.currentDescriptor
+        return desc ? { kind: 'live', ...desc } : null
+      },
+      releaseVideoShare: () => {
+        if (!lanLiveShare && !liveMse.active) return
+        const liveT = video && Number.isFinite(video.currentTime) && video.currentTime > 0.5 ? video.currentTime : 0
+        const resumeAt = liveT > 0 ? liveT : cur > 0.5 ? cur : (liveMse.currentDescriptor?.baseSecs ?? 0)
+        liveMse.stop()
+        lanLiveShare = false
+        if (!destroyed && s?.contentId === epId) {
+          void doLoad(audioGuid || epId, curSub, resumeAt, false)
+        }
+      },
+      getVideo: () => video ?? null,
+      applySync: ({ play, seekTo, playbackRate }) => {
+        if (!video) return
+        if (typeof seekTo === 'number' && Number.isFinite(seekTo)) {
+          seekVideoTo(seekTo)
+        }
+        if (typeof playbackRate === 'number' && Number.isFinite(playbackRate)) {
+          video.playbackRate = playbackRate
+        }
+        if (play === true && video.paused) void video.play().catch(() => {})
+        else if (play === false && !video.paused) video.pause()
+      }
+    })
+  })
   const progressPct = $derived(dur ? (shownTime / dur) * 100 : 0)
   const bufferedPct = $derived(dur ? (buffered / dur) * 100 : 0)
   const epLine = $derived(
@@ -680,6 +897,7 @@
       seeking = false
       buffering = false
       cur = video.currentTime
+      notifyLocalSeek(video.currentTime)
     }}
     onprogress={() => {
       try {
@@ -696,13 +914,21 @@
     onplay={() => {
       paused = false
       showOverlay() // restart the auto-hide timer once playback actually resumes
+      notifyLocalPlay()
     }}
     onpause={() => {
       paused = true
       syncProgress()
+      notifyLocalPause()
     }}
-    onwaiting={() => (buffering = true)}
-    onplaying={() => (buffering = false)}
+    onwaiting={() => {
+      buffering = true
+      notifyLocalBuffering(true)
+    }}
+    onplaying={() => {
+      buffering = false
+      notifyLocalBuffering(false)
+    }}
   ></video>
 
   <!-- tap anywhere on the picture toggles play/pause + reveals controls (sits BELOW the chrome, so
@@ -728,6 +954,28 @@
       <div class="grid h-12 min-w-12 place-items-center rounded-md border-2 border-white/80 px-2 text-2xl font-black text-white">
         {ratingText}
       </div>
+    </div>
+  {/if}
+
+  <!-- Watch Together HUD badge & toast -->
+  {#if $watchTogether.active}
+    <div
+      class="pointer-events-none absolute right-8 top-6 z-20 flex flex-col items-end gap-2 transition-opacity duration-200"
+      style="opacity:{overlay || $watchTogether.toast ? 1 : 0}"
+    >
+      <div class="flex items-center gap-2 rounded-full bg-black/75 px-3.5 py-1.5 text-xs font-bold text-white ring-1 ring-white/15">
+        <span class="h-2 w-2 rounded-full bg-brand"></span>
+        <span>{$watchTogether.peers.length + 1} watching</span>
+        {#if lanLiveShare}
+          <span class="font-mono text-emerald-300">LAN Video</span>
+        {/if}
+        {#if $watchTogether.roomCode}<span class="font-mono text-brand">{$watchTogether.roomCode}</span>{/if}
+      </div>
+      {#if $watchTogether.toast}
+        <div class="rounded-full bg-black/80 px-3.5 py-1 text-xs font-semibold text-white/90 ring-1 ring-white/15">
+          {$watchTogether.toast.text}
+        </div>
+      {/if}
     </div>
   {/if}
 
@@ -902,6 +1150,46 @@
         >
 
         <div class="grow"></div>
+
+        {#if showHostOnlyBtn}
+          <button
+            id="pl-wt-lock"
+            data-focusable
+            data-up="#pl-seek"
+            data-left={navL('pl-wt-lock')}
+            data-right={navR('pl-wt-lock')}
+            onclick={() => {
+              showOverlay()
+              setHostOnly(!$watchTogether.hostOnly)
+            }}
+            class="flex items-center gap-1.5 rounded-md px-3 py-2 text-sm font-semibold outline-none transition select:bg-white/20 {$watchTogether.hostOnly
+              ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/40'
+              : 'text-white/90'}"
+            title={$watchTogether.hostOnly ? 'Only you can pause or seek' : 'Anyone in the room can pause or seek'}
+          >
+            <span>{$watchTogether.hostOnly ? 'Host Only' : 'Shared Controls'}</span>
+          </button>
+        {/if}
+
+        {#if showLanVideoBtn}
+          <button
+            id="pl-wt-lan"
+            data-focusable
+            data-up="#pl-seek"
+            data-left={navL('pl-wt-lan')}
+            data-right={navR('pl-wt-lan')}
+            onclick={() => {
+              showOverlay()
+              void setHostLanVideoMode(!lanLiveShare)
+            }}
+            class="flex items-center gap-2 rounded-md px-3 py-2 text-sm font-semibold outline-none transition select:bg-white/20 {lanLiveShare
+              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/40'
+              : 'text-white/90'}"
+          >
+            <span class="h-2 w-2 rounded-full {lanLiveShare ? 'bg-emerald-400' : 'bg-white/40'}"></span>
+            <span>{lanLiveShare ? 'LAN Video' : 'Wi-Fi Video'}</span>
+          </button>
+        {/if}
 
         {#if s && s.versions.length > 1}
           <button

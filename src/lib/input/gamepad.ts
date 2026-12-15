@@ -2,6 +2,7 @@ export type NavCommand =
   | 'up' | 'down' | 'left' | 'right'
   | 'confirm' | 'cancel' | 'next' | 'prev' | 'nextEpisode' | 'prevEpisode' | 'menu' | 'search' | 'options'
   | 'karaoke' // Y in the openings/endings player only
+  | 'skipIntro' // Y on the Watch Together explainer only
 export type Direction = 'up' | 'down' | 'left' | 'right'
 
 const BUTTON_MAP: Record<number, NavCommand> = {
