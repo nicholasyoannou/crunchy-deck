@@ -5,10 +5,10 @@
   "type": "module",
   "main": "dist-electron/main.js",
   "scripts": {
-    "dev:web": "vite dev --port 5173",
+    "dev:web": "vite dev --port 5420",
     "build:web": "vite build",
-    "build:electron": "tsc -p tsconfig.node.json && node scripts/postbuild-electron.mjs",
-    "dev": "concurrently -k \"pnpm dev:web\" \"wait-on tcp:5173 && cross-env ELECTRON_RENDERER_URL=http://localhost:5173 electron .\"",
+    "build:electron": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist-electron', { recursive: true, force: true })\" && tsc -p tsconfig.node.json && node scripts/postbuild-electron.mjs",
+    "dev": "concurrently -k \"pnpm dev:web\" \"wait-on tcp:5420 && cross-env ELECTRON_RENDERER_URL=http://localhost:5420 electron .\"",
     "build": "pnpm build:web && pnpm build:electron",
     "build:sidecar": "node scripts/build-sidecar.mjs",
     "build:app": "pnpm build:sidecar && pnpm build:web && pnpm build:electron && electron-builder --win",
@@ -43,9 +43,11 @@
   "dependencies": {
     "@fontsource-variable/nunito": "^5.2.7",
     "@fontsource/geist-mono": "^5.2.8",
+    "@noble/curves": "^2.5.0",
     "electron-updater": "^6.8.9",
     "qrcode": "^1.5.4",
-    "shaka-player": "4.16.38"
+    "shaka-player": "4.16.38",
+    "trystero": "^0.27.0"
   },
   "build": {
     "appId": "app.crunchydeck",
