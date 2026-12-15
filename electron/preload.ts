@@ -166,5 +166,76 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.on('trailer:closed', handler)
       return () => ipcRenderer.removeListener('trailer:closed', handler)
     }
+  },
+  watchTogether: {
+    hostStart: (
+      meta: Record<string, unknown>,
+      opts?: { security?: 'open' | 'code' | 'approval' | 'code-approval'; requireApproval?: boolean; proximityPin?: string }
+    ) =>
+      ipcRenderer.invoke('wt:hostStart', { meta, security: opts?.security, requireApproval: opts?.requireApproval, proximityPin: opts?.proximityPin }),
+    hostUpdate: (patch: Record<string, unknown>) => ipcRenderer.invoke('wt:hostUpdate', { patch }),
+    hostSend: (peerId: string | null, text: string) => ipcRenderer.invoke('wt:hostSend', { peerId, text }),
+    hostApprovePeer: (peerId: string, approve: boolean) => ipcRenderer.invoke('wt:hostApprovePeer', { peerId, approve }),
+    hostSetSecurity: (security: 'open' | 'code' | 'approval' | 'code-approval') => ipcRenderer.invoke('wt:hostSetSecurity', { security }),
+    hostKickAll: (reason?: string) => ipcRenderer.invoke('wt:hostKickAll', { reason }),
+    hostSetLocked: (locked: boolean) => ipcRenderer.invoke('wt:hostSetLocked', { locked }),
+    hostStop: () => ipcRenderer.invoke('wt:hostStop'),
+    computeRoomTag: (roomCode: string, beaconSalt?: string) => ipcRenderer.invoke('wt:computeRoomTag', { roomCode, beaconSalt }),
+    pakeInit: (opts?: { pin?: string; roomCode?: string }) => ipcRenderer.invoke('wt:pakeInit', opts ?? {}),
+    pakeFinish: (opts: { sessionId: string; hostPakePub: string; nonce: string; ecdhHash: string }) =>
+      ipcRenderer.invoke('wt:pakeFinish', opts),
+    scanStart: () => ipcRenderer.invoke('wt:scanStart'),
+    scanStop: () => ipcRenderer.invoke('wt:scanStop'),
+    lanAddresses: () => ipcRenderer.invoke('wt:lanAddresses'),
+    wifiSecurity: () => ipcRenderer.invoke('wt:wifiSecurity'),
+    proxStatus: () => ipcRenderer.invoke('wt:proxStatus'),
+    proxHostStart: (pin?: string) => ipcRenderer.invoke('wt:proxHostStart', { pin }),
+    proxGuestJoin: (pin: string) => ipcRenderer.invoke('wt:proxGuestJoin', { pin }),
+    proxStop: () => ipcRenderer.invoke('wt:proxStop'),
+    liveStart: (opts: { episodeId: string; subtitleLocale?: string | null; startMs?: number; maxHeight?: number | null }) =>
+      ipcRenderer.invoke('wt:liveStart', opts),
+    liveStop: (sessionId?: string) => ipcRenderer.invoke('wt:liveStop', { sessionId }),
+    offlineShareStart: (id: string, startSecs?: number) => ipcRenderer.invoke('wt:offlineShareStart', { id, startSecs }),
+    offlineShareStop: () => ipcRenderer.invoke('wt:offlineShareStop'),
+    onNearby: (cb: (rooms: any[]) => void) => {
+      const h = (_e: unknown, rooms: any[]) => cb(rooms)
+      ipcRenderer.on('wt:nearby', h)
+      return () => ipcRenderer.removeListener('wt:nearby', h)
+    },
+    onLanPeerJoin: (cb: (d: { peerId: string; ip: string; admittedVia?: 'approved' | 'code' | 'open' }) => void) => {
+      const h = (_e: unknown, d: { peerId: string; ip: string; admittedVia?: 'approved' | 'code' | 'open' }) => cb(d)
+      ipcRenderer.on('wt:lanPeerJoin', h)
+      return () => ipcRenderer.removeListener('wt:lanPeerJoin', h)
+    },
+    onLanPeerLeave: (cb: (d: { peerId: string }) => void) => {
+      const h = (_e: unknown, d: { peerId: string }) => cb(d)
+      ipcRenderer.on('wt:lanPeerLeave', h)
+      return () => ipcRenderer.removeListener('wt:lanPeerLeave', h)
+    },
+    onLanPendingJoin: (
+      cb: (d: { peerId: string; ip: string; name: string; avatar: string | null; requestedAt: number; verifyCode: string }) => void
+    ) => {
+      const h = (
+        _e: unknown,
+        d: { peerId: string; ip: string; name: string; avatar: string | null; requestedAt: number; verifyCode: string }
+      ) => cb(d)
+      ipcRenderer.on('wt:lanPendingJoin', h)
+      return () => ipcRenderer.removeListener('wt:lanPendingJoin', h)
+    },
+    onLanPendingClear: (cb: (d: { peerId: string }) => void) => {
+      const h = (_e: unknown, d: { peerId: string }) => cb(d)
+      ipcRenderer.on('wt:lanPendingClear', h)
+      return () => ipcRenderer.removeListener('wt:lanPendingClear', h)
+    },
+    onLanSecurityChanged: (cb: (d: { security: 'open' | 'code' | 'approval' | 'code-approval'; openUntil: number | null }) => void) => {
+      const h = (_e: unknown, d: { security: 'open' | 'code' | 'approval' | 'code-approval'; openUntil: number | null }) => cb(d)
+      ipcRenderer.on('wt:lanSecurityChanged', h)
+      return () => ipcRenderer.removeListener('wt:lanSecurityChanged', h)
+    },
+    onLanMsg: (cb: (d: { peerId: string; text: string }) => void) => {
+      const h = (_e: unknown, d: { peerId: string; text: string }) => cb(d)
+      ipcRenderer.on('wt:lanMsg', h)
+      return () => ipcRenderer.removeListener('wt:lanMsg', h)
+    }
   }
 })

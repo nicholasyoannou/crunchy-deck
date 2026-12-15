@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { CR, WIDEVINE_CERT } from './client'
-import { buildJob, describeFailure, fileNameFor, removeWorkingFiles, tvHeaders, uniquePath } from './downloadJob'
+import { buildJob, buildLiveJob, describeFailure, fileNameFor, removeWorkingFiles, tvHeaders, uniquePath } from './downloadJob'
 
 const meta = { title: 'The Long? Way: Home', seriesTitle: 'A Made*Up Show', seasonNumber: 1, episodeNumber: 2 }
 const stream = () => ({
@@ -125,5 +125,24 @@ describe('the service certificate', () => {
     const page = readFileSync(path.join(__dirname, '../../src/routes/watch/[id]/+page.svelte'), 'utf8')
     const inThePlayer = /const CERT =\s*\n\s*'([^']+)'/.exec(page)?.[1]
     expect(WIDEVINE_CERT).toBe(inThePlayer)
+  })
+})
+
+describe('buildLiveJob', () => {
+  it('builds a live ephemeral job with optional startMs, stream key, and subtitle manifest', () => {
+    const withSub = {
+      ...stream(),
+      hardSubs: { 'en-US': { url: 'https://vod.crunchyrollcdn.com/sub-en/manifest.mpd' } }
+    }
+    const streamKey = 'ab'.repeat(32)
+    const job = buildLiveJob(withSub, 1080, 125_400, 'en-US', streamKey)
+    expect(job.output).toEqual({ kind: 'live', startMs: 125400, key: streamKey })
+    expect(job.manifest).toBe('https://vod.crunchyrollcdn.com/sub-en/manifest.mpd')
+    expect(job.video).toEqual({ maxHeight: 1080 })
+    expect(job.keys).toEqual({ engine: 'module' })
+
+    const fromStart = buildLiveJob(stream(), null, 0, 'off')
+    expect(fromStart.output).toEqual({ kind: 'live', key: '' })
+    expect(fromStart.manifest).toBe(stream().manifestUrl)
   })
 })

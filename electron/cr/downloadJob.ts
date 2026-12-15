@@ -34,6 +34,16 @@ export interface StreamForJob {
   }
 }
 
+export interface LiveStreamJob {
+  manifest: string
+  headers: Record<string, string>
+  mediaHeaders: Record<string, string>
+  licence: { url: string; headers: Record<string, string>; serverCertificate: string; reply: 'json' }
+  output: { kind: 'live'; startMs?: number; key: string }
+  keys: { engine: 'module' }
+  video?: { maxHeight: number }
+}
+
 export interface DownloadJob {
   manifest: string
   headers: Record<string, string>
@@ -97,6 +107,41 @@ export function buildJob(
     keys: { engine: 'module' },
     ...(maxHeight ? { video: { maxHeight } } : {}),
     overwrite: false
+  }
+}
+
+/** Builds an ephemeral live-streaming job (`media-cache-helper stream`) with zero disk output. */
+export function buildLiveJob(
+  stream: StreamForJob,
+  maxHeight: number | null,
+  startMs = 0,
+  subtitleLocale?: string | null,
+  streamKeyHex = ''
+): LiveStreamJob {
+  const bearer = { Authorization: `Bearer ${stream.accessToken}` }
+  const { manifestUrl } = selectManifest(stream, subtitleLocale)
+  const cleanStart = Number.isFinite(startMs) && startMs > 0 ? Math.floor(startMs) : 0
+  return {
+    manifest: manifestUrl,
+    headers: isCdnUrl(manifestUrl) ? cdnHeaders() : { ...tvHeaders(), ...bearer },
+    mediaHeaders: cdnHeaders(),
+    licence: {
+      url: stream.licenseUrl,
+      headers: {
+        ...tvHeaders(),
+        Accept: 'application/json, application/octet-stream, */*',
+        Origin: CR.STATIC,
+        Referer: `${CR.STATIC}/`,
+        ...bearer,
+        'X-Cr-Content-Id': stream.contentId,
+        'X-Cr-Video-Token': stream.videoToken
+      },
+      serverCertificate: WIDEVINE_CERT,
+      reply: 'json'
+    },
+    output: cleanStart > 0 ? { kind: 'live', startMs: cleanStart, key: streamKeyHex } : { kind: 'live', key: streamKeyHex },
+    keys: { engine: 'module' },
+    ...(maxHeight ? { video: { maxHeight } } : {})
   }
 }
 

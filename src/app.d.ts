@@ -212,6 +212,67 @@ interface CrBridge {
     /** One season's trailer from official international YouTube channels or the season's AniList entry; null when none matches. */
     season(seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string): Promise<CrResult<SeriesTrailer | null>>
   }
+  watchTogether?: {
+    hostStart(
+      meta: LanRoomMeta,
+      opts?: { security?: LanRoomSecurity; requireApproval?: boolean; proximityPin?: string }
+    ): Promise<CrResult<{ port: number; ips: string[] }>>
+    hostUpdate(patch: Partial<LanRoomMeta>): Promise<CrResult<void>>
+    hostSend(peerId: string | null, text: string): Promise<CrResult<void>>
+    hostApprovePeer(peerId: string, approve: boolean): Promise<CrResult<{ ok: boolean }>>
+    hostSetSecurity(security: LanRoomSecurity): Promise<CrResult<{ security: LanRoomSecurity; openUntil: number | null }>>
+    hostKickAll(reason?: string): Promise<CrResult<{ kicked: number }>>
+    hostSetLocked(locked: boolean): Promise<CrResult<{ locked: boolean }>>
+    hostStop(): Promise<CrResult<void>>
+    computeRoomTag(roomCode: string, beaconSalt?: string): Promise<CrResult<{ roomTag: string }>>
+    pakeInit(opts?: { pin?: string; roomCode?: string }): Promise<CrResult<{ sessionId: string; pakePub: string; pakeHash: string }>>
+    pakeFinish(opts: {
+      sessionId: string
+      hostPakePub: string
+      nonce: string
+      ecdhHash: string
+    }): Promise<CrResult<{ pakePub: string; authGuest: string; authHost: string; c2sKeyHex: string; s2cKeyHex: string }>>
+    scanStart(): Promise<CrResult<NearbyLanRoom[]>>
+    scanStop(): Promise<CrResult<void>>
+    lanAddresses(): Promise<CrResult<string[]>>
+    wifiSecurity(): Promise<CrResult<WifiSecurityInfo>>
+    proxStatus(): Promise<CrResult<ProximityWifiStatus>>
+    proxHostStart(pin?: string): Promise<CrResult<{ pin: string; status: ProximityWifiStatus }>>
+    proxGuestJoin(pin: string): Promise<CrResult<{ pin: string; status: ProximityWifiStatus }>>
+    proxStop(): Promise<CrResult<ProximityWifiStatus>>
+    liveStart(opts: {
+      episodeId: string
+      subtitleLocale?: string | null
+      startMs?: number
+      maxHeight?: number | null
+    }): Promise<
+      CrResult<{
+        sessionId: string
+        streamUrl: string
+        lanToken: string
+        lanStreamKey: string
+        baseSecs: number
+        durationSecs: number
+        width: number
+        height: number
+        audioLocale: string | null
+        subtitleLocale: string | null
+      }>
+    >
+    liveStop(sessionId?: string): Promise<CrResult<void>>
+    offlineShareStart(
+      id: string,
+      startSecs?: number
+    ): Promise<CrResult<{ downloadId: string; lanToken: string; lanStreamKey: string; baseSecs: number }>>
+    offlineShareStop(): Promise<CrResult<void>>
+    onNearby(cb: (rooms: NearbyLanRoom[]) => void): () => void
+    onLanPeerJoin(cb: (d: { peerId: string; ip: string; admittedVia?: 'approved' | 'code' | 'open' }) => void): () => void
+    onLanPeerLeave(cb: (d: { peerId: string }) => void): () => void
+    onLanPendingJoin(cb: (d: PendingLanJoinRequest) => void): () => void
+    onLanPendingClear(cb: (d: { peerId: string }) => void): () => void
+    onLanSecurityChanged(cb: (d: { security: LanRoomSecurity; openUntil: number | null }) => void): () => void
+    onLanMsg(cb: (d: { peerId: string; text: string }) => void): () => void
+  }
 }
 
 declare global {
@@ -415,6 +476,47 @@ declare global {
     country?: string
   }
   type SkipBlock = { start: number; end: number; type?: string }
+  type LanRoomSecurity = 'open' | 'code' | 'approval' | 'code-approval'
+  type WifiSecurityInfo = { openWifi: boolean; ssid: string | null; security: string }
+  type LanRoomMeta = {
+    roomCode: string
+    roomTag?: string
+    beaconSalt?: string
+    hostId: string
+    hostName: string
+    hostAvatar: string
+    title: string
+    episodeLabel: string
+    videoShare: boolean
+    peers: number
+    security?: LanRoomSecurity
+    proximity?: boolean
+    requireApproval?: boolean
+    locked?: boolean
+  }
+  type NearbyLanRoom = LanRoomMeta & {
+    ip: string
+    port: number
+    lastSeen: number
+  }
+  type PendingLanJoinRequest = {
+    peerId: string
+    ip: string
+    name: string
+    avatar: string | null
+    requestedAt: number
+    verifyCode: string
+  }
+  type ProximityWifiStatus = {
+    active: boolean
+    role: 'host' | 'guest' | null
+    platform: string
+    supportedHost: boolean
+    supportedGuest: boolean
+    hiddenSsid: boolean
+    iface: string | null
+    ips: string[]
+  }
   type CrProfile = {
     profile_id: string
     profile_name?: string

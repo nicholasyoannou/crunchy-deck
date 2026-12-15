@@ -26,16 +26,29 @@ import {
   sealBufferToVault,
   vaultPlaintextSize
 } from './cr/offlineVault.js'
+import { NativeVaultClient } from './cr/nativeVaultClient.js'
 import { releaseStream, resolveStream, setPlayhead as syncRemotePlayhead } from './cr/stream.js'
 import { loadSeries } from './cr/series.js'
 import {
   findManagedFfmpeg,
   findSystemFfmpeg,
+  findTrustedSystemFfmpeg,
   installManagedFfmpeg,
   managedFfmpegSpec,
+  verifyManagedFfmpegIntegrity,
   type FfmpegInstallProgress
 } from './cr/ffmpegInstall.js'
 import { wrap } from './ipc.js'
+import { initWatchTogetherLiveStream, LiveFmp4Broadcaster } from './liveStream.js'
+import {
+  allowedLanAppOrigin,
+  hasActiveWatchTogetherLanPeer,
+  isActiveWatchTogetherLanPeerIp,
+  isWatchTogetherLanHosting,
+  normalizeLanIp,
+  onWatchTogetherLanHostStop,
+  setWatchTogetherLanStreamHandler
+} from './watchTogetherLan.js'
 
 // Offline media cache: an episode sealed directly into a device-bound CDV2 container by the
 // optional `media-cache-helper` sidecar (scripts/build-sidecar.mjs). Everything that carries the
@@ -970,14 +983,25 @@ export function verifyToolIntegrity(toolPath: string, expectedSha256: string | n
   }
 }
 
-function expectedHelperHash(platformKey: string): string | null {
+function readHelperManifest(): { hashes: Record<string, string> } {
   try {
     const manifest = JSON.parse(readFileSync(path.join(__dirname, 'helper-integrity.json'), 'utf8'))
-    const h = manifest?.[platformKey]
-    return typeof h === 'string' && /^[0-9a-f]{64}$/i.test(h) ? h : null
+    if (manifest && typeof manifest === 'object') {
+      const hashes =
+        manifest.hashes && typeof manifest.hashes === 'object'
+          ? (manifest.hashes as Record<string, string>)
+          : (manifest as Record<string, string>)
+      return { hashes }
+    }
   } catch {
-    return null
+    /* missing or unreadable manifest */
   }
+  return { hashes: {} }
+}
+
+function expectedHelperHash(platformKey: string): string | null {
+  const h = readHelperManifest().hashes[platformKey]
+  return typeof h === 'string' && /^[0-9a-f]{64}$/i.test(h) ? h : null
 }
 
 /** The optional cache helper, beside the app when packaged (electron-builder's extraResources) or
@@ -994,6 +1018,10 @@ function findTool(): string | null {
     ? [path.join(process.resourcesPath, 'sidecar', exe), path.join(process.resourcesPath, 'sidecar', key, exe)]
     : [path.join(app.getAppPath(), 'resources', 'sidecar', key, exe)]
   const expected = app.isPackaged ? expectedHelperHash(key) : null
+  if (app.isPackaged && !expected) {
+    console.error('[downloads] helper integrity manifest missing — disabling offline cache')
+    return null
+  }
   for (const p of candidates) {
     if (!existsSync(p)) continue
     if (expected && !verifyToolIntegrity(p, expected)) {
@@ -1083,7 +1111,7 @@ async function fetchAndSaveThumbnail(outPath: string, url: string, masterKey: Bu
   }
 }
 
-export type OfflineTokenValidator = (kind: 'media' | 'sub' | 'thumb', token: string, id: string) => boolean
+export type OfflineTokenValidator = (kind: 'media' | 'sub' | 'thumb' | 'live', token: string, id: string) => boolean
 
 function destAllowed(request: Request, allowed: readonly string[]): boolean {
   const dest = request.headers.get('sec-fetch-dest')?.toLowerCase()
@@ -1140,13 +1168,33 @@ export function createOfflineProtocolHandler(
   subtitleFileFor: (id: string, locale: string) => string | null,
   thumbnailFileFor: (id: string) => string | null,
   masterKey: Buffer,
-  tokenCheck: string | OfflineTokenValidator
-): (request: Request) => Response {
+  tokenCheck: string | OfflineTokenValidator,
+  liveStreamFor?: (id: string) => Readable | null
+): (request: Request) => Response
+export function createOfflineProtocolHandler(
+  fileFor: (id: string) => string | null,
+  subtitleFileFor: (id: string, locale: string) => string | null,
+  thumbnailFileFor: (id: string) => string | null,
+  masterKey: Buffer,
+  tokenCheck: string | OfflineTokenValidator,
+  liveStreamFor: ((id: string) => Readable | null) | undefined,
+  nativeVault: NativeVaultClient | null | undefined
+): (request: Request) => Response | Promise<Response>
+export function createOfflineProtocolHandler(
+  fileFor: (id: string) => string | null,
+  subtitleFileFor: (id: string, locale: string) => string | null,
+  thumbnailFileFor: (id: string) => string | null,
+  masterKey: Buffer,
+  tokenCheck: string | OfflineTokenValidator,
+  liveStreamFor?: (id: string) => Readable | null,
+  nativeVault?: NativeVaultClient | null
+): (request: Request) => Response | Promise<Response> {
   const validateToken: OfflineTokenValidator =
     typeof tokenCheck === 'string' ? (_kind, tok) => tok === tokenCheck : tokenCheck
   const corsHeaders = { 'Access-Control-Allow-Origin': '*' }
+  const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
 
-  return (request: Request): Response => {
+  return (request: Request): Response | Promise<Response> => {
     let url: URL
     try {
       url = new URL(request.url)
@@ -1220,6 +1268,26 @@ export function createOfflineProtocolHandler(
       }
     }
 
+    const liveMatch = /^\/live\/([a-z0-9-]+)$/i.exec(pathname)
+    if (liveMatch) {
+      if (!validateToken('live', token, liveMatch[1]) || !destAllowed(request, ['empty', 'video', 'audio'])) {
+        return new Response('forbidden', { status: 403 })
+      }
+      const liveNode = liveStreamFor?.(liveMatch[1])
+      if (!liveNode) return new Response('not found', { status: 404 })
+      liveNode.on('error', () => {
+        /* client aborted */
+      })
+      return new Response(isHead ? null : (Readable.toWeb(liveNode) as unknown as ReadableStream), {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'video/mp4',
+          'Cache-Control': 'no-store'
+        }
+      })
+    }
+
     const match = /^\/media\/([a-z0-9-]+)$/i.exec(pathname)
     if (!match) return new Response('not found', { status: 404 })
     if (!validateToken('media', token, match[1]) || !destAllowed(request, ['video', 'audio'])) {
@@ -1229,6 +1297,122 @@ export function createOfflineProtocolHandler(
     if (!file || !existsSync(file)) return new Response('not found', { status: 404 })
     if (!isVaultFile(file)) return new Response('forbidden', { status: 403 })
 
+    const rangeHeader = request.headers.get('range')
+    const buildMediaResponse = (
+      size: number,
+      toBody: (range?: { start: number; end: number }) => ReadableStream | null
+    ): Response => {
+      if (rangeHeader) {
+        const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+        if (!m || (!m[1] && !m[2])) {
+          return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
+        }
+        let start: number
+        let end: number
+        if (!m[1] && m[2]) {
+          const suffix = parseInt(m[2], 10)
+          if (!Number.isFinite(suffix) || suffix <= 0) {
+            return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
+          }
+          start = Math.max(0, size - suffix)
+          end = size - 1
+        } else {
+          start = parseInt(m[1], 10)
+          end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1
+        }
+        if (start >= size || start > end) {
+          return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
+        }
+        return new Response(toBody({ start, end }), {
+          status: 206,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'video/mp4',
+            'Content-Length': String(end - start + 1),
+            'Content-Range': `bytes ${start}-${end}/${size}`,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-store'
+          }
+        })
+      }
+      return new Response(toBody(), {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'video/mp4',
+          'Content-Length': String(size),
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store'
+        }
+      })
+    }
+
+    if (nativeVault) {
+      return (async (): Promise<Response> => {
+        let size: number
+        let useNative = true
+        try {
+          size = await nativeVault.stat(file, wrapKeyHex)
+        } catch {
+          // Legacy CDV1 fallback only; CDV2 containers sealed with native app-salt require vault-agent.
+          try {
+            size = vaultPlaintextSize(file, masterKey)
+            useNative = false
+          } catch {
+            return new Response('forbidden', { status: 403 })
+          }
+        }
+        if (!useNative) {
+          return buildMediaResponse(size, (r) => {
+            if (isHead) return null
+            const nodeStream = createVaultReadStream(file, masterKey, r).stream
+            nodeStream.on('error', () => {
+              /* client aborted seek */
+            })
+            return Readable.toWeb(nodeStream) as unknown as ReadableStream
+          })
+        }
+        // Compute validated range upfront so we can open the native stream cleanly.
+        let reqRange: { start: number; end: number } | undefined
+        if (rangeHeader) {
+          const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+          if (!m || (!m[1] && !m[2])) {
+            return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
+          }
+          let start: number
+          let end: number
+          if (!m[1] && m[2]) {
+            const suffix = parseInt(m[2], 10)
+            if (!Number.isFinite(suffix) || suffix <= 0) {
+              return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
+            }
+            start = Math.max(0, size - suffix)
+            end = size - 1
+          } else {
+            start = parseInt(m[1], 10)
+            end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1
+          }
+          if (start >= size || start > end) {
+            return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
+          }
+          reqRange = { start, end }
+        }
+        let body: ReadableStream | null = null
+        if (!isHead) {
+          try {
+            const opened = await nativeVault.createReadStream(file, wrapKeyHex, reqRange)
+            opened.stream.on('error', () => {
+              /* client aborted seek */
+            })
+            body = Readable.toWeb(opened.stream) as unknown as ReadableStream
+          } catch {
+            return new Response('forbidden', { status: 403 })
+          }
+        }
+        return buildMediaResponse(size, () => body)
+      })()
+    }
+
     let size: number
     try {
       size = vaultPlaintextSize(file, masterKey)
@@ -1236,59 +1420,13 @@ export function createOfflineProtocolHandler(
       return new Response('forbidden', { status: 403 })
     }
 
-    const toBody = (range?: { start: number; end: number }): ReadableStream | null => {
+    return buildMediaResponse(size, (r) => {
       if (isHead) return null
-      const nodeStream = createVaultReadStream(file, masterKey, range).stream
+      const nodeStream = createVaultReadStream(file, masterKey, r).stream
       nodeStream.on('error', () => {
         /* client aborted seek */
       })
       return Readable.toWeb(nodeStream) as unknown as ReadableStream
-    }
-
-    const range = request.headers.get('range')
-    if (range) {
-      const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
-      if (!m || (!m[1] && !m[2])) {
-        return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
-      }
-      let start: number
-      let end: number
-      if (!m[1] && m[2]) {
-        const suffix = parseInt(m[2], 10)
-        if (!Number.isFinite(suffix) || suffix <= 0) {
-          return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
-        }
-        start = Math.max(0, size - suffix)
-        end = size - 1
-      } else {
-        start = parseInt(m[1], 10)
-        end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1
-      }
-      if (start >= size || start > end) {
-        return new Response(null, { status: 416, headers: { ...corsHeaders, 'Content-Range': `bytes */${size}` } })
-      }
-      return new Response(toBody({ start, end }), {
-        status: 206,
-        headers: {
-          ...corsHeaders,
-          'Content-Type': 'video/mp4',
-          'Content-Length': String(end - start + 1),
-          'Content-Range': `bytes ${start}-${end}/${size}`,
-          'Accept-Ranges': 'bytes',
-          'Cache-Control': 'no-store'
-        }
-      })
-    }
-
-    return new Response(toBody(), {
-      status: 200,
-      headers: {
-        ...corsHeaders,
-        'Content-Type': 'video/mp4',
-        'Content-Length': String(size),
-        'Accept-Ranges': 'bytes',
-        'Cache-Control': 'no-store'
-      }
     })
   }
 }
@@ -1456,6 +1594,7 @@ function sweepStaleTempFiles(dir: string) {
 
 export function initDownloads() {
   const tool = findTool()
+  const nativeVault = tool ? new NativeVaultClient(tool) : null
   const defaultDir = () => path.join(app.getPath('userData'), 'offline')
   const settingsFile = path.join(app.getPath('userData'), 'downloads.json')
   const libraryVaultFile = path.join(app.getPath('userData'), 'downloads-library.cdv')
@@ -1566,12 +1705,26 @@ export function initDownloads() {
   const bundledFfmpeg = tool ? findFfmpeg(tool) : null
   const ffmpegBinDir = path.join(app.getPath('userData'), 'bin')
   const managedSpec = managedFfmpegSpec()
-  // Priority: bundled sidecar copy -> system PATH (never download if already installed) -> app-private copy.
+  // Priority: bundled sidecar copy -> fixed root-owned OS ffmpeg -> SHA-256 verified app-private copy -> native PATH ffmpeg.
   const resolveFfmpeg = (): string | null => {
     if (bundledFfmpeg) return bundledFfmpeg
-    const managed = findManagedFfmpeg(ffmpegBinDir)
-    if (findSystemFfmpeg(process.env.PATH, process.platform, managed)) return null
-    return managed
+    const trusted = findTrustedSystemFfmpeg(process.platform)
+    if (trusted) return trusted
+    const verifiedManaged = verifyManagedFfmpegIntegrity(ffmpegBinDir)
+    if (verifiedManaged) return verifiedManaged
+    const rawManaged = findManagedFfmpeg(ffmpegBinDir)
+    if (findSystemFfmpeg(process.env.PATH, process.platform, rawManaged)) return null
+    return null
+  }
+  // Explicit executable path (or null only when no verified ffmpeg exists anywhere) for the LAN live streamer.
+  const resolveFfmpegExecutable = (): string | null => {
+    if (bundledFfmpeg) return bundledFfmpeg
+    const trusted = findTrustedSystemFfmpeg(process.platform)
+    if (trusted) return trusted
+    const verifiedManaged = verifyManagedFfmpegIntegrity(ffmpegBinDir)
+    if (verifiedManaged) return verifiedManaged
+    const rawManaged = findManagedFfmpeg(ffmpegBinDir)
+    return findSystemFfmpeg(process.env.PATH, process.platform, rawManaged)
   }
   const queue = createQueue(
     {
@@ -1592,7 +1745,13 @@ export function initDownloads() {
       saveThumbnail: (outPath, url) => fetchAndSaveThumbnail(outPath, url, masterKey),
       saveSeries,
       vaultKeyHex: deriveDeviceWrapKey(masterKey).toString('hex'),
-      spawn,
+      spawn: ((cmd: string, args?: readonly string[], opts?: any) => {
+        const env = { ...(opts?.env ?? process.env) }
+        delete env.LD_PRELOAD
+        delete env.LD_AUDIT
+        delete env.DYLD_INSERT_LIBRARIES
+        return spawn(cmd, args ?? [], { ...opts, env })
+      }) as typeof spawn,
       exists: existsSync,
       mkdir: ensurePrivateDir,
       removeWorking: (outPath) => removeWorkingFiles(outPath, readdirSync, rmSync),
@@ -1624,6 +1783,285 @@ export function initDownloads() {
 
   sweepStaleTempFiles(settings.dir)
 
+  const liveRegistry = initWatchTogetherLiveStream({
+    tool,
+    resolveFfmpeg: resolveFfmpegExecutable,
+    dataDir: path.join(app.getPath('userData'), 'wdv-cdm'),
+    defaultMaxHeight: () => settings.maxHeight ?? defaultMaxHeight
+  })
+
+  // LAN-only Watch Together HTTP fan-out: shares either the active live fMP4 broadcaster (online
+  // episodes encoded once) or a zero-reencode remuxed fMP4 broadcaster (offline vault episodes)
+  // sealed in per-connection CDVS AES-256-GCM frames over the existing LAN WebSocket server.
+  // Strictly gated by private LAN IP + active joined WebSocket peer IP + active LAN host +
+  // X-Crunchy-WT header + connection caps + per-share 192-bit token. Zero plaintext MP4 crosses Wi-Fi.
+  interface ActiveOfflineLanShare {
+    token: string
+    id: string
+    lanStreamKey: Buffer
+    broadcaster: LiveFmp4Broadcaster
+    stop: () => void
+  }
+  let activeLanOfflineShare: ActiveOfflineLanShare | null = null
+  const stopOfflineLanShare = () => {
+    const cur = activeLanOfflineShare
+    activeLanOfflineShare = null
+    if (cur) cur.stop()
+  }
+  const tokensEqual = (a: string, b: string): boolean => {
+    if (!a || !b || a.length !== b.length) return false
+    try {
+      return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+    } catch {
+      return false
+    }
+  }
+  const activeHttpByIp = new Map<string, number>()
+  let activeHttpTotal = 0
+  const MAX_STREAMS_PER_IP = 2
+  const MAX_STREAMS_TOTAL = 10
+
+  onWatchTogetherLanHostStop(() => {
+    stopOfflineLanShare()
+    liveRegistry.stopAll()
+  })
+  setWatchTogetherLanStreamHandler((req, res) => {
+    if (!req.url || (req.method !== 'GET' && req.method !== 'HEAD')) return false
+    let pathname = ''
+    try {
+      pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
+    } catch {
+      return false
+    }
+    const m = /^\/stream\/([a-f0-9]{48})\/(live|offline)\/([a-z0-9-]+)$/i.exec(pathname)
+    if (!m) return false
+    const [, token, kind, id] = m
+    const isHead = req.method === 'HEAD'
+    const origin = allowedLanAppOrigin(typeof req.headers.origin === 'string' ? req.headers.origin : undefined)
+    const baseHeaders: Record<string, string> = {
+      ...(origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {}),
+      'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
+      'Access-Control-Allow-Headers': 'X-Crunchy-WT',
+      'Content-Type': 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': 'no-store'
+    }
+    const remoteIp = normalizeLanIp(req.socket.remoteAddress)
+    if (
+      !isWatchTogetherLanHosting() ||
+      !isActiveWatchTogetherLanPeerIp(remoteIp) ||
+      req.headers['x-crunchy-wt'] !== '1'
+    ) {
+      res.writeHead(403, baseHeaders)
+      res.end('Forbidden')
+      return true
+    }
+
+    const perIpCount = activeHttpByIp.get(remoteIp) ?? 0
+    if (!isHead && (perIpCount >= MAX_STREAMS_PER_IP || activeHttpTotal >= MAX_STREAMS_TOTAL)) {
+      res.writeHead(429, baseHeaders)
+      res.end('Too many active streams')
+      return true
+    }
+
+    let encryptedStream: Readable | null = null
+    if (kind === 'live') {
+      encryptedStream = liveRegistry.subscribeLanStream(token, id)
+    } else if (
+      activeLanOfflineShare &&
+      activeLanOfflineShare.id === id &&
+      tokensEqual(activeLanOfflineShare.token, token)
+    ) {
+      encryptedStream = activeLanOfflineShare.broadcaster.subscribeEncrypted(activeLanOfflineShare.lanStreamKey)
+    }
+
+    if (!encryptedStream) {
+      res.writeHead(403, baseHeaders)
+      res.end('Forbidden')
+      return true
+    }
+    if (isHead) {
+      res.writeHead(200, baseHeaders)
+      res.end()
+      encryptedStream.destroy()
+      return true
+    }
+
+    activeHttpTotal++
+    activeHttpByIp.set(remoteIp, perIpCount + 1)
+    let released = false
+    const releaseSlot = () => {
+      if (released) return
+      released = true
+      activeHttpTotal = Math.max(0, activeHttpTotal - 1)
+      const n = (activeHttpByIp.get(remoteIp) ?? 1) - 1
+      if (n <= 0) activeHttpByIp.delete(remoteIp)
+      else activeHttpByIp.set(remoteIp, n)
+      try {
+        encryptedStream?.destroy()
+      } catch {
+        /* ignore */
+      }
+    }
+
+    ;(res.socket as any)?.setNoDelay?.(true)
+    res.writeHead(200, baseHeaders)
+    encryptedStream.on('error', () => {
+      releaseSlot()
+      if (!res.writableEnded) res.end()
+    })
+    encryptedStream.once('end', releaseSlot)
+    req.once('close', releaseSlot)
+    res.once('close', releaseSlot)
+    encryptedStream.pipe(res)
+    return true
+  })
+
+  ipcMain.handle('wt:offlineShareStart', (_e, { id, startSecs }: { id: string; startSecs?: number }) =>
+    wrap(async () => {
+      if (!isWatchTogetherLanHosting() || !hasActiveWatchTogetherLanPeer()) {
+        throw new Error('LAN video streaming requires an active local Wi-Fi viewer in your room.')
+      }
+      const file = queue.fileFor(id)
+      if (!file || !existsSync(file) || !isVaultFile(file)) {
+        throw new Error('Downloaded episode file not found.')
+      }
+      const ff = resolveFfmpegExecutable()
+      if (!ff) {
+        throw new Error('FFmpeg is required for encrypted local Wi-Fi video sharing.')
+      }
+      stopOfflineLanShare()
+
+      const cleanStart = typeof startSecs === 'number' && Number.isFinite(startSecs) && startSecs > 0 ? startSecs : 0
+      const ffArgs = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-re',
+        '-i',
+        'pipe:0',
+        ...(cleanStart > 0 ? ['-ss', cleanStart.toFixed(3)] : []),
+        '-map',
+        '0:v:0',
+        '-map',
+        '0:a:0?',
+        '-c',
+        'copy',
+        '-movflags',
+        'frag_keyframe+empty_moov+default_base_moof',
+        '-frag_duration',
+        '500000',
+        '-f',
+        'mp4',
+        'pipe:1'
+      ]
+      const child = spawn(ff, ffArgs, {
+        windowsHide: true,
+        env: cleanChildEnv(),
+        stdio: ['pipe', 'pipe', 'ignore']
+      })
+      const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
+      let vaultIn: Readable
+      if (nativeVault) {
+        try {
+          vaultIn = (await nativeVault.createReadStream(file, wrapKeyHex)).stream
+        } catch {
+          vaultIn = createVaultReadStream(file, masterKey).stream
+        }
+      } else {
+        vaultIn = createVaultReadStream(file, masterKey).stream
+      }
+      vaultIn.on('error', () => {
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          /* ignore */
+        }
+      })
+      child.stdin!.on('error', () => {
+        vaultIn.destroy()
+      })
+      vaultIn.pipe(child.stdin!)
+
+      const lanToken = crypto.randomBytes(24).toString('hex')
+      const lanStreamKey = crypto.randomBytes(32)
+      const broadcaster = new LiveFmp4Broadcaster({
+        onPauseSource: () => {
+          try {
+            child.stdout?.pause()
+          } catch {
+            /* ignore */
+          }
+        },
+        onResumeSource: () => {
+          try {
+            child.stdout?.resume()
+          } catch {
+            /* ignore */
+          }
+        }
+      })
+
+      // Pace offline remux output to real-time playback rate (24 MiB initial burst + 2.5 MiB/s)
+      // so the sealed vault file can never be bulk-extracted over Wi-Fi.
+      const BURST_BYTES = 24 * 1024 * 1024
+      const SUSTAINED_BPS = 2.5 * 1024 * 1024
+      const startedAt = Date.now()
+      let emittedBytes = 0
+      let paceTimer: ReturnType<typeof setTimeout> | null = null
+      let stopped = false
+
+      child.stdout!.on('data', (chunk: Buffer) => {
+        if (stopped) return
+        broadcaster.push(chunk)
+        emittedBytes += chunk.length
+        if (emittedBytes > BURST_BYTES) {
+          const targetMs = ((emittedBytes - BURST_BYTES) / SUSTAINED_BPS) * 1000
+          const elapsedMs = Date.now() - startedAt
+          if (targetMs > elapsedMs) {
+            child.stdout?.pause()
+            if (paceTimer) clearTimeout(paceTimer)
+            paceTimer = setTimeout(() => {
+              paceTimer = null
+              if (!stopped) child.stdout?.resume()
+            }, Math.min(1000, Math.ceil(targetMs - elapsedMs)))
+          }
+        }
+      })
+      child.stdout!.on('end', () => broadcaster.end())
+
+      const stop = () => {
+        if (stopped) return
+        stopped = true
+        if (paceTimer) {
+          clearTimeout(paceTimer)
+          paceTimer = null
+        }
+        vaultIn.destroy()
+        try {
+          child.kill('SIGTERM')
+        } catch {
+          /* ignore */
+        }
+        lanStreamKey.fill(0)
+        broadcaster.end()
+      }
+
+      const share: ActiveOfflineLanShare = { token: lanToken, id, lanStreamKey, broadcaster, stop }
+      activeLanOfflineShare = share
+      child.once('close', () => {
+        if (activeLanOfflineShare === share) activeLanOfflineShare = null
+        stop()
+      })
+      return { downloadId: id, lanToken, lanStreamKey: lanStreamKey.toString('hex'), baseSecs: cleanStart }
+    })
+  )
+  ipcMain.handle('wt:offlineShareStop', () =>
+    wrap(async () => {
+      stopOfflineLanShare()
+    })
+  )
+
   // Separate thumbnail token (valid only for /thumb/*) and per-playback single-episode token
   // minted on each `downloads:mediaUrl(id)` call (immediately revoking the previous episode's token).
   const thumbToken = crypto.randomBytes(24).toString('hex')
@@ -1631,6 +2069,7 @@ export function initDownloads() {
   let activePlayback: { token: string; id: string } | null = null
   const validateOfflineToken: OfflineTokenValidator = (kind, token, id) => {
     if (kind === 'thumb') return token === thumbToken
+    if (kind === 'live') return liveRegistry.validateToken(token, id)
     return activePlayback !== null && activePlayback.token === token && activePlayback.id === id
   }
   protocol.handle(
@@ -1640,7 +2079,9 @@ export function initDownloads() {
       (id, locale) => queue.subtitleFileFor(id, locale),
       (id) => queue.thumbnailFileFor(id) ?? seriesArtFor(id),
       masterKey,
-      validateOfflineToken
+      validateOfflineToken,
+      (id) => liveRegistry.takeStream(id),
+      nativeVault
     )
   )
 
@@ -1747,7 +2188,9 @@ export function initDownloads() {
   )
 
   app.on('before-quit', () => {
+    liveRegistry.stopAll()
     queue.stopAll()
+    nativeVault?.close()
     sweepStaleTempFiles(settings.dir)
   })
 }

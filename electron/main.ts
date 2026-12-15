@@ -14,13 +14,29 @@ dns.setDefaultResultOrder('ipv4first')
 import { registerIpc } from './ipc.js'
 import { initUpdater } from './updater.js'
 import { initDownloads, OFFLINE_PROTOCOL } from './downloads.js'
+import { initWatchTogetherLan } from './watchTogetherLan.js'
+import { initProximityWifi } from './proximityWifi.js'
 import { initSyncQueue, flushSyncQueue } from './cr/syncQueue.js'
 import { pushPlayheadNow } from './cr/stream.js'
 import { pushTrackerEpisodeNow } from './cr/trackers.js'
 import { CR } from './cr/client.js'
 import { rewriteRendererRequestHeaders } from './cr/requestHeaders.js'
 
-const isDev = !!process.env.ELECTRON_RENDERER_URL
+const isDev = !app.isPackaged && !!process.env.ELECTRON_RENDERER_URL
+
+// Refuse remote-debugging / Node-inspector switches on packaged builds (Electron fuses do not
+// cover Chromium's `--remote-debugging-port` / `-remote-debugging-port` switches).
+if (
+  app.isPackaged &&
+  (app.commandLine.hasSwitch('remote-debugging-port') ||
+    app.commandLine.hasSwitch('remote-debugging-pipe') ||
+    app.commandLine.hasSwitch('inspect') ||
+    app.commandLine.hasSwitch('inspect-brk') ||
+    app.commandLine.hasSwitch('inspect-port') ||
+    process.argv.some((arg) => /^-{1,2}(remote-debugging-(port|pipe)|inspect(-brk|-port)?)(=|$)/i.test(arg)))
+) {
+  app.exit(1)
+}
 
 // Register the in-process offline media scheme before app ready so <video> Range streaming and
 // encrypted WebVTT/thumbnail fetches stay purely inside Electron with zero listening TCP ports.
@@ -31,6 +47,7 @@ protocol.registerSchemesAsPrivileged([
       standard: true,
       secure: true,
       corsEnabled: true,
+      supportFetchAPI: true,
       stream: true
     }
   }
@@ -305,6 +322,22 @@ function createWindow(loadUrl: string) {
   }
 
   win.webContents.setUserAgent(CR.UA) // Tizen-TV UA to match the cr_smart_tv client
+  const appOrigin = (() => {
+    try {
+      return new URL(loadUrl).origin
+    } catch {
+      return ''
+    }
+  })()
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (e, targetUrl) => {
+    try {
+      if (appOrigin && new URL(targetUrl).origin === appOrigin) return
+    } catch {
+      /* invalid URL -> block */
+    }
+    e.preventDefault()
+  })
   if (!isDev) {
     win.webContents.on('before-input-event', (e, input) => {
       const k = input.key.toLowerCase()
@@ -492,6 +525,8 @@ app.whenReady().then(async () => {
   startupFlush.unref?.()
   registerIpc()
   initDownloads() // optional on-device offline media cache
+  initWatchTogetherLan() // local LAN discovery + sync/signaling server for Watch Together
+  initProximityWifi() // offline hidden direct Wi-Fi + PIN pairing for Watch Together
   const url = isDev
     ? process.env.ELECTRON_RENDERER_URL!
     : `http://127.0.0.1:${await serveStatic(path.join(__dirname, '../build'))}/`
