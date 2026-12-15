@@ -20,9 +20,12 @@ vi.mock('electron', () => ({
 
 import {
   OFFLINE_PROTOCOL,
+  assToWebVtt,
   createOfflineProtocolHandler,
   createQueue,
   defaultMaxHeightForScreen,
+  findFmp4SeekPoint,
+  inspectFmp4Init,
   loadSealedJson,
   parseLinuxMounts,
   saveSealedJson,
@@ -805,5 +808,91 @@ describe('in-process crunchy-offline protocol handler', () => {
       { device: '/dev/mmcblk0p1', mountPoint: '/run/media/deck/Stora', kind: 'sd', name: 'Stora' },
       { device: '/dev/sda1', mountPoint: '/run/media/deck/My USB', kind: 'external', name: 'My USB' }
     ])
+  })
+
+  it('converts ASS and SRT to WebVTT sorted by start time, keeping italics and dropping positioning and drawings', () => {
+    const ass = [
+      '[Script Info]',
+      'Title: Episode 1',
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      'Dialogue: 0,0:00:12.50,0:00:15.05,Default,,0,0,0,,{\\an8\\i1}Hello, world!{\\i0}\\NSecond line',
+      'Dialogue: 0,0:00:16.00,0:00:18.00,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}',
+      'Dialogue: 0,0:00:05.00,0:00:07.25,Default,,0,0,0,,Earlier cue'
+    ].join('\n')
+    const vtt = assToWebVtt(ass)!
+    expect(vtt).toContain('WEBVTT')
+    expect(vtt.indexOf('00:00:05.000 --> 00:00:07.250')).toBeLessThan(vtt.indexOf('00:00:12.500 --> 00:00:15.050'))
+    expect(vtt).toContain('<i>Hello, world!</i>\nSecond line')
+    expect(vtt).not.toContain('an8')
+    expect(vtt).not.toContain('m 0 0 l 100')
+
+    const srt = '1\n00:01:02,345 --> 00:01:04,567\nSimple SRT line\n'
+    expect(assToWebVtt(srt)).toContain('00:01:02.345 --> 00:01:04.567')
+  })
+
+  it('applies style bold/italic/underline, \\r resets and inline toggles, and escapes WebVTT markup characters', () => {
+    const ass = [
+      '[V4+ Styles]',
+      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline',
+      'Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0',
+      'Style: Thoughts,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,-1,0',
+      '[Events]',
+      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+      'Dialogue: 0,0:00:01.00,0:00:02.00,Thoughts,,0,0,0,,I wonder {\\rDefault}aloud',
+      'Dialogue: 0,0:00:01.50,0:00:02.50,Thoughts,,0,0,0,,{\\i0}said{\\r} thought',
+      'Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\b1}Loud{\\b0} and {\\u1}marked{\\u0} {\\bord2\\blur1}plain',
+      'Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Tom & Jerry <3 > all'
+    ].join('\n')
+    const vtt = assToWebVtt(ass)!
+    expect(vtt).toContain('<i>I wonder </i>aloud')
+    expect(vtt).toContain('said<i> thought</i>')
+    expect(vtt).toContain('<b>Loud</b> and <u>marked</u> plain')
+    expect(vtt).toContain('Tom &amp; Jerry &lt;3 &gt; all')
+  })
+
+  it('reads the fMP4 init layout and seeks to the last tfra keyframe at or before the target time', () => {
+    const box = (type: string, body: Buffer) => {
+      const hdr = Buffer.alloc(8)
+      hdr.writeUInt32BE(8 + body.length, 0)
+      hdr.write(type, 4, 4, 'ascii')
+      return Buffer.concat([hdr, body])
+    }
+    const tkhd = Buffer.alloc(24)
+    tkhd.writeUInt32BE(1, 12) // trackId = 1 (after 4-byte version/flags + 8-byte times)
+    const mdhd = Buffer.alloc(24)
+    mdhd.writeUInt32BE(90_000, 12) // timescale = 90000
+    const hdlr = Buffer.alloc(20)
+    hdlr.write('vide', 8, 4, 'ascii')
+    const trak = box('trak', Buffer.concat([box('tkhd', tkhd), box('mdia', Buffer.concat([box('mdhd', mdhd), box('hdlr', hdlr)]))]))
+    const moov = box('moov', Buffer.concat([trak, box('mvex', Buffer.alloc(8))]))
+    const ftyp = box('ftyp', Buffer.from('isom0000', 'ascii'))
+    const head = Buffer.concat([ftyp, moov, box('moof', Buffer.alloc(16))])
+
+    const layout = inspectFmp4Init(head)
+    expect(layout).toEqual({ initEnd: ftyp.length + moov.length, videoTrackId: 1, videoTimescale: 90_000 })
+
+    // Build a version-1 tfra box with 3 entries at 0s, 4s, 8s
+    const tfraBody = Buffer.alloc(16 + 3 * 19)
+    tfraBody[0] = 1 // version 1 (64-bit time & moof_offset)
+    tfraBody.writeUInt32BE(1, 4) // trackId = 1
+    tfraBody.writeUInt32BE(0, 8) // 1-byte traf/trun/sample numbers
+    tfraBody.writeUInt32BE(3, 12) // 3 entries
+    const entries = [
+      { t: 0n, off: 500n },
+      { t: 360_000n, off: 50_000n },
+      { t: 720_000n, off: 120_000n }
+    ]
+    entries.forEach((e, i) => {
+      const base = 16 + i * 19
+      tfraBody.writeBigUInt64BE(e.t, base)
+      tfraBody.writeBigUInt64BE(e.off, base + 8)
+      tfraBody[base + 16] = 1
+      tfraBody[base + 17] = 1
+      tfraBody[base + 18] = 1
+    })
+    const mfra = box('mfra', box('tfra', tfraBody))
+    expect(findFmp4SeekPoint(mfra, 1, 90_000, 6.5)).toEqual({ moofOffset: 50_000, baseSecs: 4 })
+    expect(findFmp4SeekPoint(mfra, 1, 90_000, 8.0)).toEqual({ moofOffset: 120_000, baseSecs: 8 })
   })
 })

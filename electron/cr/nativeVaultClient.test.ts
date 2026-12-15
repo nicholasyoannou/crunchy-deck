@@ -43,6 +43,12 @@ describe('NativeVaultClient', () => {
       expect(plaintextSize).toBe(payload.length)
       const slice = await collectStream(stream)
       expect(slice.equals(payload.subarray(60_000, 75_001))).toBe(true)
+
+      const streamKey = crypto.randomBytes(32)
+      const wrapped = await client.wrapStreamKey(streamKey.toString('hex'), 'live-test|EP1')
+      const unwrapped = await client.unwrapStreamKey(wrapped, 'live-test|EP1')
+      expect(unwrapped.equals(streamKey)).toBe(true)
+      await expect(client.unwrapStreamKey(wrapped, 'live-test|WRONG')).rejects.toThrow()
     } finally {
       client.close()
       rmSync(dir, { recursive: true, force: true })

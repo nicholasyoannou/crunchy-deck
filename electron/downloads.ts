@@ -289,8 +289,8 @@ function lastLine(text: string): string {
 
 /** Strip Steam's LD_PRELOAD (gameoverlayrenderer.so) from headless sidecar/ffmpeg child processes
  *  so it neither pollutes stderr nor interferes with the seccomp-sandboxed CDM or VAAPI encoder. */
-function cleanChildEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env }
+function cleanChildEnv(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = { ...base }
   delete env.LD_PRELOAD
   delete env.LD_AUDIT
   return env
@@ -1039,15 +1039,305 @@ function findFfmpeg(tool: string): string | null {
   return existsSync(p) ? p : null
 }
 
+function parseAssTimestampMs(raw: string): number | null {
+  const m = /^(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/.exec(raw.trim())
+  if (!m) return null
+  const h = Number(m[1])
+  const min = Number(m[2])
+  const sec = Number(m[3])
+  const fracRaw = m[4]
+  const ms = fracRaw.length === 1 ? Number(fracRaw) * 100 : fracRaw.length === 2 ? Number(fracRaw) * 10 : Number(fracRaw)
+  return ((h * 60 + min) * 60 + sec) * 1000 + ms
+}
+
+function formatVttTimestamp(ms: number): string {
+  const clamped = Math.max(0, Math.round(ms))
+  const hours = Math.floor(clamped / 3_600_000)
+  const mins = Math.floor((clamped % 3_600_000) / 60_000)
+  const secs = Math.floor((clamped % 60_000) / 1000)
+  const millis = clamped % 1000
+  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
+}
+
+type AssFormat = { b: boolean; i: boolean; u: boolean }
+
+const PLAIN_ASS_FORMAT: AssFormat = { b: false, i: false, u: false }
+
+function escapeVttText(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+/** One ASS dialogue line as WebVTT cue text. Like FFmpeg's WebVTT encoder it keeps bold, italic and
+ *  underline (from the line's style and from `\b` `\i` `\u` `\r` overrides), escapes `& < >`, and
+ *  drops every other override (positioning, colours, fades). */
+function assDialogueToVtt(text: string, base: AssFormat, styles: Map<string, AssFormat>): string {
+  let fmt = base
+  let out = ''
+  for (const part of text.split(/(\{[^}]*\})/)) {
+    if (part.startsWith('{') && part.endsWith('}')) {
+      for (const tag of part.slice(1, -1).split('\\').slice(1)) {
+        const toggle = /^([biu])(\d+)$/.exec(tag)
+        if (toggle) fmt = { ...fmt, [toggle[1]]: toggle[2] !== '0' }
+        else if (tag.startsWith('r')) fmt = styles.get(tag.slice(1).trim()) ?? base
+      }
+      continue
+    }
+    const t = escapeVttText(part.replace(/\\N|\\n/g, '\n').replace(/\\h/g, ' '))
+    // Keep line breaks outside the tags so no line ends up holding only a tag.
+    const [, lead, core, trail] = /^(\n*)([\s\S]*?)(\n*)$/.exec(t)!
+    if (!core) {
+      out += t
+      continue
+    }
+    const open = (fmt.b ? '<b>' : '') + (fmt.i ? '<i>' : '') + (fmt.u ? '<u>' : '')
+    const close = (fmt.u ? '</u>' : '') + (fmt.i ? '</i>' : '') + (fmt.b ? '</b>' : '')
+    out += lead + open + core + close + trail
+  }
+  return out
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l.replace(/<\/?[biu]>/g, '').trim() !== '')
+    .join('\n')
+}
+
+/** Converts ASS/SSA or SRT subtitle text into WebVTT, keeping bold/italic/underline as FFmpeg did. */
+export function assToWebVtt(raw: string): string | null {
+  const text = raw.replace(/^\uFEFF/, '')
+  if (!text.trim()) return null
+  if (/^\s*WEBVTT(?:\s|$)/i.test(text)) return text
+
+  // SRT fallback (HH:MM:SS,mmm --> HH:MM:SS,mmm)
+  if (!/^\s*\[Events\]/im.test(text) && /\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3}/.test(text)) {
+    const normalized = text.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
+    return `WEBVTT\n\n${normalized.trim()}\n`
+  }
+
+  const lines = text.split(/\r?\n/)
+  let section = ''
+  let startIdx = 1
+  let endIdx = 2
+  let styleIdx = 3
+  let textIdx = 9
+  let styleCols = { name: 0, bold: 7, italic: 8, underline: 9 }
+  const styles = new Map<string, AssFormat>()
+  const cues: { startMs: number; endMs: number; body: string; order: number }[] = []
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith(';')) continue
+    if (line.startsWith('[')) {
+      section = line.toLowerCase()
+      continue
+    }
+    const inStyles = section === '[v4+ styles]' || section === '[v4 styles]'
+    if (!inStyles && section !== '[events]') continue
+    if (/^format\s*:/i.test(line)) {
+      const cols = line
+        .slice(line.indexOf(':') + 1)
+        .split(',')
+        .map((c) => c.trim().toLowerCase())
+      const col = (name: string, fallback: number) => (cols.indexOf(name) >= 0 ? cols.indexOf(name) : fallback)
+      if (inStyles) {
+        styleCols = {
+          name: col('name', 0),
+          bold: col('bold', 7),
+          italic: col('italic', 8),
+          underline: col('underline', 9)
+        }
+      } else {
+        startIdx = col('start', startIdx)
+        endIdx = col('end', endIdx)
+        styleIdx = col('style', styleIdx)
+        textIdx = col('text', textIdx)
+      }
+      continue
+    }
+    if (inStyles) {
+      if (!/^style\s*:/i.test(line)) continue
+      const f = line.slice(line.indexOf(':') + 1).split(',').map((v) => v.trim())
+      const on = (v: string | undefined) => v === '-1' || v === '1'
+      styles.set(f[styleCols.name] ?? '', { b: on(f[styleCols.bold]), i: on(f[styleCols.italic]), u: on(f[styleCols.underline]) })
+      continue
+    }
+    if (!/^dialogue\s*:/i.test(line)) continue
+    const body = line.slice(line.indexOf(':') + 1).trimStart()
+    // Split only the first `textIdx` commas so commas inside the dialogue line stay intact.
+    const fields: string[] = []
+    let pos = 0
+    for (let i = 0; i < textIdx; i++) {
+      const comma = body.indexOf(',', pos)
+      if (comma < 0) break
+      fields.push(body.slice(pos, comma).trim())
+      pos = comma + 1
+    }
+    if (fields.length < textIdx) continue
+    const rawDialogue = body.slice(pos)
+    // Skip ASS vector drawing commands (e.g. typesetting masks `{\p1}...`).
+    if (/\{[^}]*\\p[1-9][^}]*\}/i.test(rawDialogue)) continue
+
+    const startMs = parseAssTimestampMs(fields[startIdx] ?? '')
+    const endMs = parseAssTimestampMs(fields[endIdx] ?? '')
+    if (startMs === null || endMs === null || endMs <= startMs) continue
+
+    const base = styles.get(fields[styleIdx] ?? '') ?? PLAIN_ASS_FORMAT
+    const cleaned = assDialogueToVtt(rawDialogue, base, styles)
+    if (!cleaned) continue
+    cues.push({ startMs, endMs, body: cleaned, order: cues.length })
+  }
+
+  if (cues.length === 0) return null
+  cues.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.order - b.order)
+  const out = ['WEBVTT', '']
+  for (const c of cues) {
+    out.push(`${formatVttTimestamp(c.startMs)} --> ${formatVttTimestamp(c.endMs)}`)
+    out.push(c.body)
+    out.push('')
+  }
+  return out.join('\n')
+}
+
+/** Inspects the top-level MP4 boxes in an initial buffer slice to detect whether a vault episode
+ *  is already an MSE-ready fragmented MP4 (`ftyp` + `moov` containing `mvex`) and locate the byte
+ *  offset where media fragments (`moof`) begin and the primary video track's `mdhd` timescale. */
+export function inspectFmp4Init(head: Buffer): { initEnd: number; videoTrackId: number; videoTimescale: number } | null {
+  let off = 0
+  let seenFtyp = false
+  let moovStart = -1
+  let moovEnd = -1
+  while (off + 8 <= head.length) {
+    let size = head.readUInt32BE(off)
+    const type = head.toString('ascii', off + 4, off + 8)
+    let hdrSize = 8
+    if (size === 1) {
+      if (off + 16 > head.length) break
+      const hi = head.readUInt32BE(off + 8)
+      const lo = head.readUInt32BE(off + 12)
+      size = hi * 0x100000000 + lo
+      hdrSize = 16
+    } else if (size === 0) {
+      break
+    }
+    if (size < hdrSize || off + size > head.length) break
+    if (type === 'ftyp') seenFtyp = true
+    else if (type === 'moov') {
+      moovStart = off + hdrSize
+      moovEnd = off + size
+      break
+    }
+    off += size
+  }
+  if (!seenFtyp || moovStart < 0 || moovEnd < 0) return null
+
+  let hasMvex = false
+  let videoTrackId = 1
+  let videoTimescale = 1_000_000
+
+  let pos = moovStart
+  while (pos + 8 <= moovEnd) {
+    const size = head.readUInt32BE(pos)
+    const type = head.toString('ascii', pos + 4, pos + 8)
+    if (size < 8 || pos + size > moovEnd) break
+    if (type === 'mvex') {
+      hasMvex = true
+    } else if (type === 'trak') {
+      const trakEnd = pos + size
+      let tPos = pos + 8
+      let trackId = 0
+      let timescale = 0
+      let isVideo = false
+      while (tPos + 8 <= trakEnd) {
+        const tSize = head.readUInt32BE(tPos)
+        const tType = head.toString('ascii', tPos + 4, tPos + 8)
+        if (tSize < 8 || tPos + tSize > trakEnd) break
+        if (tType === 'tkhd' && tPos + 24 <= trakEnd) {
+          const ver = head[tPos + 8]
+          trackId = ver === 1 && tPos + 32 <= trakEnd ? head.readUInt32BE(tPos + 28) : head.readUInt32BE(tPos + 20)
+        } else if (tType === 'mdia') {
+          const mdiaEnd = tPos + tSize
+          let mPos = tPos + 8
+          while (mPos + 8 <= mdiaEnd) {
+            const mSize = head.readUInt32BE(mPos)
+            const mType = head.toString('ascii', mPos + 4, mPos + 8)
+            if (mSize < 8 || mPos + mSize > mdiaEnd) break
+            if (mType === 'mdhd' && mPos + 24 <= mdiaEnd) {
+              const ver = head[mPos + 8]
+              timescale = ver === 1 && mPos + 32 <= mdiaEnd ? head.readUInt32BE(mPos + 28) : head.readUInt32BE(mPos + 20)
+            } else if (mType === 'hdlr' && mPos + 20 <= mdiaEnd) {
+              if (head.toString('ascii', mPos + 16, mPos + 20) === 'vide') isVideo = true
+            }
+            mPos += mSize
+          }
+        }
+        tPos += tSize
+      }
+      if (isVideo && trackId > 0 && timescale > 0) {
+        videoTrackId = trackId
+        videoTimescale = timescale
+      }
+    }
+    pos += size
+  }
+
+  return hasMvex ? { initEnd: moovEnd, videoTrackId, videoTimescale } : null
+}
+
+/** Parses an ISO-BMFF `mfra` box to find the largest `moof` byte offset for `trackId` whose
+ *  presentation time is `<= targetSecs`. */
+export function findFmp4SeekPoint(
+  mfraBuf: Buffer,
+  trackId: number,
+  timescale: number,
+  targetSecs: number
+): { moofOffset: number; baseSecs: number } | null {
+  if (mfraBuf.length < 16 || mfraBuf.toString('ascii', 4, 8) !== 'mfra' || timescale <= 0) return null
+  let pos = 8
+  while (pos + 8 <= mfraBuf.length) {
+    const size = mfraBuf.readUInt32BE(pos)
+    const type = mfraBuf.toString('ascii', pos + 4, pos + 8)
+    if (size < 8 || pos + size > mfraBuf.length) break
+    if (type === 'tfra' && size >= 24) {
+      const version = mfraBuf[pos + 8]
+      const tfraTrackId = mfraBuf.readUInt32BE(pos + 12)
+      if (tfraTrackId === trackId) {
+        const packed = mfraBuf.readUInt32BE(pos + 16)
+        const lenTraf = ((packed >> 4) & 3) + 1
+        const lenTrun = ((packed >> 2) & 3) + 1
+        const lenSample = (packed & 3) + 1
+        const count = mfraBuf.readUInt32BE(pos + 20)
+        const timeBytes = version === 1 ? 8 : 4
+        const entrySize = timeBytes * 2 + lenTraf + lenTrun + lenSample
+        let cur = pos + 24
+        let best: { moofOffset: number; baseSecs: number } | null = null
+        for (let i = 0; i < count && cur + entrySize <= pos + size; i++) {
+          const time =
+            version === 1 ? Number(mfraBuf.readBigUInt64BE(cur)) : mfraBuf.readUInt32BE(cur)
+          const moofOffset =
+            version === 1 ? Number(mfraBuf.readBigUInt64BE(cur + 8)) : mfraBuf.readUInt32BE(cur + 4)
+          const secs = time / timescale
+          if (secs <= targetSecs + 0.05) {
+            best = { moofOffset, baseSecs: secs }
+          } else {
+            break
+          }
+          cur += entrySize
+        }
+        return best
+      }
+    }
+    pos += size
+  }
+  return null
+}
+
 /** Fetches soft subtitle tracks from the stream and seals them as encrypted WebVTT beside `outPath`. */
 async function fetchAndSaveSubtitles(
   outPath: string,
   subs: Record<string, { url: string; language?: string; format?: string }>,
-  ffmpegBin: string | null,
-  masterKey: Buffer
+  masterKey: Buffer,
+  nativeVault: NativeVaultClient | null
 ): Promise<SavedSubtitle[]> {
   const base = outPath.replace(/\.(mp4|cdv)$/i, '')
-  const ffmpegCmd = ffmpegBin || 'ffmpeg'
+  const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
   const entries = Object.entries(subs).filter(([loc, v]) => !!loc && !!v?.url)
   const results = await Promise.all(
     entries.map(async ([rawLocale, info]): Promise<SavedSubtitle | null> => {
@@ -1059,31 +1349,17 @@ async function fetchAndSaveSubtitles(
         const res = await fetch(info.url, { headers: cdnHeaders(), signal: AbortSignal.timeout(15_000) })
         if (!res.ok) return null
         const text = await res.text()
-        if (!text.trim()) return null
-        if (/^\s*WEBVTT/i.test(text)) {
-          sealBufferToVault(Buffer.from(text, 'utf8'), sealedPath, masterKey)
-          return { locale, file: sealedPath }
+        const vtt = assToWebVtt(text)
+        if (!vtt) return null
+        const vttBuf = Buffer.from(vtt, 'utf8')
+        if (nativeVault) {
+          try {
+            await nativeVault.sealBuffer(vttBuf, sealedPath, wrapKeyHex)
+            return { locale, file: sealedPath }
+          } catch {
+            /* fall back to JS vault sealer */
+          }
         }
-        const ext = (info.format || 'ass').replace(/[^a-z0-9]/gi, '') || 'ass'
-        const tmpIn = `${base}.${safeLoc}.${ext}.tmp`
-        const tmpVtt = `${base}.${safeLoc}.vtt.tmp`
-        writeFileSync(tmpIn, text, 'utf8')
-        const ok = await new Promise<boolean>((resolve) => {
-          const child = spawn(ffmpegCmd, ['-hide_banner', '-loglevel', 'error', '-y', '-i', tmpIn, '-f', 'webvtt', tmpVtt], {
-            windowsHide: true,
-            env: cleanChildEnv(),
-            stdio: 'ignore'
-          })
-          child.on('error', () => resolve(false))
-          child.on('close', (code) => resolve(code === 0))
-        })
-        rmSync(tmpIn, { force: true })
-        if (!ok || !existsSync(tmpVtt)) {
-          rmSync(tmpVtt, { force: true })
-          return null
-        }
-        const vttBuf = readFileSync(tmpVtt)
-        rmSync(tmpVtt, { force: true })
         sealBufferToVault(vttBuf, sealedPath, masterKey)
         return { locale, file: sealedPath }
       } catch {
@@ -1705,26 +1981,31 @@ export function initDownloads() {
   const bundledFfmpeg = tool ? findFfmpeg(tool) : null
   const ffmpegBinDir = path.join(app.getPath('userData'), 'bin')
   const managedSpec = managedFfmpegSpec()
-  // Priority: bundled sidecar copy -> fixed root-owned OS ffmpeg -> SHA-256 verified app-private copy -> native PATH ffmpeg.
+  // Priority: bundled sidecar copy -> fixed root-owned OS ffmpeg -> SHA-256 verified app-private copy.
+  // Untrusted PATH lookup is allowed only in unpackaged dev builds.
   const resolveFfmpeg = (): string | null => {
     if (bundledFfmpeg) return bundledFfmpeg
     const trusted = findTrustedSystemFfmpeg(process.platform)
     if (trusted) return trusted
     const verifiedManaged = verifyManagedFfmpegIntegrity(ffmpegBinDir)
     if (verifiedManaged) return verifiedManaged
-    const rawManaged = findManagedFfmpeg(ffmpegBinDir)
-    if (findSystemFfmpeg(process.env.PATH, process.platform, rawManaged)) return null
+    if (!app.isPackaged) {
+      const rawManaged = findManagedFfmpeg(ffmpegBinDir)
+      if (findSystemFfmpeg(process.env.PATH, process.platform, rawManaged)) return null
+    }
     return null
   }
-  // Explicit executable path (or null only when no verified ffmpeg exists anywhere) for the LAN live streamer.
   const resolveFfmpegExecutable = (): string | null => {
     if (bundledFfmpeg) return bundledFfmpeg
     const trusted = findTrustedSystemFfmpeg(process.platform)
     if (trusted) return trusted
     const verifiedManaged = verifyManagedFfmpegIntegrity(ffmpegBinDir)
     if (verifiedManaged) return verifiedManaged
-    const rawManaged = findManagedFfmpeg(ffmpegBinDir)
-    return findSystemFfmpeg(process.env.PATH, process.platform, rawManaged)
+    if (!app.isPackaged) {
+      const rawManaged = findManagedFfmpeg(ffmpegBinDir)
+      return findSystemFfmpeg(process.env.PATH, process.platform, rawManaged)
+    }
+    return null
   }
   const queue = createQueue(
     {
@@ -1741,15 +2022,12 @@ export function initDownloads() {
       resolve: (episodeId) => resolveStream(episodeId, { fetchSoftSubtitles: true }),
       release: releaseStream,
       getPrefs: () => getProfilePrefs().catch(() => null),
-      saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, resolveFfmpeg(), masterKey),
+      saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, masterKey, nativeVault),
       saveThumbnail: (outPath, url) => fetchAndSaveThumbnail(outPath, url, masterKey),
       saveSeries,
       vaultKeyHex: deriveDeviceWrapKey(masterKey).toString('hex'),
       spawn: ((cmd: string, args?: readonly string[], opts?: any) => {
-        const env = { ...(opts?.env ?? process.env) }
-        delete env.LD_PRELOAD
-        delete env.LD_AUDIT
-        delete env.DYLD_INSERT_LIBRARIES
+        const env = cleanChildEnv(opts?.env ?? process.env)
         return spawn(cmd, args ?? [], { ...opts, env })
       }) as typeof spawn,
       exists: existsSync,
@@ -1926,13 +2204,156 @@ export function initDownloads() {
       if (!file || !existsSync(file) || !isVaultFile(file)) {
         throw new Error('Downloaded episode file not found.')
       }
-      const ff = resolveFfmpegExecutable()
-      if (!ff) {
-        throw new Error('FFmpeg is required for encrypted local Wi-Fi video sharing.')
-      }
       stopOfflineLanShare()
 
       const cleanStart = typeof startSecs === 'number' && Number.isFinite(startSecs) && startSecs > 0 ? startSecs : 0
+      const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
+      const openVaultRange = async (range?: { start: number; end: number }): Promise<{ stream: Readable; plaintextSize: number }> => {
+        if (nativeVault) {
+          try {
+            return await nativeVault.createReadStream(file, wrapKeyHex, range)
+          } catch {
+            /* fall back to JS reader for legacy dev vaults */
+          }
+        }
+        return createVaultReadStream(file, masterKey, range)
+      }
+      const readVaultSlice = async (start: number, end: number): Promise<{ data: Buffer; size: number }> => {
+        if (nativeVault) {
+          try {
+            return await nativeVault.readRange(file, wrapKeyHex, start, end)
+          } catch {
+            /* fall back to JS reader */
+          }
+        }
+        const { stream, plaintextSize } = createVaultReadStream(file, masterKey, { start, end })
+        const chunks: Buffer[] = []
+        for await (const c of stream) chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
+        return { data: Buffer.concat(chunks), size: plaintextSize }
+      }
+
+      // Fast, zero-FFmpeg path for already-fragmented MP4 vault downloads (all current downloads):
+      // read ftyp+moov + optional mfra seek index and stream fragments straight into the encrypted broadcaster.
+      let fmp4Layout: ReturnType<typeof inspectFmp4Init> = null
+      let fileSize = 0
+      let initBuf: Buffer | null = null
+      try {
+        const head = await readVaultSlice(0, 256 * 1024 - 1)
+        fileSize = head.size
+        fmp4Layout = inspectFmp4Init(head.data)
+        if (fmp4Layout) {
+          initBuf = head.data.subarray(0, fmp4Layout.initEnd)
+        }
+      } catch {
+        fmp4Layout = null
+      }
+
+      if (fmp4Layout && initBuf && fileSize > fmp4Layout.initEnd) {
+        let startOffset = fmp4Layout.initEnd
+        let endOffset = fileSize - 1
+        let actualBaseSecs = 0
+
+        // Parse trailing `mfro` + `mfra` box for instant seeking and to exclude `mfra` from MSE segments.
+        if (fileSize >= 32) {
+          try {
+            const tail = await readVaultSlice(fileSize - 16, fileSize - 1)
+            if (tail.data.length === 16 && tail.data.toString('ascii', 4, 8) === 'mfro') {
+              const mfraSize = tail.data.readUInt32BE(12)
+              if (mfraSize >= 16 && mfraSize < fileSize - fmp4Layout.initEnd && mfraSize <= 4 * 1024 * 1024) {
+                const mfraStart = fileSize - mfraSize
+                endOffset = mfraStart - 1
+                if (cleanStart > 0) {
+                  const mfra = await readVaultSlice(mfraStart, fileSize - 1)
+                  const hit = findFmp4SeekPoint(mfra.data, fmp4Layout.videoTrackId, fmp4Layout.videoTimescale, cleanStart)
+                  if (hit && hit.moofOffset >= fmp4Layout.initEnd && hit.moofOffset < mfraStart) {
+                    startOffset = hit.moofOffset
+                    actualBaseSecs = hit.baseSecs
+                  }
+                }
+              }
+            }
+          } catch {
+            /* stream from startOffset if mfra is unavailable */
+          }
+        }
+
+        const { stream: mediaStream } = await openVaultRange({ start: startOffset, end: endOffset })
+        const lanToken = crypto.randomBytes(24).toString('hex')
+        const lanStreamKey = crypto.randomBytes(32)
+        const broadcaster = new LiveFmp4Broadcaster({
+          onPauseSource: () => {
+            try {
+              mediaStream.pause()
+            } catch {
+              /* ignore */
+            }
+          },
+          onResumeSource: () => {
+            try {
+              mediaStream.resume()
+            } catch {
+              /* ignore */
+            }
+          }
+        })
+
+        // Push ftyp+moov init segment immediately before streaming fragments.
+        broadcaster.push(initBuf)
+
+        const BURST_BYTES = 24 * 1024 * 1024
+        const SUSTAINED_BPS = 2.5 * 1024 * 1024
+        const startedAt = Date.now()
+        let emittedBytes = initBuf.length
+        let paceTimer: ReturnType<typeof setTimeout> | null = null
+        let stopped = false
+
+        mediaStream.on('data', (chunk: Buffer) => {
+          if (stopped) return
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+          broadcaster.push(buf)
+          emittedBytes += buf.length
+          if (emittedBytes > BURST_BYTES) {
+            const targetMs = ((emittedBytes - BURST_BYTES) / SUSTAINED_BPS) * 1000
+            const elapsedMs = Date.now() - startedAt
+            if (targetMs > elapsedMs) {
+              mediaStream.pause()
+              if (paceTimer) clearTimeout(paceTimer)
+              paceTimer = setTimeout(() => {
+                paceTimer = null
+                if (!stopped) mediaStream.resume()
+              }, Math.min(1000, Math.ceil(targetMs - elapsedMs)))
+            }
+          }
+        })
+        mediaStream.on('end', () => broadcaster.end())
+        mediaStream.on('error', () => {
+          if (activeLanOfflineShare === share) activeLanOfflineShare = null
+          stop()
+        })
+
+        const stop = () => {
+          if (stopped) return
+          stopped = true
+          if (paceTimer) {
+            clearTimeout(paceTimer)
+            paceTimer = null
+          }
+          mediaStream.destroy()
+          lanStreamKey.fill(0)
+          broadcaster.end()
+        }
+
+        const share: ActiveOfflineLanShare = { token: lanToken, id, lanStreamKey, broadcaster, stop }
+        activeLanOfflineShare = share
+        return { downloadId: id, lanToken, lanStreamKey: lanStreamKey.toString('hex'), baseSecs: actualBaseSecs }
+      }
+
+      // Legacy non-fragmented MP4 fallback (requires FFmpeg to fragment on the fly).
+      const ff = resolveFfmpegExecutable()
+      if (!ff) {
+        throw new Error('This older download needs to be re-downloaded for local Wi-Fi sharing without FFmpeg.')
+      }
+
       const ffArgs = [
         '-hide_banner',
         '-loglevel',
@@ -1960,17 +2381,7 @@ export function initDownloads() {
         env: cleanChildEnv(),
         stdio: ['pipe', 'pipe', 'ignore']
       })
-      const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
-      let vaultIn: Readable
-      if (nativeVault) {
-        try {
-          vaultIn = (await nativeVault.createReadStream(file, wrapKeyHex)).stream
-        } catch {
-          vaultIn = createVaultReadStream(file, masterKey).stream
-        }
-      } else {
-        vaultIn = createVaultReadStream(file, masterKey).stream
-      }
+      const { stream: vaultIn } = await openVaultRange()
       vaultIn.on('error', () => {
         try {
           child.kill('SIGTERM')
@@ -2059,6 +2470,29 @@ export function initDownloads() {
   ipcMain.handle('wt:offlineShareStop', () =>
     wrap(async () => {
       stopOfflineLanShare()
+    })
+  )
+  ipcMain.handle('wt:wrapStreamKey', (_e, { keyHex, context }: { keyHex: string; context: string }) =>
+    wrap(async () => {
+      if (!isWatchTogetherLanHosting()) {
+        throw new Error('LAN stream key wrapping requires an active local Wi-Fi room.')
+      }
+      if (!nativeVault) {
+        throw new Error('Local media helper is not available in this build.')
+      }
+      const wrapped = await nativeVault.wrapStreamKey(keyHex, context)
+      return { wrapped }
+    })
+  )
+  ipcMain.handle('wt:unwrapStreamKey', (_e, { wrapped, context }: { wrapped: string; context: string }) =>
+    wrap(async () => {
+      if (!nativeVault) {
+        throw new Error('Local media helper is not available in this build.')
+      }
+      const key = await nativeVault.unwrapStreamKey(wrapped, context)
+      const keyB64 = key.toString('base64')
+      key.fill(0)
+      return { keyB64 }
     })
   )
 

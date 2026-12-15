@@ -197,6 +197,8 @@ contextBridge.exposeInMainWorld('cr', {
     liveStop: (sessionId?: string) => ipcRenderer.invoke('wt:liveStop', { sessionId }),
     offlineShareStart: (id: string, startSecs?: number) => ipcRenderer.invoke('wt:offlineShareStart', { id, startSecs }),
     offlineShareStop: () => ipcRenderer.invoke('wt:offlineShareStop'),
+    wrapStreamKey: (keyHex: string, context: string) => ipcRenderer.invoke('wt:wrapStreamKey', { keyHex, context }),
+    unwrapStreamKey: (wrapped: string, context: string) => ipcRenderer.invoke('wt:unwrapStreamKey', { wrapped, context }),
     onNearby: (cb: (rooms: any[]) => void) => {
       const h = (_e: unknown, rooms: any[]) => cb(rooms)
       ipcRenderer.on('wt:nearby', h)

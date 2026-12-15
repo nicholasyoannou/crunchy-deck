@@ -17,7 +17,7 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSy
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-const PIN = 'b3dbb64671c5dda5aa28731aa31ca7d6528aea5a'
+const PIN = '2fe12b0536b109c2d83b645f99fa1acd6cb43559'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const key = `${process.platform}-${process.arch}`

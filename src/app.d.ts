@@ -265,6 +265,8 @@ interface CrBridge {
       startSecs?: number
     ): Promise<CrResult<{ downloadId: string; lanToken: string; lanStreamKey: string; baseSecs: number }>>
     offlineShareStop(): Promise<CrResult<void>>
+    wrapStreamKey(keyHex: string, context: string): Promise<CrResult<{ wrapped: string }>>
+    unwrapStreamKey(wrapped: string, context: string): Promise<CrResult<{ keyB64: string }>>
     onNearby(cb: (rooms: NearbyLanRoom[]) => void): () => void
     onLanPeerJoin(cb: (d: { peerId: string; ip: string; admittedVia?: 'approved' | 'code' | 'open' }) => void): () => void
     onLanPeerLeave(cb: (d: { peerId: string }) => void): () => void

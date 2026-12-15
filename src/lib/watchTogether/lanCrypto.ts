@@ -165,12 +165,15 @@ export class BrowserLanChannelCipher {
   }
 }
 
-/** Encrypts `{ lanToken, streamKeyHex }` strictly for one LAN peer's ephemeral P-256 public key
- *  with forward secrecy (fresh ephemeral host keypair per grant). */
+/** Encrypts `{ lanToken, wrappedStreamKey }` strictly for one LAN peer's ephemeral
+ *  P-256 public key with forward secrecy (fresh ephemeral host keypair per grant). */
 export async function sealLanStreamGrant(
   peerPubSpkiB64: string,
-  payload: { lanToken: string; streamKeyHex: string }
+  payload: { lanToken: string; wrappedStreamKey: string }
 ): Promise<SealedLanGrant> {
+  if (!payload?.lanToken || !payload?.wrappedStreamKey) {
+    throw new Error('LAN stream grant requires a helper-wrapped stream key')
+  }
   const hostKp = await generateLanEcdhKeyPair()
   const aesKey = await deriveGrantKey(hostKp.privateKey, peerPubSpkiB64)
   const iv = crypto.getRandomValues(new Uint8Array(new ArrayBuffer(12)))
@@ -183,11 +186,13 @@ export async function sealLanStreamGrant(
   }
 }
 
-/** Decrypts a host's sealed grant using the guest's non-extractable ECDH private key and imports
- *  the session stream key as a non-extractable AES-256-GCM CryptoKey. */
+/** Decrypts a host's sealed grant using the guest's non-extractable ECDH private key, unwraps
+ *  the helper-sealed stream key through the guest's attested helper, and imports the session
+ *  stream key as a non-extractable AES-256-GCM CryptoKey. Plaintext key grants are refused. */
 export async function openLanStreamGrant(
   ownPrivateKey: CryptoKey,
-  grant: SealedLanGrant
+  grant: SealedLanGrant,
+  unwrapKey?: (wrapped: string) => Promise<Uint8Array<ArrayBuffer>>
 ): Promise<{ lanToken: string; streamKey: CryptoKey }> {
   const aesKey = await deriveGrantKey(ownPrivateKey, grant.ecdhPub)
   const plainBuf = await crypto.subtle.decrypt(
@@ -195,12 +200,19 @@ export async function openLanStreamGrant(
     aesKey,
     b64ToBytes(grant.ct)
   )
-  const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as { lanToken?: string; streamKeyHex?: string }
-  if (!parsed?.lanToken || !parsed?.streamKeyHex) {
-    throw new Error('Malformed LAN stream grant')
+  const parsed = JSON.parse(new TextDecoder().decode(plainBuf)) as {
+    lanToken?: string
+    wrappedStreamKey?: string
   }
-  const keyBytes = hexToBytes(parsed.streamKeyHex)
+  if (!parsed?.lanToken || typeof parsed?.wrappedStreamKey !== 'string' || !parsed.wrappedStreamKey) {
+    throw new Error('Malformed LAN stream grant: wrapped stream key is required')
+  }
+  if (!unwrapKey) {
+    throw new Error('Attested local helper is required to open this LAN stream')
+  }
+  const keyBytes = await unwrapKey(parsed.wrappedStreamKey)
   if (keyBytes.byteLength !== 32) {
+    keyBytes.fill(0)
     throw new Error('Invalid LAN stream key length')
   }
   const streamKey = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['decrypt'])

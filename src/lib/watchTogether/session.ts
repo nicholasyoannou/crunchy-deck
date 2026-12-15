@@ -1250,15 +1250,28 @@ async function sendLanStreamDescriptor(
   const targets = peerId
     ? [peerId]
     : s.peers.filter((p) => p.transport === 'lan' && p.watchingStream).map((p) => p.peerId)
+  const grantContext = `${desc.sessionId}|${episodeId}`
+  let wrappedStreamKey: string | null = null
+  try {
+    const wrapRes = await window.cr?.watchTogether?.wrapStreamKey?.(desc.lanStreamKey, grantContext)
+    if (wrapRes?.ok && wrapRes.data?.wrapped) {
+      wrappedStreamKey = wrapRes.data.wrapped
+    } else if (wrapRes && !wrapRes.ok) {
+      window.cr?.log(`[wt] helper wrapStreamKey rejected: ${wrapRes.error}`)
+    }
+  } catch (err) {
+    window.cr?.log(`[wt] helper wrapStreamKey unavailable: ${String(err)}`)
+  }
+  if (!wrappedStreamKey) {
+    window.cr?.log('[wt] refusing to send LAN stream grant without helper-wrapped key')
+    return 0
+  }
   let sent = 0
   for (const pid of targets) {
     const pub = peerEcdhPubs.get(pid)
     if (!pub) continue
     try {
-      const sealed = await sealLanStreamGrant(pub, {
-        lanToken: desc.lanToken,
-        streamKeyHex: desc.lanStreamKey
-      })
+      const sealed = await sealLanStreamGrant(pub, { lanToken: desc.lanToken, wrappedStreamKey })
       sendLan(pid, {
         t: 'lan-stream',
         kind: desc.kind,
@@ -1351,6 +1364,8 @@ async function startHostVideoStreamForPeerInner(peerId: string): Promise<boolean
       window.cr?.log(`[wt] host sharing encrypted LAN HTTP ${lanDesc.kind} stream (${lanDesc.sessionId}) to ${peerId}`)
       return true
     }
+    sendLan(peerId, { t: 'rtc-unavailable', reason: 'Host could not verify media helper for local Wi-Fi video share.' })
+    return false
   }
 
   const video = activeAdapter?.getVideo()
@@ -1973,7 +1988,18 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
       if (curStream && curStream.sessionId === msg.sessionId && curStream.episodeId === msg.episodeId) return
       const sealed = msg.sealed
       const kp = guestEcdhKeyPair
-      void openLanStreamGrant(kp.privateKey, sealed)
+      const grantContext = `${msg.sessionId}|${msg.episodeId}`
+      const unwrapWithHelper = async (wrapped: string): Promise<Uint8Array<ArrayBuffer>> => {
+        const res = await window.cr?.watchTogether?.unwrapStreamKey?.(wrapped, grantContext)
+        if (!res?.ok || !res.data?.keyB64) {
+          throw new Error((res && !res.ok ? res.error : null) || 'Unable to verify local media helper for LAN stream')
+        }
+        const bin = atob(res.data.keyB64)
+        const out = new Uint8Array(new ArrayBuffer(bin.length))
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
+        return out
+      }
+      void openLanStreamGrant(kp.privateKey, sealed, unwrapWithHelper)
         .then(({ lanToken, streamKey }) => {
           const latest = get(watchTogether)
           if (!latest.active || latest.role !== 'guest') return

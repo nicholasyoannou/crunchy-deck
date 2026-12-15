@@ -11,6 +11,7 @@ interface VaultAgentRespHeader {
   ok: boolean
   size?: number
   len?: number
+  data?: string
   error?: string
 }
 
@@ -187,6 +188,25 @@ export class NativeVaultClient {
       plain
     )
     return header.size ?? plain.length
+  }
+
+  /** Seals an ephemeral 32-byte LAN stream key inside the attested native helper so only another
+   *  genuine helper with matching build secret and verified `app.asar.sig` can unwrap it. */
+  async wrapStreamKey(keyHex: string, context: string): Promise<string> {
+    const { header } = await this.request({ op: 'wrap_stream_key', keyHex, context })
+    if (typeof header.data !== 'string' || !header.data) {
+      throw new Error('Invalid wrapped stream key response')
+    }
+    return header.data
+  }
+
+  /** Unwraps a 32-byte LAN stream key via the attested native helper. */
+  async unwrapStreamKey(wrapped: string, context: string): Promise<Buffer> {
+    const { body } = await this.request({ op: 'unwrap_stream_key', wrapped, context })
+    if (body.length !== 32) {
+      throw new Error('Invalid unwrapped stream key length')
+    }
+    return body
   }
 
   /** Opens a lazy streaming decrypted reader over `[start, end]` backed by `vault-agent`. */
