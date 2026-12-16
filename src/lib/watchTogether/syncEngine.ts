@@ -77,6 +77,70 @@ export function isPrivateLanHost(raw: string | undefined): boolean {
   return false
 }
 
+/** An opening/ending or trailer the host is playing instead of an episode; guests open the same one. */
+export type ExtraMedia =
+  | { kind: 'theme'; src: string; eyebrow: string; title: string; subtitle: string }
+  | { kind: 'trailer'; videoId: string; title: string; channel: string }
+
+const ANIMETHEMES_FILE = /^\/[\w.-]+\.webm$/
+const KARA_FILE = /^\/hardsubs\/[\w.-]+\.mp4$/
+const TRAILER_ID = /^[A-Za-z0-9_-]{6,20}$/
+
+function sanitizeText(v: unknown, max: number): string {
+  if (typeof v !== 'string') return ''
+  // Strip ASCII control chars and Unicode bidi overrides before trimming and capping length.
+  return v.replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, max)
+}
+
+function parseTrustedThemeSrc(raw: unknown): string | null {
+  if (typeof raw !== 'string' || raw.length > 300) return null
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return null
+  }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port || u.search || u.hash) return null
+  if (raw.includes('..') || raw.includes('%')) return null
+  if (u.hostname === 'v.animethemes.moe' && ANIMETHEMES_FILE.test(u.pathname)) {
+    return `https://v.animethemes.moe${u.pathname}`
+  }
+  if (u.hostname === 'kara.moe' && KARA_FILE.test(u.pathname)) {
+    return `https://kara.moe${u.pathname}`
+  }
+  return null
+}
+
+/** Extras come from another device, so they are untrusted: only AnimeThemes WebM / kara.moe hardsub MP4
+ *  files and well-formed YouTube ids are accepted (the trailer view checks the id again), and texts are sanitized. */
+export function parseExtraMedia(raw: unknown): ExtraMedia | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  if (r.kind === 'theme') {
+    const src = parseTrustedThemeSrc(r.src)
+    if (!src) return null
+    return {
+      kind: 'theme',
+      src,
+      eyebrow: sanitizeText(r.eyebrow, 60),
+      title: sanitizeText(r.title, 200),
+      subtitle: sanitizeText(r.subtitle, 300)
+    }
+  }
+  if (r.kind === 'trailer' && typeof r.videoId === 'string' && TRAILER_ID.test(r.videoId)) {
+    return {
+      kind: 'trailer',
+      videoId: r.videoId,
+      title: sanitizeText(r.title, 200),
+      channel: sanitizeText(r.channel, 100)
+    }
+  }
+  return null
+}
+
+/** The room id for an extra, so guests match it to their open player the same way as an episode id. */
+export const extraMediaId = (e: ExtraMedia): string => (e.kind === 'theme' ? `theme:${e.src}` : `trailer:${e.videoId}`)
+
 export interface PlaybackStatePayload {
   seq: number
   episodeId: string
@@ -92,6 +156,8 @@ export interface PlaybackStatePayload {
   hostOnly: boolean
   videoShareAvailable: boolean
   forceSeek?: boolean
+  /** Set while the host plays an opening/ending or trailer; `episodeId` is then `extraMediaId(extra)`. */
+  extra?: ExtraMedia
 }
 
 export type WatchMsg =
@@ -123,6 +189,7 @@ export type WatchMsg =
   | { t: 'control'; action: 'play' | 'pause' | 'seek'; position?: number; by: string }
   | { t: 'buffer'; buffering: boolean; by: string }
   | { t: 'subtitles'; lines: string[] }
+  | { t: 'idle' } // the host closed its player and isn't playing anything
   | { t: 'mode'; mode: 'sync' | 'lan-video' }
   | {
       t: 'lan-stream'

@@ -3,14 +3,19 @@ import { goto } from '$app/navigation'
 import { currentProfile } from '$lib/api/profileStore'
 import { downloads, needsMediaSetup, refreshDownloads } from '$lib/downloads/store'
 import { playSound } from './sounds'
+import { themePlayer, openThemePlayer, closeThemePlayer } from '$lib/ui/themePlayer'
+import { trailerOverlay, openTrailerOverlay, closeTrailerOverlay } from '$lib/ui/trailerOverlay'
 import {
   ClockSync,
   computeSyncAction,
+  extraMediaId,
   formatProximityPin,
   generateRoomCode,
   isPrivateLanHost,
   normalizeProximityPin,
   normalizeRoomCode,
+  parseExtraMedia,
+  type ExtraMedia,
   type PlaybackStatePayload,
   type SyncAction,
   type WatchMsg
@@ -101,6 +106,14 @@ export interface WatchTogetherState {
   error: string | null
 }
 
+export interface MediaPlaybackSnapshot {
+  currentTime: number
+  duration: number
+  paused: boolean
+  ended: boolean
+  playbackRate: number
+}
+
 export interface PlayerAdapter {
   episodeId: string
   seriesId: string | null
@@ -121,7 +134,11 @@ export interface PlayerAdapter {
   /** Optional hook reporting an in-flight seek so broadcasts never emit stale pre-seek/0s positions. */
   getSeekState?: () => { target: number; reloading: boolean } | null
   getVideo: () => HTMLVideoElement | null
-  applySync: (opts: { play?: boolean; seekTo?: number; playbackRate?: number }) => void
+  /** Optional playback reader for non-DOM players (e.g. the YouTube trailer WebContentsView). */
+  getPlayback?: () => MediaPlaybackSnapshot | null
+  applySync: (opts: { play?: boolean; seekTo?: number; playbackRate?: number; forceSeek?: boolean }) => void
+  /** Set by the opening/ending and trailer players; `episodeId` must then be `extraMediaId(extra)`. */
+  extra?: ExtraMedia
 }
 
 const AUDIO_OFFSET_KEY = 'cd:wt:audioOffsetMs'
@@ -186,6 +203,8 @@ export const watchTogether = writable<WatchTogetherState>({ ...INITIAL })
 // ---- Internal runtime state ----
 const selfId = `cd-${Math.random().toString(36).slice(2, 10)}`
 let activeAdapter: PlayerAdapter | null = null
+// Players still mounted, newest last: an opening or trailer opened over an episode hands the room back to it on close.
+const liveAdapters: PlayerAdapter[] = []
 let suppressDepth = 0
 let stateSeq = 0
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -641,14 +660,47 @@ export function getLocalOutputLatencyMs(): number {
   return cachedOutputLatencyMs
 }
 
+function readAdapterPlayback(adapter: PlayerAdapter | null): MediaPlaybackSnapshot | null {
+  if (!adapter) return null
+  if (adapter.getPlayback) return adapter.getPlayback()
+  const v = adapter.getVideo()
+  if (!v) return null
+  return {
+    currentTime: Number.isFinite(v.currentTime) ? v.currentTime : 0,
+    duration: Number.isFinite(v.duration) ? v.duration : 0,
+    paused: v.paused,
+    ended: v.ended,
+    playbackRate: Number.isFinite(v.playbackRate) ? v.playbackRate : 1
+  }
+}
+
+function resolveActiveAdapter(): PlayerAdapter | null {
+  const s = get(watchTogether)
+  if (s.active && s.role === 'guest') {
+    const wanted = s.playback?.episodeId
+    if (wanted) {
+      for (let i = liveAdapters.length - 1; i >= 0; i--) {
+        if (liveAdapters[i].episodeId === wanted) return liveAdapters[i]
+      }
+    }
+    for (let i = liveAdapters.length - 1; i >= 0; i--) {
+      if (!liveAdapters[i].extra) return liveAdapters[i]
+    }
+    return null
+  }
+  return liveAdapters[liveAdapters.length - 1] ?? null
+}
+
 function buildCurrentState(forceSeek = false): PlaybackStatePayload | null {
   const s = get(watchTogether)
   if (!activeAdapter) return s.playback
   const video = activeAdapter.getVideo()
-  trackHostVideoFrames(video)
-  const duration = video && Number.isFinite(video.duration) ? video.duration : (s.playback?.duration ?? 0)
+  if (video) trackHostVideoFrames(video)
+  else stopHostFrameTracker()
+  const snap = readAdapterPlayback(activeAdapter)
+  const duration = snap && Number.isFinite(snap.duration) && snap.duration > 0 ? snap.duration : (s.playback?.duration ?? 0)
   const seekState = activeAdapter.getSeekState?.() ?? null
-  const playing = seekState?.reloading ? false : video ? !video.paused && !video.ended : false
+  const playing = seekState?.reloading ? false : snap ? !snap.paused && !snap.ended : false
   const nowMs = Date.now()
   const outLatencyMs = getLocalOutputLatencyMs()
   // When actively playing, use requestVideoFrameCallback's exact glass presentation time + local
@@ -657,6 +709,7 @@ function buildCurrentState(forceSeek = false): PlaybackStatePayload | null {
     !seekState &&
     playing &&
     !forceSeek &&
+    !!video &&
     hostFrameClock &&
     hostFrameClock.video === video &&
     Math.abs(nowMs - hostFrameClock.displayWallMs) < 1200
@@ -664,8 +717,8 @@ function buildCurrentState(forceSeek = false): PlaybackStatePayload | null {
     ? seekState.target
     : useFrameClock
       ? hostFrameClock!.mediaTime
-      : video && Number.isFinite(video.currentTime)
-        ? video.currentTime
+      : snap && Number.isFinite(snap.currentTime)
+        ? snap.currentTime
         : (s.playback?.position ?? 0)
   const sentAt = (useFrameClock ? hostFrameClock!.displayWallMs : nowMs) + outLatencyMs
   return {
@@ -682,7 +735,8 @@ function buildCurrentState(forceSeek = false): PlaybackStatePayload | null {
     sentAt,
     hostOnly: s.hostOnly,
     videoShareAvailable: activeAdapter.canShareVideo,
-    forceSeek
+    forceSeek,
+    ...(activeAdapter.extra ? { extra: activeAdapter.extra } : {})
   }
 }
 
@@ -1721,7 +1775,82 @@ function goToGuestPlayer(url: string): void {
   void goto(url, { replaceState: onPlayer })
 }
 
+// Openings/endings and trailers the host plays open here in the same overlay. Only the one the room opened is
+// closed by the room again (the host closing it, or moving on to an episode); one the guest opened stays theirs.
+let guestExtraId = ''
+
+function closeGuestExtra(): void {
+  const id = guestExtraId
+  if (!id) return
+  guestExtraId = ''
+  if (lastNavigatedEpisodeId === id) lastNavigatedEpisodeId = ''
+  const theme = get(themePlayer)
+  if (theme.open && `theme:${theme.src}` === id) closeThemePlayer()
+  const trailer = get(trailerOverlay)
+  if (trailer.open && `trailer:${trailer.videoId}` === id) closeTrailerOverlay()
+}
+
+function pauseMountedGuestEpisodes(): void {
+  const episodes = liveAdapters.filter((a) => !a.extra)
+  if (!episodes.length) return
+  suppressDepth++
+  try {
+    for (const ep of episodes) ep.applySync({ play: false })
+  } finally {
+    setTimeout(() => {
+      suppressDepth = Math.max(0, suppressDepth - 1)
+    }, 250)
+  }
+}
+
+function openGuestExtra(extra: ExtraMedia, id: string): void {
+  if (get(watchTogether).proximity || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    showToast(extra.kind === 'theme' ? 'Openings and endings need an internet connection' : 'Trailers need an internet connection')
+    return
+  }
+  // Quiet any episode still open underneath (and any active WebRTC stream) without telling the host to pause.
+  pauseMountedGuestEpisodes()
+  if (guestVideoPc) {
+    stopGuestLatencyReporter()
+    try {
+      guestVideoPc.close()
+    } catch {
+      /* ignore */
+    }
+    guestVideoPc = null
+    watchTogether.update((st) => (st.remoteStream ? { ...st, remoteStream: null } : st))
+  }
+  const prevTheme = get(themePlayer)
+  const prevTrailer = get(trailerOverlay)
+  // Preserve returnFocusId when replacing an already-open room overlay (e.g. karaoke swap Y) so it doesn't flash or lose focus.
+  const inheritedFocus =
+    (prevTheme.open && `theme:${prevTheme.src}` === guestExtraId ? prevTheme.returnFocusId : null) ??
+    (prevTrailer.open && `trailer:${prevTrailer.videoId}` === guestExtraId ? prevTrailer.returnFocusId : null)
+  const returnFocusId = inheritedFocus ?? ((typeof document !== 'undefined' && document.activeElement?.id) || null)
+  guestExtraId = id
+  if (extra.kind === 'theme') {
+    if (prevTrailer.open) closeTrailerOverlay()
+    openThemePlayer({ src: extra.src, karaoke: null, eyebrow: extra.eyebrow, title: extra.title, subtitle: extra.subtitle, returnFocusId })
+  } else {
+    if (prevTheme.open) closeThemePlayer()
+    openTrailerOverlay({
+      title: extra.title,
+      channel: extra.channel,
+      videoId: extra.videoId,
+      url: `https://www.youtube.com/watch?v=${extra.videoId}`,
+      returnFocusId
+    })
+  }
+}
+
 function routeGuestToEpisode(st: PlaybackStatePayload) {
+  if (st.extra) {
+    if (st.episodeId === lastNavigatedEpisodeId) return
+    lastNavigatedEpisodeId = st.episodeId
+    openGuestExtra(st.extra, st.episodeId)
+    return
+  }
+  if (st.episodeId) closeGuestExtra() // the host went back to an episode
   const s = get(watchTogether)
   if (s.mode === 'lan-video') {
     // Only auto-open the stream view when a new episode starts, not on every 2s heartbeat while
@@ -1773,7 +1902,8 @@ function applyIncomingStateToPlayer(st: PlaybackStatePayload) {
     watchTogether.update((s) => ({ ...s, playback: st, hostOnly: st.hostOnly }))
   }
   const s = get(watchTogether)
-  if (s.mode === 'lan-video') {
+  // Openings and trailers stream from the web on every device, so they sync natively even in Stream over Wi-Fi rooms.
+  if (s.mode === 'lan-video' && !st.extra) {
     if (!st.videoShareAvailable && st.episodeId) {
       // Host started an online (EME) stream: Chromium blocks captureStream() on EME video,
       // so seamlessly switch online guests to native Sync mode instead of stalling on a spinner.
@@ -1802,17 +1932,19 @@ function applyIncomingStateToPlayer(st: PlaybackStatePayload) {
     return
   }
   routeGuestToEpisode(st)
+  activeAdapter = resolveActiveAdapter()
   if (!activeAdapter || activeAdapter.episodeId !== st.episodeId) return
-  const video = activeAdapter.getVideo()
-  if (!video) return
-  const action = computeSyncAction(st, video.currentTime || 0, video.paused, Date.now(), clockSync.offsetMs)
-  if (action.play !== undefined || action.seekTo !== undefined || Math.abs((video.playbackRate || 1) - action.playbackRate) > 0.005) {
+  const snap = readAdapterPlayback(activeAdapter)
+  if (!snap) return
+  const action = computeSyncAction(st, snap.currentTime, snap.paused, Date.now(), clockSync.offsetMs)
+  if (action.play !== undefined || action.seekTo !== undefined || Math.abs((snap.playbackRate || 1) - action.playbackRate) > 0.005) {
     suppressDepth++
     try {
       activeAdapter.applySync({
         play: action.play,
         seekTo: action.seekTo,
-        playbackRate: action.playbackRate
+        playbackRate: action.playbackRate,
+        forceSeek: !!st.forceSeek
       })
     } finally {
       setTimeout(() => {
@@ -1992,7 +2124,28 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
   }
 
   if (msg.t === 'state' && s.role === 'guest') {
+    if (msg.extra !== undefined || /^(?:theme|trailer):/.test(String(msg.episodeId))) {
+      // The host's opening or trailer: open it only if it checks out, under the id this device derives itself.
+      const extra = parseExtraMedia(msg.extra)
+      if (extra) applyIncomingStateToPlayer({ ...msg, extra, episodeId: extraMediaId(extra) })
+      return
+    }
     applyIncomingStateToPlayer(msg)
+    return
+  }
+
+  if (msg.t === 'idle' && s.role === 'guest') {
+    closeGuestExtra()
+    lastNavigatedEpisodeId = ''
+    inFlightLanGrantKey = ''
+    watchTogether.update((st) => ({
+      ...st,
+      playback: null,
+      lanStream: null,
+      remoteStream: null,
+      remoteSubtitles: []
+    }))
+    activeAdapter = resolveActiveAdapter()
     return
   }
 
@@ -2012,7 +2165,7 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
           showToast(`${peerName} paused`)
         } else if (msg.action === 'seek' && typeof msg.position === 'number') {
           invalidateHostFrameClock(false)
-          activeAdapter.applySync({ seekTo: msg.position })
+          activeAdapter.applySync({ seekTo: msg.position, forceSeek: true })
           showToast(`${peerName} seeked`)
         }
       } finally {
@@ -2053,7 +2206,12 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
       if (msg.mode === 'lan-video') {
         guestLanVideoBlockedForEpisode = ''
         showToast(`${s.hostName || 'Host'} switched to Wi-Fi video stream`)
-        requestLanVideoStream()
+        if (s.playback?.extra) {
+          // Openings/trailers stream natively over the web even in Stream over Wi-Fi rooms.
+          watchTogether.update((st) => ({ ...st, mode: 'lan-video', error: null }))
+        } else {
+          requestLanVideoStream()
+        }
       } else {
         showToast(`${s.hostName || 'Host'} switched back to Sync mode`)
         switchGuestToSyncMode()
@@ -3386,7 +3544,7 @@ export function sendRemoteControl(action: 'play' | 'pause' | 'seek', position?: 
         activeAdapter.applySync({ play: false })
       } else if (action === 'seek' && typeof position === 'number') {
         invalidateHostFrameClock(false)
-        activeAdapter.applySync({ seekTo: position })
+        activeAdapter.applySync({ seekTo: position, forceSeek: true })
       }
       pushHostState(action === 'seek')
     }
@@ -3404,7 +3562,10 @@ export function attachPlayer(adapter: PlayerAdapter): () => void {
     clearTimeout(hostDetachIdleTimer)
     hostDetachIdleTimer = null
   }
-  activeAdapter = adapter
+  liveAdapters.push(adapter)
+  const prevActive = activeAdapter
+  activeAdapter = resolveActiveAdapter()
+  if (activeAdapter !== prevActive) stopHostFrameTracker()
   const s = get(watchTogether)
   if (s.active && s.role === 'host') {
     pushHostState(true)
@@ -3416,16 +3577,44 @@ export function attachPlayer(adapter: PlayerAdapter): () => void {
         }
       }
     }
-  } else if (s.active && s.role === 'guest' && s.mode === 'sync' && s.playback?.episodeId === adapter.episodeId) {
+  } else if (
+    s.active &&
+    s.role === 'guest' &&
+    (s.mode === 'sync' || !!adapter.extra) &&
+    s.playback?.episodeId === adapter.episodeId
+  ) {
     applyIncomingStateToPlayer(s.playback)
   }
 
   return () => {
-    if (activeAdapter === adapter) {
-      activeAdapter = null
+    const live = liveAdapters.indexOf(adapter)
+    if (live >= 0) liveAdapters.splice(live, 1)
+    if (adapter.episodeId === guestExtraId) {
+      guestExtraId = ''
+    }
+    const wasActive = activeAdapter === adapter
+    activeAdapter = resolveActiveAdapter()
+    if (wasActive) {
+      stopHostFrameTracker()
       // Do NOT call releaseVideoShare() here: the player is already unmounting or loading another
       // episode (and calling releaseVideoShare would trigger a spurious doLoad on the outgoing episode).
-      stopHostCapture(false)
+      if (adapter.canShareVideo) stopHostCapture(false)
+      if (activeAdapter) {
+        // An opening or trailer closed over a still-open episode player: hand the room back to that episode.
+        const cur = get(watchTogether)
+        if (cur.active && cur.role === 'host') {
+          pushHostState(true)
+          if (activeAdapter.canShareVideo) {
+            for (const peer of cur.peers) {
+              if (peer.transport === 'lan' && (peer.watchingStream || cur.mode === 'lan-video')) {
+                void startHostVideoStreamForPeer(peer.peerId, true)
+              }
+            }
+          }
+        }
+        syncLanBeacon()
+        return
+      }
       if (hostDetachIdleTimer) clearTimeout(hostDetachIdleTimer)
       hostDetachIdleTimer = setTimeout(() => {
         hostDetachIdleTimer = null
@@ -3441,6 +3630,7 @@ export function attachPlayer(adapter: PlayerAdapter): () => void {
               baseSecs: 0,
               durationSecs: 0
             })
+            broadcastFromHost({ t: 'idle' }) // guests close the opening or trailer they opened with the host
             syncLanBeacon()
           }
         }
@@ -3450,33 +3640,73 @@ export function attachPlayer(adapter: PlayerAdapter): () => void {
   }
 }
 
-export function notifyLocalPlay(): void {
-  if (suppressDepth > 0) return
+function adapterOwnsRoomControl(s: WatchTogetherState, episodeId?: string): boolean {
+  if (!activeAdapter) return false
+  if (episodeId !== undefined && activeAdapter.episodeId !== episodeId) return false
+  if (s.role === 'guest') {
+    if (episodeId !== undefined) return s.playback?.episodeId === episodeId
+    return !activeAdapter.extra || activeAdapter.episodeId === s.playback?.episodeId
+  }
+  return true
+}
+
+/** True when a guest is watching the room's active item in a host-only room and cannot pause/seek it. */
+export function isRoomControlsLocked(episodeId: string): boolean {
+  const s = get(watchTogether)
+  return s.active && s.role === 'guest' && s.hostOnly && s.playback?.episodeId === episodeId
+}
+
+export function notifyControlsLocked(): void {
+  showToast('Host-only controls enabled')
+}
+
+/** False when a guest is opening a room extra while the host currently has it paused (avoids autoplay audio blips). */
+export function shouldAutoplayExtra(episodeId: string): boolean {
+  const s = get(watchTogether)
+  if (s.active && s.role === 'guest' && s.playback?.episodeId === episodeId) {
+    return s.playback.playing
+  }
+  return true
+}
+
+/** Called once a theme/trailer player finishes loading metadata so host publishes real duration/time and guests snap immediately. */
+export function notifyPlayerReady(episodeId: string): void {
   const s = get(watchTogether)
   if (!s.active) return
+  if (s.role === 'host') {
+    if (activeAdapter?.episodeId === episodeId) pushHostState(true)
+  } else if (s.role === 'guest' && s.playback?.episodeId === episodeId && activeAdapter?.episodeId === episodeId) {
+    applyIncomingStateToPlayer(s.playback)
+  }
+}
+
+export function notifyLocalPlay(episodeId?: string): void {
+  if (suppressDepth > 0) return
+  const s = get(watchTogether)
+  if (!s.active || !adapterOwnsRoomControl(s, episodeId)) return
   if (s.role === 'host') {
     invalidateHostFrameClock(true)
     pushHostState(true)
   } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'play', by: myProfile().name })
 }
 
-export function notifyLocalPause(): void {
+export function notifyLocalPause(episodeId?: string): void {
   if (suppressDepth > 0) return
   const s = get(watchTogether)
-  if (!s.active) return
+  if (!s.active || !adapterOwnsRoomControl(s, episodeId)) return
   if (s.role === 'host') {
     invalidateHostFrameClock(false)
     pushHostState(false)
   } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'pause', by: myProfile().name })
 }
 
-export function notifyLocalSeek(position: number, force = false): void {
+export function notifyLocalSeek(position: number, force = false, episodeId?: string): void {
   if (!force && suppressDepth > 0) return
   const s = get(watchTogether)
-  if (!s.active) return
+  if (!s.active || !adapterOwnsRoomControl(s, episodeId)) return
   if (s.role === 'host') {
-    const v = activeAdapter?.getVideo()
-    invalidateHostFrameClock(!!(v && !v.paused && !v.ended))
+    const snap = readAdapterPlayback(activeAdapter)
+    invalidateHostFrameClock(!!(snap && !snap.paused && !snap.ended))
     pushHostState(true)
   } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'seek', position, by: myProfile().name })
 }
@@ -3510,6 +3740,7 @@ export async function leaveParty(notifyPeers = true): Promise<void> {
   stopHostFrameTracker()
   pendingPings.clear()
   lastNavigatedEpisodeId = ''
+  guestExtraId = '' // an opening or trailer still open after leaving stays the guest's own
   lanUpgradeAttempted = false
   guestLanVideoBlockedForEpisode = ''
   guestSyncFailedForEpisode = ''
@@ -3605,4 +3836,5 @@ export async function leaveParty(notifyPeers = true): Promise<void> {
 
   const nearbyRooms = get(watchTogether).nearbyRooms
   watchTogether.set({ ...INITIAL, nearbyRooms })
+  activeAdapter = resolveActiveAdapter()
 }

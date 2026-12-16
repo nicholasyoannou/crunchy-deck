@@ -5,7 +5,14 @@ import http from 'node:http'
 import dns from 'node:dns'
 import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type WriteStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { TRAILER_COMMANDS, TRAILER_CSS, TRAILER_CLOSE_SIGNAL, trailerUiScript, type TrailerCommand } from './trailerUi.js'
+import {
+  TRAILER_COMMANDS,
+  TRAILER_CSS,
+  TRAILER_CLOSE_SIGNAL,
+  parseTrailerEvent,
+  trailerUiScript,
+  type TrailerCommand
+} from './trailerUi.js'
 import { fetchSponsorBlockSegments, type TrailerSegment } from './cr/sponsorBlock.js'
 
 // Prefer IPv4: the Steam runtime / gamescope network namespace often has broken IPv6, so Node's default
@@ -556,6 +563,9 @@ let trailerHost: BrowserWindow | null = null
 let trailerView: WebContentsView | null = null
 let trailerIpcRegistered = false
 let trailerSessionReady: Promise<void> | null = null
+let pendingTrailerSync: { play?: boolean; seekTo?: number } | null = null
+let trailerOverlayReady = false
+let trailerLocked = false
 
 // Fullscreen: the trailer covers the whole window; our controls are drawn inside it (trailerUi.ts).
 function fitTrailerView() {
@@ -579,6 +589,9 @@ function runInEmbed(view: WebContentsView, js: string): Promise<unknown> {
 function destroyTrailerView(notifyRenderer = false) {
   const view = trailerView
   trailerView = null
+  pendingTrailerSync = null
+  trailerOverlayReady = false
+  trailerLocked = false
   if (view) {
     try {
       if (trailerHost && !trailerHost.isDestroyed()) {
@@ -649,97 +662,126 @@ function initTrailerPlayer(win: BrowserWindow) {
   if (trailerIpcRegistered) return
   trailerIpcRegistered = true
 
-  ipcMain.handle('trailer:open', async (_e, { videoId, title, channel }: { videoId: string; title: string; channel?: string }) => {
-    if (!trailerHost || trailerHost.isDestroyed()) return false
-    const cleanId = String(videoId ?? '').trim()
-    if (!/^[A-Za-z0-9_-]{6,20}$/.test(cleanId)) return false
-    destroyTrailerView(false)
-    await trailerSession()
+  ipcMain.handle(
+    'trailer:open',
+    async (
+      _e,
+      { videoId, title, channel, autoplay }: { videoId: string; title: string; channel?: string; autoplay?: boolean }
+    ) => {
+      if (!trailerHost || trailerHost.isDestroyed()) return false
+      const cleanId = String(videoId ?? '').trim()
+      if (!/^[A-Za-z0-9_-]{6,20}$/.test(cleanId)) return false
+      destroyTrailerView(false)
+      await trailerSession()
 
-    const view = new WebContentsView({
-      webPreferences: {
-        session: session.fromPartition('trailer-nocookie'),
-        preload: path.join(__dirname, 'trailerPreload.js'),
-        nodeIntegrationInSubFrames: true, // the (sandboxed) ad-stripping preload runs in the embed frame too; no Node access
-        contextIsolation: true,
-        nodeIntegration: false,
-        sandbox: true
+      const view = new WebContentsView({
+        webPreferences: {
+          session: session.fromPartition('trailer-nocookie'),
+          preload: path.join(__dirname, 'trailerPreload.js'),
+          nodeIntegrationInSubFrames: true, // the (sandboxed) ad-stripping preload runs in the embed frame too; no Node access
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true
+        }
+      })
+      const shouldAutoplay = autoplay !== false
+      let allowNextNav = false
+      const loadEmbed = () => {
+        if (trailerView !== view || view.webContents.isDestroyed()) return
+        allowNextNav = true
+        const src = `${EMBED_URL}${encodeURIComponent(cleanId)}?autoplay=${shouldAutoplay ? 1 : 0}&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=0&hl=en`
+        const page = `<!doctype html><html><body style="margin:0;background:#000;overflow:hidden"><iframe src="${src}" allow="autoplay; encrypted-media" style="position:fixed;inset:0;width:100vw;height:100vh;border:0"></iframe></body></html>`
+        void view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`, { baseURLForDataURL: EMBEDDER })
       }
-    })
-    let allowNextNav = false
-    const loadEmbed = () => {
-      if (trailerView !== view || view.webContents.isDestroyed()) return
-      allowNextNav = true
-      const src = `${EMBED_URL}${encodeURIComponent(cleanId)}?autoplay=1&controls=0&disablekb=1&fs=0&iv_load_policy=3&rel=0&modestbranding=1&playsinline=1&cc_load_policy=0&hl=en`
-      const page = `<!doctype html><html><body style="margin:0;background:#000;overflow:hidden"><iframe src="${src}" allow="autoplay; encrypted-media" style="position:fixed;inset:0;width:100vw;height:100vh;border:0"></iframe></body></html>`
-      void view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`, { baseURLForDataURL: EMBEDDER })
-    }
-    view.setBackgroundColor('#000000')
-    view.webContents.setUserAgent(TRAILER_UA)
-    view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    view.webContents.on('will-navigate', (e) => {
-      if (allowNextNav) {
-        allowNextNav = false
-        return
+      view.setBackgroundColor('#000000')
+      view.webContents.setUserAgent(TRAILER_UA)
+      view.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      view.webContents.on('will-navigate', (e) => {
+        if (allowNextNav) {
+          allowNextNav = false
+          return
+        }
+        e.preventDefault() // YouTube's own links stay inert
+      })
+      view.webContents.on('console-message', (ev: any, _lvl?: number, legacyMsg?: string) => {
+        if (trailerView !== view) return
+        const msg = typeof ev?.message === 'string' ? ev.message : legacyMsg
+        if (typeof msg !== 'string') return
+        if (msg === TRAILER_CLOSE_SIGNAL) {
+          destroyTrailerView(true)
+          return
+        }
+        const parsed = parseTrailerEvent(msg)
+        if (parsed && trailerHost && !trailerHost.isDestroyed()) {
+          trailerHost.webContents.send('trailer:event', parsed)
+        }
+      })
+      view.webContents.on('before-input-event', (e, input) => {
+        if (input.type !== 'keyDown') return
+        if (input.key === 'Escape' || input.key === 'Backspace') {
+          e.preventDefault()
+          destroyTrailerView(true)
+        } else if (input.key === ' ' || input.key === 'Enter') {
+          e.preventDefault()
+          void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('toggle')`)
+        } else if (input.key === 'ArrowLeft') {
+          e.preventDefault()
+          void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('back')`)
+        } else if (input.key === 'ArrowRight') {
+          e.preventDefault()
+          void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('forward')`)
+        } else if (input.key === 'c' || input.key === 'C') {
+          e.preventDefault()
+          void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('captions')`)
+        }
+      })
+      let sbSegments: TrailerSegment[] | null = null
+      const pushSegments = () => {
+        if (!sbSegments?.length || trailerView !== view) return
+        void runInEmbed(view, `window.__cdTrailerSegments && window.__cdTrailerSegments(${JSON.stringify(sbSegments)})`)
       }
-      e.preventDefault() // YouTube's own links stay inert
-    })
-    view.webContents.on('console-message', (ev: any, _lvl?: number, legacyMsg?: string) => {
-      const msg = typeof ev?.message === 'string' ? ev.message : legacyMsg
-      if (msg === TRAILER_CLOSE_SIGNAL) destroyTrailerView(true)
-    })
-    view.webContents.on('before-input-event', (e, input) => {
-      if (input.type !== 'keyDown') return
-      if (input.key === 'Escape' || input.key === 'Backspace') {
-        e.preventDefault()
-        destroyTrailerView(true)
-      } else if (input.key === ' ' || input.key === 'Enter') {
-        e.preventDefault()
-        void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('toggle')`)
-      } else if (input.key === 'ArrowLeft') {
-        e.preventDefault()
-        void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('back')`)
-      } else if (input.key === 'ArrowRight') {
-        e.preventDefault()
-        void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('forward')`)
-      } else if (input.key === 'c' || input.key === 'C') {
-        e.preventDefault()
-        void runInEmbed(view, `window.__cdTrailer && window.__cdTrailer('captions')`)
+      void fetchSponsorBlockSegments(cleanId).then((segs) => {
+        sbSegments = segs
+        pushSegments()
+      })
+      // Into the embed frame once it has loaded (the overlay script ignores a second injection).
+      const injectOverlay = () => {
+        if (trailerView !== view) return
+        const scale = trailerHost && !trailerHost.isDestroyed() ? calculateUiScale(trailerHost) : 1.5
+        const css = `if (!document.getElementById('cd-trailer-css')) { const s = document.createElement('style'); s.id = 'cd-trailer-css'; s.textContent = ${JSON.stringify(TRAILER_CSS)}; document.documentElement.appendChild(s) }`
+        void runInEmbed(view, css)
+          .then(() => runInEmbed(view, trailerUiScript(String(title ?? ''), String(channel ?? ''), scale)))
+          .then(() => {
+            if (trailerView !== view) return
+            trailerOverlayReady = true
+            pushSegments()
+            if (trailerLocked) {
+              void runInEmbed(view, `window.__cdTrailerLock && window.__cdTrailerLock(true)`)
+            }
+            if (pendingTrailerSync) {
+              const cmd = pendingTrailerSync
+              pendingTrailerSync = null
+              void runInEmbed(view, `window.__cdTrailerApply && window.__cdTrailerApply(${JSON.stringify(cmd)})`)
+            }
+          })
       }
-    })
-    let sbSegments: TrailerSegment[] | null = null
-    const pushSegments = () => {
-      if (!sbSegments?.length || trailerView !== view) return
-      void runInEmbed(view, `window.__cdTrailerSegments && window.__cdTrailerSegments(${JSON.stringify(sbSegments)})`)
-    }
-    void fetchSponsorBlockSegments(cleanId).then((segs) => {
-      sbSegments = segs
-      pushSegments()
-    })
-    // Into the embed frame once it has loaded (the overlay script ignores a second injection).
-    const injectOverlay = () => {
-      const scale = trailerHost && !trailerHost.isDestroyed() ? calculateUiScale(trailerHost) : 1.5
-      const css = `if (!document.getElementById('cd-trailer-css')) { const s = document.createElement('style'); s.id = 'cd-trailer-css'; s.textContent = ${JSON.stringify(TRAILER_CSS)}; document.documentElement.appendChild(s) }`
-      void runInEmbed(view, css)
-        .then(() => runInEmbed(view, trailerUiScript(String(title ?? ''), String(channel ?? ''), scale)))
-        .then(pushSegments)
-    }
-    view.webContents.on('did-frame-finish-load', (_e, isMainFrame) => {
-      if (!isMainFrame) injectOverlay()
-    })
-    view.webContents.on('did-finish-load', () => {
-      if (trailerView === view && trailerHost && !trailerHost.isDestroyed()) {
-        trailerHost.webContents.focus()
-      }
-    })
+      view.webContents.on('did-frame-finish-load', (_e, isMainFrame) => {
+        if (!isMainFrame) injectOverlay()
+      })
+      view.webContents.on('did-finish-load', () => {
+        if (trailerView === view && trailerHost && !trailerHost.isDestroyed()) {
+          trailerHost.webContents.focus()
+        }
+      })
 
-    trailerView = view
-    trailerHost.contentView.addChildView(view)
-    fitTrailerView()
-    trailerHost.webContents.focus()
-    loadEmbed()
-    return true
-  })
+      trailerView = view
+      trailerHost.contentView.addChildView(view)
+      fitTrailerView()
+      trailerHost.webContents.focus()
+      loadEmbed()
+      return true
+    }
+  )
 
   ipcMain.on('trailer:command', (_e, cmd: TrailerCommand) => {
     if (!trailerView || !TRAILER_COMMANDS.includes(cmd)) return
@@ -748,6 +790,34 @@ function initTrailerPlayer(win: BrowserWindow) {
 
   ipcMain.on('trailer:close', () => {
     destroyTrailerView(false)
+  })
+
+  // Watch Together: the trailer's position for the room, lock state, and room play/pause/seek commands.
+  ipcMain.handle('trailer:state', async () => {
+    if (!trailerView || !trailerOverlayReady) return null
+    const st = (await runInEmbed(trailerView, 'window.__cdTrailerState ? window.__cdTrailerState() : null')) as Record<string, unknown> | null
+    if (!st || typeof st !== 'object') return null
+    const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0)
+    return { t: num(st.t), dur: num(st.dur), paused: st.paused !== false, ended: st.ended === true, ready: st.ready === true }
+  })
+  ipcMain.on('trailer:sync', (_e, o: { play?: unknown; seekTo?: unknown }) => {
+    if (!trailerView) return
+    const play = typeof o?.play === 'boolean' ? o.play : undefined
+    const seekTo = typeof o?.seekTo === 'number' && Number.isFinite(o.seekTo) ? Math.max(0, o.seekTo) : undefined
+    if (play === undefined && seekTo === undefined) return
+    if (!trailerOverlayReady) {
+      pendingTrailerSync = {
+        play: play !== undefined ? play : pendingTrailerSync?.play,
+        seekTo: seekTo !== undefined ? seekTo : pendingTrailerSync?.seekTo
+      }
+      return
+    }
+    void runInEmbed(trailerView, `window.__cdTrailerApply && window.__cdTrailerApply(${JSON.stringify({ play, seekTo })})`)
+  })
+  ipcMain.on('trailer:lock', (_e, locked: unknown) => {
+    trailerLocked = locked === true
+    if (!trailerView || !trailerOverlayReady) return
+    void runInEmbed(trailerView, `window.__cdTrailerLock && window.__cdTrailerLock(${JSON.stringify(trailerLocked)})`)
   })
 }
 

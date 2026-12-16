@@ -205,10 +205,28 @@ interface CrBridge {
   }
   trailer?: {
     /** Fullscreen, over the whole window, with our own controls drawn on it. */
-    open(videoId: string, title: string, channel?: string): Promise<boolean>
+    open(videoId: string, title: string, channel?: string, opts?: { autoplay?: boolean }): Promise<boolean>
     command(cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions'): void
     close(): void
     onClosed(cb: () => void): () => void
+    /** Watch Together: where the open trailer is (null when none is open or before overlay init). */
+    state(): Promise<{ t: number; dur: number; paused: boolean; ended: boolean; ready: boolean } | null>
+    /** Watch Together: follow the room's play/pause/seek. */
+    sync(o: { play?: boolean; seekTo?: number }): void
+    /** Watch Together: lock local play/pause/seek in host-only rooms for guests. */
+    setLocked(locked: boolean): void
+    /** Watch Together: local user play/pause/seek/ready/ended/blocked events from the trailer view. */
+    onEvent(
+      cb: (
+        ev:
+          | { type: 'ready'; t: number; dur: number; paused: boolean; ended: boolean }
+          | { type: 'play'; t: number; dur: number }
+          | { type: 'pause'; t: number; dur: number }
+          | { type: 'seek'; t: number; dur: number; paused: boolean }
+          | { type: 'ended'; t: number; dur: number }
+          | { type: 'blocked' }
+      ) => void
+    ): () => void
     /** One season's trailer from official international YouTube channels or the season's AniList entry; null when none matches. */
     season(seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string): Promise<CrResult<SeriesTrailer | null>>
   }

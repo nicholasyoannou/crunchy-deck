@@ -156,9 +156,18 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('trackers:syncEpisode', { seriesId, episodeNumber, meta })
   },
   trailer: {
-    open: (videoId: string, title: string, channel?: string) => ipcRenderer.invoke('trailer:open', { videoId, title, channel }),
+    open: (videoId: string, title: string, channel?: string, opts?: { autoplay?: boolean }) =>
+      ipcRenderer.invoke('trailer:open', { videoId, title, channel, autoplay: opts?.autoplay }),
     command: (cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions') => ipcRenderer.send('trailer:command', cmd),
     close: () => ipcRenderer.send('trailer:close'),
+    state: () => ipcRenderer.invoke('trailer:state'),
+    sync: (o: { play?: boolean; seekTo?: number }) => ipcRenderer.send('trailer:sync', o),
+    setLocked: (locked: boolean) => ipcRenderer.send('trailer:lock', locked),
+    onEvent: (cb: (ev: any) => void) => {
+      const h = (_e: unknown, ev: any) => cb(ev)
+      ipcRenderer.on('trailer:event', h)
+      return () => ipcRenderer.removeListener('trailer:event', h)
+    },
     season: (seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string) =>
       ipcRenderer.invoke('trailer:season', { seriesTitle, seasonTitle, seasonNumber, seriesId }),
     onClosed: (cb: () => void) => {
