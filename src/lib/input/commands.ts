@@ -93,6 +93,8 @@ export function shouldConfirmExitOnBack(pathname: string, search = ''): boolean 
 export function dispatchCommand(cmd: NavCommand) {
   // Keep: e2e/controller.spec.ts counts dispatched commands from this exact log line.
   window.cr?.log(`[cmd] ${cmd} @ ${location.pathname}`)
+  // Gamepad D-pad moves focus without a keydown, so players listen for this to keep their controls up.
+  window.dispatchEvent(new CustomEvent('cr:command', { detail: cmd }))
 
   // The Widevine module licence dialog traps ALL input until answered so nothing beneath (NavMenu,
   // player seeks, Search) can fire behind it. Back answers no.

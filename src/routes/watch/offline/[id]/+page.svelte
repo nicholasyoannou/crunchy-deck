@@ -424,6 +424,7 @@
     window.addEventListener('cr:seek', onSeekEvent)
     window.addEventListener('cr:closemenu', onCloseMenu)
     window.addEventListener('cr:episode-step', onEpisodeStep)
+    window.addEventListener('cr:command', showOverlay)
     ready = true
     syncTimer = setInterval(() => {
       if (video && !video.paused) savePlayhead()
@@ -434,6 +435,7 @@
     window.removeEventListener('cr:seek', onSeekEvent)
     window.removeEventListener('cr:closemenu', onCloseMenu)
     window.removeEventListener('cr:episode-step', onEpisodeStep)
+    window.removeEventListener('cr:command', showOverlay)
     if (overlayTimer) clearTimeout(overlayTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)

@@ -800,7 +800,9 @@
     window.addEventListener('cr:closemenu', onCloseMenu)
     window.addEventListener('cr:episode-step', onEpisodeStep)
     window.addEventListener('cr:player-series', onSeriesPage)
+    window.addEventListener('cr:command', showOverlay)
     return () => {
+      window.removeEventListener('cr:command', showOverlay)
       window.removeEventListener('cr:player-series', onSeriesPage)
       window.removeEventListener('cr:seek', onSeekEvent)
       window.removeEventListener('cr:closemenu', onCloseMenu)

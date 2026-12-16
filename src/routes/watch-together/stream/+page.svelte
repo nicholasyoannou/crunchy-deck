@@ -467,9 +467,11 @@
       skipBy(delta)
     }
     window.addEventListener('cr:seek', onSeek)
+    window.addEventListener('cr:command', showOverlay)
     return () => {
       clearInterval(syncTick)
       window.removeEventListener('cr:seek', onSeek)
+      window.removeEventListener('cr:command', showOverlay)
       if (overlayTimer) clearTimeout(overlayTimer)
       if (seekTimer) clearTimeout(seekTimer)
       if (pendingSeekTimer) clearTimeout(pendingSeekTimer)

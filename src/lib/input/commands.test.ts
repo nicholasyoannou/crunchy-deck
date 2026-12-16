@@ -1,5 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import { shouldConfirmExitOnBack } from './commands'
+import { dispatchCommand, shouldConfirmExitOnBack } from './commands'
+
+describe('dispatchCommand', () => {
+  it('announces every command as cr:command so players keep their controls showing while navigating', () => {
+    const seen: string[] = []
+    const onCommand = (e: Event) => seen.push((e as CustomEvent<string>).detail)
+    window.addEventListener('cr:command', onCommand)
+    try {
+      dispatchCommand('left')
+      dispatchCommand('down')
+      dispatchCommand('confirm')
+    } finally {
+      window.removeEventListener('cr:command', onCommand)
+    }
+    expect(seen).toEqual(['left', 'down', 'confirm'])
+  })
+})
 
 describe('shouldConfirmExitOnBack', () => {
   it('opens exit confirm on top-level entry routes', () => {
