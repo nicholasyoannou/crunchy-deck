@@ -6,7 +6,7 @@
   import { downloads, refreshDownloads, downloadSeriesKey, episodeFromDownload } from '$lib/downloads/store'
   import { authGuard } from '$lib/api/guard'
   import { takeHint, type SeriesHint } from '$lib/api/seriesHint'
-  import { takeSeriesReturn } from '$lib/playback/seriesReturn'
+  import { takeSeriesReturn, getReturnToEpisode } from '$lib/playback/seriesReturn'
   import type { CrSeriesInfo, CrSeason, CrEpisode, CrUpNext } from '$lib/api/types'
   import SeriesHero from '$lib/ui/SeriesHero.svelte'
   import EpisodeGrid from '$lib/ui/EpisodeGrid.svelte'
@@ -96,11 +96,21 @@
     const next = all.find((e) => e.progress && !e.watched) ?? all.find((e) => !e.watched)
     if (next && all.some((e) => e.progress)) {
       upNext = { id: next.id, seasonNumber: next.seasonNumber, episodeNumber: next.episodeNumber, playhead: next.playhead ?? 0, fullyWatched: false }
-      selected = numbers.indexOf(next.seasonNumber)
+      if (getReturnToEpisode()) selected = numbers.indexOf(next.seasonNumber)
+    }
+    if (spot) {
+      const want = numbers.indexOf(spot.season ?? -1)
+      if (want >= 0) selected = want
     }
     epsLoading = false
     phase = 'ready'
-    focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+    const curEps = seasons[selected] ? savedEpisodes(seasons[selected].number) : []
+    const ep = spot?.episode != null ? curEps.findIndex((e) => e.episodeNumber === spot.episode) : -1
+    if (ep >= 0) {
+      focusIfIdle(() => document.getElementById(`ep-${ep}`), 'hero-play')
+    } else {
+      focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+    }
   }
 
   async function toggleWatchlist(): Promise<boolean | null> {

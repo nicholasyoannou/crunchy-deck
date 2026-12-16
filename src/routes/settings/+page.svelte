@@ -18,6 +18,7 @@
   } from '$lib/playback/nextEp'
   import { spoilerFree, setSpoilerFree } from '$lib/playback/spoilerFree'
   import { seekPreviews, setSeekPreviews } from '$lib/playback/seekPreviews'
+  import { returnToEpisode, setReturnToEpisode } from '$lib/playback/seriesReturn'
   import {
     getSkipBackBinding,
     getSkipForwardBinding,
@@ -65,7 +66,7 @@
     { id: 'account', label: 'Account', icon: 'user', points: ['Plan, billing and region', 'Switch or add profiles', 'Log out'] },
     { id: 'languages', label: 'Languages', icon: 'language', points: ['Display language', 'Audio language', 'Subtitle language'] },
     { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Maximum maturity rating (ALL to 18+)', 'Mature content filter', 'Password-protected changes'] },
-    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'At the credits: next episode or skip outro', 'Spoiler-free mode', 'Seek previews'] },
+    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'At the credits: skip outro or next episode', 'Auto-play next episode', 'Spoiler-free mode', 'Seek previews', 'Jump to last episode on return'] },
     { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
     { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back / forward buttons', 'Previous / next episode buttons'] },
     { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList & MyAnimeList', 'Per-profile or whole-account scope', 'Link from your phone with a QR code'] },
@@ -1220,6 +1221,23 @@
             </span>
             <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$seekPreviews ? 'bg-brand' : 'bg-surface-3'}">
               <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$seekPreviews ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            </span>
+          </button>
+          <button
+            id="set-return-episode"
+            data-focusable
+            data-focus-self
+            onclick={() => setReturnToEpisode(!$returnToEpisode)}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+          >
+            <span class="min-w-0">
+              <span class="block text-white/85">Jump to last episode on return</span>
+              <span class="block text-xs font-medium text-white/40">
+                When returning to a series from the player, open its season and select where you left off
+              </span>
+            </span>
+            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$returnToEpisode ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$returnToEpisode ? 'left-[1.375rem]' : 'left-0.5'}"></span>
             </span>
           </button>
         </div>
