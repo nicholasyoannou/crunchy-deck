@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { dispatchCommand, shouldConfirmExitOnBack } from './commands'
 
 describe('dispatchCommand', () => {
@@ -14,6 +14,23 @@ describe('dispatchCommand', () => {
       window.removeEventListener('cr:command', onCommand)
     }
     expect(seen).toEqual(['left', 'down', 'confirm'])
+  })
+
+  it('opens the Audio & Subtitles menu when X is pressed in a player, and nowhere else', () => {
+    const opened = vi.fn()
+    window.addEventListener('cr:player-options', opened)
+    try {
+      history.replaceState({}, '', '/watch/G123')
+      dispatchCommand('options')
+      history.replaceState({}, '', '/watch/offline/G123')
+      dispatchCommand('options')
+      history.replaceState({}, '', '/watchlist')
+      dispatchCommand('options')
+    } finally {
+      window.removeEventListener('cr:player-options', opened)
+      history.replaceState({}, '', '/')
+    }
+    expect(opened).toHaveBeenCalledTimes(2)
   })
 })
 

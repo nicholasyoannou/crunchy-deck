@@ -320,6 +320,11 @@ export function dispatchCommand(cmd: NavCommand) {
       }
       break
     case 'options': {
+      // X in a player opens its Audio & Subtitles menu (X again or B closes it).
+      if (location.pathname.startsWith('/watch/')) {
+        window.dispatchEvent(new CustomEvent('cr:player-options'))
+        break
+      }
       const a = document.activeElement as HTMLElement | null
       if (a && a.dataset.episodeOptions !== undefined) {
         window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
