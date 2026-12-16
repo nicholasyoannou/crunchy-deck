@@ -14,6 +14,7 @@
   import { downloads } from '$lib/downloads/store'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
+  import { sessionAudio, sessionSubtitle } from '$lib/playback/sessionLanguage'
   import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
@@ -382,13 +383,18 @@
     // First load of an episode: honour the profile's language prefs. Audio = the version whose locale
     // matches (re-resolve that guid if it isn't the one we opened); subtitle = the preferred soft-sub
     // when this stream offers it, else stay off. Manual audio/sub switches pass initial=false and skip this.
+    // What was picked in this player since it opened wins over the prefs for every later episode (sessionLanguage.ts).
     if (initial) {
       const p = get(prefs)
-      if (p?.audioLanguage) {
-        const v = s.versions.find((x) => x.audio_locale === p.audioLanguage)
+      const versions = s.versions
+      const audio = sessionAudio(pickedAudio, p?.audioLanguage, (l) => versions.some((x) => x.audio_locale === l))
+      if (audio) {
+        const v = versions.find((x) => x.audio_locale === audio)
         if (v && v.guid !== guid) return doLoad(v.guid, sub, atTime, true)
       }
-      if (p?.subtitleLanguage && s.hardSubs[p.subtitleLanguage]) sub = p.subtitleLanguage
+      const hardSubs = s.hardSubs
+      const profileSub = p?.subtitleLanguage && hardSubs[p.subtitleLanguage] ? p.subtitleLanguage : sub
+      sub = sessionSubtitle(pickedSub, (l) => !!hardSubs[l], profileSub)
     }
     curSub = sub
     // Fast-path Next Episode: when hosting with active LAN video viewers, start directly in live
@@ -482,13 +488,18 @@
     showOverlay() // presses inside the menu never armed the auto-hide; arm it now it's closed
     focusEl(menuOpener || 'pl-play')
   }
+  // Picked here, kept for the next episodes until the player closes (this page stays mounted across episodes).
+  let pickedAudio: string | null = null
+  let pickedSub: string | null = null
   async function chooseAudio(v: { guid: string; audio_locale: string }) {
+    pickedAudio = v.audio_locale
     if (v.guid === audioGuid) return closeMenu()
     menu = 'none'
     await doLoad(v.guid, curSub, video?.currentTime ?? 0, false)
     focusEl('pl-play')
   }
   async function chooseSub(loc: string) {
+    pickedSub = loc
     if (loc === curSub) return closeMenu()
     menu = 'none'
     await doLoad(audioGuid, loc, video?.currentTime ?? 0, false)

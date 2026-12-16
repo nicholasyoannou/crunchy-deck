@@ -9,6 +9,7 @@
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
+  import { sessionSubtitle } from '$lib/playback/sessionLanguage'
   import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
@@ -200,7 +201,10 @@
     }
   }
 
+  // Picked here, kept for the next episodes until the player closes (this page stays mounted across episodes).
+  let pickedSub: string | null = null
   function chooseSub(locale: string) {
+    pickedSub = locale
     applySubtitleTrack(locale)
     closeMenu()
   }
@@ -411,7 +415,8 @@
         p?.subtitleLanguage ||
         (found.audioLocale && !found.audioLocale.startsWith('en') ? p?.displayLanguage || 'en-US' : '')
       const hit = want ? subs.find((s) => s.locale === want) : null
-      curSub = hit ? hit.locale : 'off'
+      // What was picked in this player since it opened wins over the prefs (sessionLanguage.ts).
+      curSub = sessionSubtitle(pickedSub, (l) => subs.some((s) => s.locale === l), hit ? hit.locale : 'off')
     } else {
       curSub = 'off'
     }
