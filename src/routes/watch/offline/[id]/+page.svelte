@@ -8,6 +8,7 @@
   import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
   import {
     watchTogether,
     attachPlayer,
@@ -171,9 +172,15 @@
     if (!dur) return
     if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
-    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta))
+    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimMultiplier()))
     showOverlay()
     if (seekTimer) clearTimeout(seekTimer)
+    // While a skip trigger is held, wait for its release (onSkimEnd) rather than seeking mid-skim.
+    seekTimer = setTimeout(commitSeek, isSkimHeld() ? 1500 : 280)
+  }
+  function onSkimEnd() {
+    if (!scrubbing || !seekTimer) return
+    clearTimeout(seekTimer)
     seekTimer = setTimeout(commitSeek, 280)
   }
 
@@ -425,6 +432,7 @@
     window.addEventListener('cr:closemenu', onCloseMenu)
     window.addEventListener('cr:episode-step', onEpisodeStep)
     window.addEventListener('cr:command', showOverlay)
+    window.addEventListener('cr:skim-end', onSkimEnd)
     ready = true
     syncTimer = setInterval(() => {
       if (video && !video.paused) savePlayhead()
@@ -436,6 +444,7 @@
     window.removeEventListener('cr:closemenu', onCloseMenu)
     window.removeEventListener('cr:episode-step', onEpisodeStep)
     window.removeEventListener('cr:command', showOverlay)
+    window.removeEventListener('cr:skim-end', onSkimEnd)
     if (overlayTimer) clearTimeout(overlayTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)

@@ -6,6 +6,7 @@ import { dispatchCommand } from './commands'
 import { isTrailerOpen } from '$lib/ui/trailerOverlay'
 import { isThemePlayerOpen } from '$lib/ui/themePlayer'
 import { isWtIntroOpen } from '$lib/watchTogether/intro'
+import { startSkim, endSkim } from './skim'
 
 function createPadState(id: string) {
   return {
@@ -42,6 +43,7 @@ export function startGamepadPoller() {
       connected.add(pad.index)
       let state = states.get(pad.index)
       if (!state || state.id !== pad.id) {
+        if (state?.heldSkipBtn != null) endSkim()
         state = createPadState(pad.id)
         states.set(pad.index, state)
       }
@@ -65,6 +67,8 @@ export function startGamepadPoller() {
             }
             if (i === 3 && isThemePlayerOpen()) cmd = 'karaoke' // Y, whatever it's bound to elsewhere
             if (i === 3 && isWtIntroOpen()) cmd = 'skipIntro'
+            // Mark the hold before the first skip so the player waits for release instead of seeking mid-hold.
+            if ((cmd === 'next' || cmd === 'prev') && location.pathname.startsWith('/watch/')) startSkim(now())
             if (cmd) dispatch(cmd)
             const inTrailer = isTrailerOpen()
             if (isDirection(cmd)) {
@@ -94,6 +98,7 @@ export function startGamepadPoller() {
         } else if (!pressed && wasPressed && i === state.heldSkipBtn) {
           state.heldSkipBtn = null // released -> stop scrubbing
           skipRepeat.release()
+          endSkim()
         }
         prevButtons.set(i, pressed)
       })
@@ -115,8 +120,10 @@ export function startGamepadPoller() {
       }
     }
     // A disconnected pad must not leave held buttons or repeat timers behind.
-    for (const index of states.keys()) {
-      if (!connected.has(index)) states.delete(index)
+    for (const [index, state] of states) {
+      if (connected.has(index)) continue
+      if (state.heldSkipBtn !== null) endSkim()
+      states.delete(index)
     }
     raf = requestAnimationFrame(loop)
   }

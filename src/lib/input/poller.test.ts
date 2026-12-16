@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startGamepadPoller } from './poller'
 import { dispatchCommand } from './commands'
+import { isSkimHeld } from './skim'
 
 vi.mock('./commands', () => ({ dispatchCommand: vi.fn() }))
 
@@ -123,6 +124,27 @@ describe('per-controller input state', () => {
     const count = calls()
     tick(60)
     expect(dispatchCommand).toHaveBeenCalledTimes(count)
+  })
+  it('marks a held skip trigger in the player as a skim and ends it on release', () => {
+    history.replaceState({}, '', '/watch/test')
+    const ended = vi.fn()
+    window.addEventListener('cr:skim-end', ended)
+    press(pads[0]!, 7, true)
+    tick()
+    expect(isSkimHeld()).toBe(true)
+    press(pads[0]!, 7, false)
+    tick()
+    window.removeEventListener('cr:skim-end', ended)
+    expect(isSkimHeld()).toBe(false)
+    expect(ended).toHaveBeenCalledTimes(1)
+  })
+  it('ends a skim when the controller holding the trigger disconnects', () => {
+    history.replaceState({}, '', '/watch/test')
+    press(pads[0]!, 7, true)
+    tick()
+    pads[0] = null
+    tick()
+    expect(isSkimHeld()).toBe(false)
   })
   it('does not repeat navigation buttons when held outside playback', () => {
     press(pads[1]!, 7, true)

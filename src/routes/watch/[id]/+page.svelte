@@ -13,6 +13,7 @@
   import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { downloads } from '$lib/downloads/store'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
+  import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
   import {
     watchTogether,
     areAllPeersOnLan,
@@ -155,10 +156,16 @@
     if (!dur) return
     if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
-    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta))
+    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimMultiplier()))
     showOverlay()
     if (seekTimer) clearTimeout(seekTimer)
     // Give LAN live share a slightly wider coalesce window so rapid skips trigger one clean stream restart.
+    // While a skip trigger is held, wait for its release (onSkimEnd) rather than seeking mid-skim.
+    seekTimer = setTimeout(commitSeek, isSkimHeld() ? 1500 : lanLiveShare ? 380 : 280)
+  }
+  function onSkimEnd() {
+    if (!scrubbing || !seekTimer) return
+    clearTimeout(seekTimer)
     seekTimer = setTimeout(commitSeek, lanLiveShare ? 380 : 280)
   }
   function seekVideoTo(target: number) {
@@ -803,7 +810,9 @@
     window.addEventListener('cr:episode-step', onEpisodeStep)
     window.addEventListener('cr:player-series', onSeriesPage)
     window.addEventListener('cr:command', showOverlay)
+    window.addEventListener('cr:skim-end', onSkimEnd)
     return () => {
+      window.removeEventListener('cr:skim-end', onSkimEnd)
       window.removeEventListener('cr:command', showOverlay)
       window.removeEventListener('cr:player-series', onSeriesPage)
       window.removeEventListener('cr:seek', onSeekEvent)
