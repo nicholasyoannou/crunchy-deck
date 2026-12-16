@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, beforeNavigate } from '$app/navigation'
   import type { CrItem } from '$lib/api/types'
   import { mapItems } from '$lib/api/map'
   import { authGuard } from '$lib/api/guard'
@@ -19,13 +19,17 @@
   let cancelRestore: (() => void) | null = null
 
   function persistState() {
-    if (phase !== 'ready' || !scroller) return
+    if (phase !== 'ready' || !scroller?.isConnected) return
     savePageState<HistorySaved>(stateKey, {
       scrollTop: scroller.scrollTop,
       focusedId: lastFocusedId,
       data: { items }
     })
   }
+
+  beforeNavigate(() => {
+    persistState()
+  })
 
   function onFocusIn(e: FocusEvent) {
     const t = e.target as HTMLElement | null

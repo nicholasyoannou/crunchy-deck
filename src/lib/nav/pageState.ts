@@ -84,7 +84,7 @@ export function restorePageView(
         const sr = s.getBoundingClientRect()
         const tr = target.getBoundingClientRect()
         if (tr.bottom < sr.top || tr.top > sr.bottom) {
-          target.scrollIntoView({ block: 'center', behavior: 'instant' as ScrollBehavior })
+          target.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' as ScrollBehavior })
         }
       }
       return

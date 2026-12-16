@@ -37,7 +37,8 @@
   data-focusable
   data-focus-self
   title={item.title}
-  onclick={() => {
+  onclick={(e) => {
+    ;(e.currentTarget as HTMLElement).focus({ preventScroll: true })
     // An episode card (Continue watching, History) plays that episode, from where it was left.
     if (item.episodeId && !href) return goto(`/watch/${item.episodeId}${item.resumeAt ? `?t=${item.resumeAt}` : ''}`)
     setHint({ id: item.id, title: item.title, poster: item.poster ?? item.background, isPremium: !!item.isPremium })

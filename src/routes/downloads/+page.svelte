@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, beforeNavigate } from '$app/navigation'
   import { pageKey, readBackPageState, restorePageView, savePageState } from '$lib/nav/pageState'
   import ButtonGlyph from '$lib/ui/ButtonGlyph.svelte'
   import { openEpisodeOptions } from '$lib/ui/episodeOptions'
@@ -30,9 +30,13 @@
   let cancelRestore: (() => void) | null = null
 
   function persistState() {
-    if (phase !== 'ready' || !scroller) return
+    if (phase !== 'ready' || !scroller?.isConnected) return
     savePageState(stateKey, { scrollTop: scroller.scrollTop, focusedId: lastFocusedId })
   }
+
+  beforeNavigate(() => {
+    persistState()
+  })
 
   function onFocusIn(e: FocusEvent) {
     const t = e.target as HTMLElement | null

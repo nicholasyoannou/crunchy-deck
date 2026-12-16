@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, beforeNavigate } from '$app/navigation'
   import type { CrItem } from '$lib/api/types'
   import { mapItems } from '$lib/api/map'
   import { authGuard } from '$lib/api/guard'
@@ -28,13 +28,17 @@
   let inputEl: HTMLInputElement | undefined = $state()
 
   function persistState() {
-    if (!scroller || (phase !== 'ready' && !query.trim())) return
+    if (!scroller?.isConnected || (phase !== 'ready' && !query.trim())) return
     savePageState<SearchSaved>(stateKey, {
       scrollTop: scroller.scrollTop,
       focusedId: lastFocusedId,
       data: { query, items, phase: phase === 'ready' ? 'ready' : 'idle' }
     })
   }
+
+  beforeNavigate(() => {
+    persistState()
+  })
 
   function onFocusIn(e: FocusEvent) {
     const t = e.target as HTMLElement | null

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, beforeNavigate } from '$app/navigation'
   import { fade } from 'svelte/transition'
   import { pageKey, savePageState } from '$lib/nav/pageState'
 
@@ -33,13 +33,17 @@
   let lastFocusedId: string | null = null
 
   function persistState() {
-    if (!scroller || loading || !chips.length) return
+    if (!scroller?.isConnected || loading || !chips.length) return
     savePageState<{ chips: Chip[] }>(stateKey, {
       scrollTop: scroller.scrollTop,
       focusedId: lastFocusedId,
       data: { chips }
     })
   }
+
+  beforeNavigate(() => {
+    persistState()
+  })
 
   function onFocusIn(e: FocusEvent) {
     const t = e.target as HTMLElement | null

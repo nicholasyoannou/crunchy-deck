@@ -2,10 +2,12 @@
   import { onMount, onDestroy } from 'svelte'
   import { goto } from '$app/navigation'
   import type { CrBanner } from '$lib/api/types'
+  import { getHomeState, saveHomeState } from '$lib/api/homeStore'
 
   let { banners }: { banners: CrBanner[] } = $props()
 
-  let index = $state(0)
+  const savedHero = getHomeState()?.heroIndex ?? 0
+  let index = $state(savedHero)
   let paused = $state(false)
   let progress = $state(0) // 0..1, drives the active dot's orange fill
   let logoFailed = $state(new Set<number>())
@@ -25,8 +27,12 @@
     if (r.ok) details = { ...details, [id]: r.data }
   }
   $effect(() => {
+    if (banners.length && index >= banners.length) index = 0
     const b = banners[index]
-    if (b) fetchDetail(b.id)
+    if (b) {
+      saveHomeState({ heroIndex: index })
+      fetchDetail(b.id)
+    }
   })
   const active = $derived(banners[index] ? details[banners[index].id] : undefined)
   const titleCase = (str: string) => str.replace(/[-_]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())

@@ -80,7 +80,7 @@
   }
 
   function persistState(url: URL = $page.url) {
-    if (!scroller || !authed) return
+    if (!scroller?.isConnected || !authed) return
     savePageState<WatchlistSaved>(pageKey(url), {
       scrollTop: scroller.scrollTop,
       focusedId: lastFocusedId,

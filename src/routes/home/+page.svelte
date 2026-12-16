@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte'
-  import { goto } from '$app/navigation'
+  import { goto, beforeNavigate } from '$app/navigation'
   import type { CrBanner, CrRowDescriptor } from '$lib/api/types'
-  import { getHome, getHomeState, saveHomeState } from '$lib/api/homeStore'
+  import { getHome, getResolvedHome, getHomeState, saveHomeState } from '$lib/api/homeStore'
+  import { restorePageView } from '$lib/nav/pageState'
   import { authGuard } from '$lib/api/guard'
   import Row from '$lib/ui/Row.svelte'
   import HeroBanner from '$lib/ui/HeroBanner.svelte'
@@ -11,15 +12,26 @@
   const INITIAL_ROWS = 6
   const ROW_BATCH = 5
 
-  let phase: 'loading' | 'ready' | 'error' = $state('loading')
-  let banners: CrBanner[] = $state([])
-  let rows: CrRowDescriptor[] = $state([])
-  let visibleCount = $state(INITIAL_ROWS)
+  // When returning to /home from a series, initialize synchronously from the cached feed so the
+  // scroller and rows exist on frame 1 (no skeleton flash, no lost scroll/focus).
+  const initialFeed = getResolvedHome()
+  const initialSaved = initialFeed ? getHomeState() : null
+
+  let phase: 'loading' | 'ready' | 'error' = $state(initialFeed ? 'ready' : 'loading')
+  let banners: CrBanner[] = $state(initialFeed?.banners ?? [])
+  let rows: CrRowDescriptor[] = $state(initialFeed?.rows ?? [])
+  let visibleCount = $state(
+    initialFeed
+      ? Math.min(initialFeed.rows.length, Math.max(INITIAL_ROWS, initialSaved?.visibleCount ?? INITIAL_ROWS))
+      : INITIAL_ROWS
+  )
   let error = $state('')
   let scroller: HTMLElement | undefined = $state()
   let sentinel: HTMLElement | undefined = $state()
-  let lastFocusedId: string | null = null
-  let restoreTimer: ReturnType<typeof setTimeout> | null = null
+  let lastFocusedId: string | null = initialSaved?.focusedId ?? null
+  let mounted = true
+  let restoring = !!(initialSaved && (initialSaved.scrollTop > 0 || initialSaved.focusedId))
+  let cancelRestore: (() => void) | null = null
 
   const visibleRows = $derived(rows.slice(0, visibleCount))
   const hasMore = $derived(visibleCount < rows.length)
@@ -31,23 +43,36 @@
   }
 
   function persistState() {
-    if (phase !== 'ready' || !scroller) return
+    if (phase !== 'ready' || restoring || !scroller?.isConnected) return
+    const activeId = (document.activeElement as HTMLElement | null)?.id
+    const focusedId = activeId && activeId !== 'app-content' && scroller.contains(document.activeElement) ? activeId : lastFocusedId
     saveHomeState({
       scrollTop: scroller.scrollTop,
       visibleCount,
-      focusedId: lastFocusedId
+      focusedId
     })
   }
 
-  function restoreFocusTarget(id: string, attemptsLeft = 10) {
-    const el = document.getElementById(id)
-    if (el) {
-      el.focus({ preventScroll: true })
-      return
-    }
-    if (attemptsLeft > 0) {
-      restoreTimer = setTimeout(() => restoreFocusTarget(id, attemptsLeft - 1), 40)
-    }
+  // Save BEFORE Svelte unmounts the DOM (in onDestroy `scroller` can already be detached with scrollTop === 0).
+  beforeNavigate(() => {
+    restoring = false
+    persistState()
+  })
+
+  function runRestore(saved: { scrollTop: number; focusedId: string | null }) {
+    restoring = true
+    cancelRestore?.()
+    cancelRestore = restorePageView(
+      () => scroller,
+      saved,
+      () => mounted
+    )
+    // Release the restoring guard after the 2-frame scroll+focus restore settles.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        restoring = false
+      })
+    )
   }
 
   onMount(async () => {
@@ -56,12 +81,26 @@
       error = 'Preload bridge unavailable (window.cr missing).'
       return
     }
+    if (initialFeed) {
+      if (initialSaved && (initialSaved.scrollTop > 0 || initialSaved.focusedId)) {
+        await tick()
+        if (!mounted) return
+        runRestore(initialSaved)
+      }
+      // Verify auth silently without flashing a loading skeleton over the restored page.
+      void window.cr.auth.status().then((s) => {
+        if (mounted && (!s.ok || !s.data.authenticated)) goto('/login')
+      })
+      return
+    }
     const s = await window.cr.auth.status()
+    if (!mounted) return
     if (!s.ok || !s.data.authenticated) {
       goto('/login')
       return
     }
     const r = await getHome() // shell only — usually resolved from the splash prefetch
+    if (!mounted) return
     if (!r.ok) {
       if (authGuard(r)) return
       phase = 'error'
@@ -77,20 +116,16 @@
 
     if (saved && (saved.scrollTop > 0 || saved.focusedId)) {
       await tick()
-      if (scroller && saved.scrollTop > 0) scroller.scrollTop = saved.scrollTop
-      if (saved.focusedId) {
-        requestAnimationFrame(() => {
-          if (scroller && saved.scrollTop > 0) scroller.scrollTop = saved.scrollTop
-          restoreFocusTarget(saved.focusedId!)
-        })
-      }
+      if (!mounted) return
+      runRestore(saved)
     }
     // Fresh launch (no saved state): leave focus on nothing so the hero carousel auto-advances.
     // The first D-pad press resolves by intent (commands.ts homeIntent).
   })
 
   onDestroy(() => {
-    if (restoreTimer) clearTimeout(restoreTimer)
+    mounted = false
+    cancelRestore?.()
     persistState()
   })
 
