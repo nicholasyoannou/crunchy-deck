@@ -478,6 +478,7 @@
   }
   function closeMenu() {
     menu = 'none'
+    showOverlay() // presses inside the menu never armed the auto-hide; arm it now it's closed
     focusEl(menuOpener || 'pl-play')
   }
   async function chooseAudio(v: { guid: string; audio_locale: string }) {
