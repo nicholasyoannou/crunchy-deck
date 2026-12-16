@@ -65,6 +65,7 @@ export class LiveMsePlayer {
   private lastOpts: LiveMseStartOpts | null = null
   private _active = false
   private _pending = false
+  private pendingReady: Promise<boolean> | null = null
   private desiredAutoplay = true
   private _duration = 0
 
@@ -77,12 +78,18 @@ export class LiveMsePlayer {
     return this._active || this._pending
   }
 
+  /** Resolves once an in-flight start/seek completes (true if descriptor is ready, false otherwise). */
+  async waitPending(): Promise<boolean> {
+    if (this.pendingReady) return this.pendingReady
+    return !!this.currentDescriptor
+  }
+
   get duration(): number {
     return this._duration
   }
 
   get currentDescriptor(): LiveMseSessionDescriptor | null {
-    if (!this._active || !this.sessionId || !this.lanToken || !this.lanStreamKey) return null
+    if ((!this._active && !this._pending) || !this.sessionId || !this.lanToken || !this.lanStreamKey) return null
     return {
       sessionId: this.sessionId,
       lanToken: this.lanToken,
@@ -109,6 +116,18 @@ export class LiveMsePlayer {
     this.desiredAutoplay = opts.autoplay !== false
     this.video = video
     this.lastOpts = { ...opts }
+
+    let resolvePending!: (ok: boolean) => void
+    const pendingGate = new Promise<boolean>((resolve) => {
+      resolvePending = resolve
+    })
+    this.pendingReady = pendingGate
+    let pendingSettled = false
+    const settlePending = (ok: boolean) => {
+      if (pendingSettled) return
+      pendingSettled = true
+      resolvePending(ok)
+    }
 
     try {
       if (!window.cr?.watchTogether?.liveStart) {
@@ -151,6 +170,8 @@ export class LiveMsePlayer {
         durationSecs: info.durationSecs
       }
 
+      // Descriptor is now populated; unblock any waiters before MSE attach finishes.
+      settlePending(true)
       // Notify LAN guests as soon as the session is live so they connect in parallel with the host's first frame!
       opts.onSessionStarted?.(descriptor)
 
@@ -169,6 +190,10 @@ export class LiveMsePlayer {
 
       return descriptor
     } finally {
+      settlePending(false)
+      if (this.pendingReady === pendingGate) {
+        this.pendingReady = null
+      }
       if (myEpoch === this.epoch) {
         this._pending = false
       }

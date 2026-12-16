@@ -9,11 +9,7 @@
     leaveParty,
     requestLanVideoStream,
     sendRemoteControl,
-    switchGuestToSyncMode,
-    setRoomAudioSync,
-    nudgeRoomAudioOffset,
-    nudgeLanSyncOffset,
-    resetLanSyncOffset
+    switchGuestToSyncMode
   } from '$lib/watchTogether/session'
   import { LiveMsePlayer } from '$lib/watchTogether/liveMse'
 
@@ -50,6 +46,7 @@
   let lastPbSeq = -1
   let lastPbPlaying = false
   let syncDiagLogged = false
+  let lastSyncDiagAt = 0
 
   function startGuestFrameTracker(v: HTMLVideoElement) {
     if (typeof (v as any).requestVideoFrameCallback !== 'function') return
@@ -248,6 +245,13 @@
       if (!pb?.playing) driftHistory = []
     }
     setGuestPlaybackRate(video, rate)
+    if (pb?.playing && !video.paused && now - lastSyncDiagAt >= 10_000) {
+      lastSyncDiagAt = now
+      const stats = getClockSyncStats()
+      window.cr?.log(
+        `[wt] LAN sync diag drift=${Math.round(action.driftSec * 1000)}ms rate=${rate.toFixed(3)} off=${stats.offsetMs}ms rtt=${stats.rttMs}ms outLat=${stats.outputLatencyMs}ms`
+      )
+    }
     if (action.play === true && video.paused) {
       guestFrame = null
       void video.play().catch(() => {})
@@ -277,7 +281,7 @@
       }
       return
     }
-    const key = `${ls.kind}:${ls.sessionId}:${ls.url}`
+    const key = `${ls.kind}:${ls.episodeId}:${ls.sessionId}`
     if (key === attachedStreamKey) return
     attachedStreamKey = key
     lanMediaReady = false
@@ -724,74 +728,6 @@
             onclick={toggleMute}
             class="rounded-lg bg-white/10 px-3 py-2 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
           >{localMuted ? 'Unmute Here' : 'Mute Here'}</button>
-          {#if isDirectHttp}
-            <div class="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1">
-              <button
-                id="wt-stream-lan-sync-reset"
-                data-focusable
-                data-focus-self
-                onclick={() => {
-                  showOverlay()
-                  resetLanSyncOffset()
-                }}
-                class="rounded px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
-                title="Click to reset fine sync offset"
-              >Sync: {$watchTogether.lanSyncOffsetMs >= 0 ? '+' : ''}{$watchTogether.lanSyncOffsetMs}ms</button>
-              <button
-                id="wt-stream-lan-sync-minus"
-                data-focusable
-                data-focus-self
-                onclick={() => {
-                  showOverlay()
-                  nudgeLanSyncOffset(-10)
-                }}
-                class="rounded bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
-              >-10ms</button>
-              <button
-                id="wt-stream-lan-sync-plus"
-                data-focusable
-                data-focus-self
-                onclick={() => {
-                  showOverlay()
-                  nudgeLanSyncOffset(10)
-                }}
-                class="rounded bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
-              >+10ms</button>
-            </div>
-          {:else}
-            <div class="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1">
-              <button
-                id="wt-stream-sync-toggle"
-                data-focusable
-                data-focus-self
-                onclick={() => {
-                  showOverlay()
-                  setRoomAudioSync(!$watchTogether.roomAudioSync)
-                }}
-                class="rounded px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
-              >Echo Sync: {$watchTogether.roomAudioSync ? `${$watchTogether.appliedHostAudioDelayMs}ms` : 'Off'}</button>
-              <button
-                id="wt-stream-sync-minus"
-                data-focusable
-                data-focus-self
-                onclick={() => {
-                  showOverlay()
-                  nudgeRoomAudioOffset(-10)
-                }}
-                class="rounded bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
-              >-10ms</button>
-              <button
-                id="wt-stream-sync-plus"
-                data-focusable
-                data-focus-self
-                onclick={() => {
-                  showOverlay()
-                  nudgeRoomAudioOffset(10)
-                }}
-                class="rounded bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
-              >+10ms</button>
-            </div>
-          {/if}
           <span class="text-xs {locked ? 'font-semibold text-amber-300/90' : 'text-white/50'}">
             {locked ? 'Host-only controls' : 'Anyone can control'}
           </span>

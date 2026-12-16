@@ -114,6 +114,8 @@ export interface PlayerAdapter {
   prepareVideoShare?: () => Promise<boolean>
   /** Optional hook returning the active single-encode LAN HTTP stream descriptor (preferred over WebRTC for 1–N guests). */
   getLanStream?: () => LanStreamDescriptor | null
+  /** True while the host is already using or opening a single-encode LAN HTTP stream (prevents WebRTC canvas fallback). */
+  isLanHttpPending?: () => boolean
   /** Optional hook called when the last LAN screen-share guest disconnects. */
   releaseVideoShare?: () => void
   /** Optional hook reporting an in-flight seek so broadcasts never emit stale pre-seek/0s positions. */
@@ -228,6 +230,8 @@ const hostVideoPcs = new Map<string, RTCPeerConnection>()
 const hostPcDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const hostOfferingPeers = new Set<string>()
 const peerEcdhPubs = new Map<string, string>()
+const peerLastLanGrant = new Map<string, { sessionId: string; at: number }>()
+let inFlightLanGrantKey = ''
 let guestEcdhKeyPair: LanEcdhKeyPair | null = null
 let guestEcdhPromise: Promise<LanEcdhKeyPair> | null = null
 const peerAudioLatencies = new Map<string, number>()
@@ -432,6 +436,7 @@ function removePeer(peerId: string) {
   peerAudioLatencyHistory.delete(peerId)
   hostOfferingPeers.delete(peerId)
   peerEcdhPubs.delete(peerId)
+  peerLastLanGrant.delete(peerId)
   applyHostLocalAudioDelay(true)
   const all = get(watchTogether).peers
   const prev = all.find((p) => p.peerId === peerId)
@@ -625,27 +630,14 @@ function trackHostVideoFrames(video: HTMLVideoElement | null) {
 }
 
 let cachedOutputLatencyMs: number | null = null
-/** Estimates local audio+compositor presentation delay in ms so low-latency Windows PCs and
- *  Steam Deck (PipeWire + gamescope) align their actual glass/speaker output rather than raw PTS. */
+/** Estimates downstream display compositor latency beyond Chromium's own A/V-synced presentation
+ *  time. Chromium `<video>` already compensates for OS audio output latency (PipeWire/WASAPI) in
+ *  `currentTime` and `requestVideoFrameCallback`, so we must NOT add `AudioContext.outputLatency`
+ *  again (which double-counts and pushes low-latency guests behind a Steam Deck host). */
 export function getLocalOutputLatencyMs(): number {
   if (cachedOutputLatencyMs !== null) return cachedOutputLatencyMs
-  let ms = 0
-  try {
-    if (typeof AudioContext !== 'undefined') {
-      const ctx = new AudioContext()
-      const base = Number.isFinite(ctx.baseLatency) ? ctx.baseLatency : 0
-      const out = Number.isFinite((ctx as any).outputLatency) ? Number((ctx as any).outputLatency) : 0
-      ms = Math.round((base + out) * 1000)
-      void ctx.close().catch(() => {})
-    }
-  } catch {
-    ms = 0
-  }
-  // SteamOS Gaming Mode runs XWayland inside gamescope's triple-buffered compositor (~2 frames) + PipeWire.
-  if (typeof window !== 'undefined' && window.cr?.steam) {
-    ms = Math.max(ms, 40) + 32
-  }
-  cachedOutputLatencyMs = Math.max(0, Math.min(250, ms))
+  // SteamOS Gaming Mode runs XWayland through gamescope's downstream compositor (~1 frame).
+  cachedOutputLatencyMs = typeof window !== 'undefined' && window.cr?.steam ? 16 : 0
   return cachedOutputLatencyMs
 }
 
@@ -1285,8 +1277,12 @@ async function startHostVideoStreamForPeer(peerId: string, forceRestart = false)
   // Host is currently between episodes (browsing another series or loading the next episode):
   // keep the peer marked as watchingStream so attachPlayer() immediately pushes the new episode
   // once it loads, instead of falsely telling the guest video sharing is unavailable.
-  if (!activeAdapter) return false
+  if (!activeAdapter) {
+    window.cr?.log(`[wt] startHostVideoStreamForPeer(${peerId}) deferred: no active player`)
+    return false
+  }
   if (!activeAdapter.canShareVideo) {
+    window.cr?.log(`[wt] startHostVideoStreamForPeer(${peerId}) refused: canShareVideo=false`)
     sendLan(peerId, { t: 'rtc-unavailable', reason: 'Host cannot share video for this episode right now.' })
     return false
   }
@@ -1336,11 +1332,18 @@ async function sendLanStreamDescriptor(
     return 0
   }
   let sent = 0
+  const now = Date.now()
   for (const pid of targets) {
     const pub = peerEcdhPubs.get(pid)
     if (!pub) continue
+    const prevGrant = peerLastLanGrant.get(pid)
+    if (prevGrant && prevGrant.sessionId === desc.sessionId && now - prevGrant.at < 1500) {
+      sent++
+      continue
+    }
     try {
       const sealed = await sealLanStreamGrant(pub, { lanToken: desc.lanToken, wrappedStreamKey })
+      peerLastLanGrant.set(pid, { sessionId: desc.sessionId, at: Date.now() })
       sendLan(pid, {
         t: 'lan-stream',
         kind: desc.kind,
@@ -1436,6 +1439,12 @@ async function startHostVideoStreamForPeerInner(peerId: string): Promise<boolean
     sendLan(peerId, { t: 'rtc-unavailable', reason: 'Host could not verify media helper for local Wi-Fi video share.' })
     return false
   }
+  if (!lanDesc && activeAdapter?.isLanHttpPending?.() && peerEcdhPubs.has(peerId)) {
+    // Live MSE session is mid-start or mid-seek; do NOT fall back to WebRTC canvas capture —
+    // `onSessionStarted` -> `notifyHostLanStream` will push the encrypted HTTP grant as soon as it opens.
+    window.cr?.log(`[wt] deferring peer ${peerId} stream grant while LAN HTTP live MSE is opening`)
+    return true
+  }
 
   const video = activeAdapter?.getVideo()
   if (!video) {
@@ -1470,8 +1479,6 @@ async function startHostVideoStreamForPeerInner(peerId: string): Promise<boolean
   }
   peerAudioLatencies.delete(peerId)
   peerAudioLatencyHistory.delete(peerId)
-  hostOfferingPeers.delete(peerId)
-  peerEcdhPubs.delete(peerId)
   applyHostLocalAudioDelay(true)
 
   // Strictly empty iceServers -> LAN host candidates only (never traverses WAN/internet).
@@ -1649,7 +1656,7 @@ async function handleGuestRtcOffer(sdp: string) {
     )
     if (!publishedStream) {
       publishedStream = true
-      watchTogether.update((s) => ({ ...s, mode: 'lan-video', remoteStream, error: null }))
+      watchTogether.update((s) => ({ ...s, mode: 'lan-video', lanStream: null, remoteStream, error: null }))
     }
   }
   pc.onicecandidate = (e) => {
@@ -1840,7 +1847,7 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
         transport,
         rttMs: null,
         buffering: false,
-        watchingStream: false
+        watchingStream: transport === 'lan' && s.mode === 'lan-video'
       })
       if (!sameClientReconnect) {
         showToast(`${msg.name || 'Viewer'} joined`)
@@ -1865,6 +1872,17 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
       if (transport === 'lan') sendLan(peerId, reply)
       else sendP2p(peerId, reply)
       pushHostState(true, { peerId, transport })
+      if (s.mode === 'lan-video') {
+        if (transport !== 'lan') {
+          void setHostLanVideoMode(false)
+          showToast('Online viewer joined — switched back to Sync mode')
+        } else {
+          sendLan(peerId, { t: 'mode', mode: 'lan-video' })
+          if (activeAdapter?.canShareVideo) {
+            void startHostVideoStreamForPeer(peerId)
+          }
+        }
+      }
     } else if (msg.isHost) {
       const wasGated = guestLanGated
       guestLanGated = false
@@ -2044,6 +2062,7 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
     }
     if (msg.t === 'lan-stream' && s.role === 'guest') {
       if (msg.kind === 'none') {
+        inFlightLanGrantKey = ''
         watchTogether.update((st) => ({
           ...st,
           lanStream: null,
@@ -2057,10 +2076,17 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
       const target = lastLanTarget
       if (!target || !isPrivateLanHost(target.ip) || !msg.sealed || !guestEcdhKeyPair) return
       const curStream = get(watchTogether).lanStream
-      if (curStream && curStream.sessionId === msg.sessionId && curStream.episodeId === msg.episodeId) return
+      const grantKey = `${msg.sessionId}|${msg.episodeId}`
+      if (
+        (curStream && curStream.sessionId === msg.sessionId && curStream.episodeId === msg.episodeId) ||
+        inFlightLanGrantKey === grantKey
+      ) {
+        return
+      }
+      inFlightLanGrantKey = grantKey
       const sealed = msg.sealed
       const kp = guestEcdhKeyPair
-      const grantContext = `${msg.sessionId}|${msg.episodeId}`
+      const grantContext = grantKey
       const unwrapWithHelper = async (wrapped: string): Promise<Uint8Array<ArrayBuffer>> => {
         const res = await window.cr?.watchTogether?.unwrapStreamKey?.(wrapped, grantContext)
         if (!res?.ok || !res.data?.keyB64) {
@@ -2073,8 +2099,16 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
       }
       void openLanStreamGrant(kp.privateKey, sealed, unwrapWithHelper)
         .then(({ lanToken, streamKey }) => {
+          if (inFlightLanGrantKey === grantKey) inFlightLanGrantKey = ''
           const latest = get(watchTogether)
           if (!latest.active || latest.role !== 'guest') return
+          if (
+            latest.lanStream &&
+            latest.lanStream.sessionId === msg.sessionId &&
+            latest.lanStream.episodeId === msg.episodeId
+          ) {
+            return
+          }
           const url = `http://${target.ip}:${target.port}/stream/${encodeURIComponent(lanToken)}/${kind}/${encodeURIComponent(msg.sessionId)}`
           stopGuestLatencyReporter()
           if (guestVideoPc) {
@@ -2104,6 +2138,7 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
           goToGuestPlayer('/watch-together/stream')
         })
         .catch((err) => {
+          if (inFlightLanGrantKey === grantKey) inFlightLanGrantKey = ''
           window.cr?.log(`[wt] failed to open sealed LAN stream grant: ${String(err)}`)
         })
       return
@@ -2136,15 +2171,7 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
       return
     }
     if (msg.t === 'rtc-request' && s.role === 'host') {
-      // Peers auto-admitted while the room was Open cannot trigger video sharing silently (even
-      // after the 10-minute Open window expires back to Ask to join) unless Stream over Wi-Fi is on.
-      const peer = s.peers.find((p) => p.peerId === peerId)
-      const autoAdmittedOpen = peer?.admittedVia === 'open' || (!peer?.admittedVia && s.roomSecurity === 'open')
-      if (autoAdmittedOpen && !s.proximity && s.mode !== 'lan-video') {
-        const peerName = peer?.name || 'A viewer'
-        showToast(`${peerName} requested Wi-Fi video — enable Stream over Wi-Fi in Room settings to allow`)
-        return
-      }
+      window.cr?.log(`[wt] host accepted rtc-request from ${peerId} (hasAdapter=${!!activeAdapter} canShare=${!!activeAdapter?.canShareVideo})`)
       watchTogether.update((st) => ({
         ...st,
         peers: st.peers.map((p) => (p.peerId === peerId ? { ...p, watchingStream: true } : p))
@@ -3195,12 +3222,12 @@ export async function setHostLanVideoMode(enabled: boolean): Promise<boolean> {
     return true
   }
 
-  if (!areAllPeersOnLan(s)) {
+  if (!s.lanConnected || s.peers.some((p) => p.transport !== 'lan')) {
     showToast('All viewers must be on the same Wi-Fi to stream video')
     return false
   }
-  if (!activeAdapter?.canShareVideo) {
-    showToast('Play an episode first to stream video over Wi-Fi')
+  if (activeAdapter && !activeAdapter.canShareVideo) {
+    showToast('Video sharing is unavailable for this episode')
     return false
   }
 
@@ -3210,7 +3237,8 @@ export async function setHostLanVideoMode(enabled: boolean): Promise<boolean> {
     return false
   }
 
-  if (activeAdapter.prepareVideoShare) {
+  const hasLanPeer = s.peers.some((p) => p.transport === 'lan')
+  if (activeAdapter?.prepareVideoShare && hasLanPeer) {
     if (!prepareSharePromise) {
       showToast('Starting local Wi-Fi video stream…')
       prepareSharePromise = activeAdapter
@@ -3232,7 +3260,7 @@ export async function setHostLanVideoMode(enabled: boolean): Promise<boolean> {
 
   // Re-verify no internet peer joined while we were warming up the live helper.
   const latest = get(watchTogether)
-  if (!areAllPeersOnLan(latest)) {
+  if (!latest.lanConnected || latest.peers.some((p) => p.transport !== 'lan')) {
     stopHostCapture()
     showToast('All viewers must be on the same Wi-Fi to stream video')
     return false
@@ -3243,14 +3271,16 @@ export async function setHostLanVideoMode(enabled: boolean): Promise<boolean> {
     mode: 'lan-video',
     peers: st.peers.map((p) => (p.transport === 'lan' ? { ...p, watchingStream: true } : p))
   }))
-  sendLan(null, { t: 'mode', mode: 'lan-video' })
+  if (latest.peers.some((p) => p.transport === 'lan')) {
+    sendLan(null, { t: 'mode', mode: 'lan-video' })
+  }
   // Push per-peer sealed LAN HTTP stream grants immediately alongside the mode switch to skip an extra round-trip.
   const lanDesc = activeAdapter?.getLanStream?.() ?? null
   if (lanDesc && latest.lanHost?.port && activeAdapter) {
     const sent = await sendLanStreamDescriptor(null, activeAdapter.episodeId, lanDesc)
     if (sent > 0) pushHostState(true)
   }
-  showToast('Streaming video over local Wi-Fi')
+  showToast(activeAdapter ? 'Streaming video over local Wi-Fi' : 'Stream over Wi-Fi on — pick an episode to start')
   return true
 }
 
@@ -3378,10 +3408,10 @@ export function attachPlayer(adapter: PlayerAdapter): () => void {
   const s = get(watchTogether)
   if (s.active && s.role === 'host') {
     pushHostState(true)
-    // If any LAN guests were already waiting for a video stream, re-offer now that the new video is attached.
+    // If any LAN guests were already waiting for a video stream (or Stream over Wi-Fi is on), re-offer now.
     if (adapter.canShareVideo) {
       for (const peer of s.peers) {
-        if (peer.transport === 'lan' && peer.watchingStream) {
+        if (peer.transport === 'lan' && (peer.watchingStream || s.mode === 'lan-video')) {
           void startHostVideoStreamForPeer(peer.peerId, true)
         }
       }
@@ -3536,6 +3566,8 @@ export async function leaveParty(notifyPeers = true): Promise<void> {
   hostVideoPcs.clear()
   hostOfferingPeers.clear()
   peerEcdhPubs.clear()
+  peerLastLanGrant.clear()
+  inFlightLanGrantKey = ''
   guestEcdhKeyPair = null
   guestEcdhPromise = null
   peerAudioLatencies.clear()

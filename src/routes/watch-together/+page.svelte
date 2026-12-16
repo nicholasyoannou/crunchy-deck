@@ -6,7 +6,6 @@
   import { page } from '$app/stores'
   import {
     watchTogether,
-    areAllPeersOnLan,
     findNearbyLanRoomByCode,
     hostParty,
     joinLanParty,
@@ -37,7 +36,6 @@
   const introOpen = $derived($wtIntro.open)
   const isHost = $derived($watchTogether.role === 'host')
   const pb = $derived($watchTogether.playback)
-  const allOnLan = $derived(areAllPeersOnLan($watchTogether))
   let codeInput = $state('')
   let startingHost = $state(false)
   let confirmOfflineSwitch = $state(false)
@@ -47,7 +45,10 @@
   const streamOn = $derived($watchTogether.mode === 'lan-video')
   const cacheAvailable = $derived($downloads.available)
   const setupDue = $derived(needsMediaSetup($downloads))
-  const streamAvailable = $derived(streamOn || (cacheAvailable && !setupDue && allOnLan && !!pb?.videoShareAvailable))
+  const hasOnlinePeer = $derived($watchTogether.peers.some((p) => p.transport !== 'lan'))
+  const streamAvailable = $derived(
+    streamOn || (cacheAvailable && !setupDue && $watchTogether.lanConnected && !hasOnlinePeer)
+  )
   function openSettings() {
     settingsOpen = true
     void refreshDownloads()
@@ -570,7 +571,9 @@
                   : 'Set up to share your screen with friends on Wi-Fi'
                 : streamAvailable
                   ? 'Everyone nearby watches your screen instead of their own account'
-                  : 'Play an episode with everyone on your Wi-Fi to use this',
+                  : hasOnlinePeer
+                    ? 'Only available when everyone is on your Wi-Fi'
+                    : 'Connect to Wi-Fi to share your screen with friends nearby',
             setupDue && !streamOn ? null : streamOn,
             () => {
               if (setupDue && !streamOn) {

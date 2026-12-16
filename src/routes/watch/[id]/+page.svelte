@@ -386,10 +386,12 @@
     // Fast-path Next Episode: when hosting with active LAN video viewers, start directly in live
     // MSE instead of loading Shaka EME first and immediately tearing it back down.
     const wt = get(watchTogether)
+    const hasLanPeer = wt.peers.some((p) => p.transport === 'lan')
     const directLanLive =
       initial &&
       wt.active &&
       wt.role === 'host' &&
+      hasLanPeer &&
       (wt.mode === 'lan-video' || wt.peers.some((p) => p.transport === 'lan' && p.watchingStream)) &&
       !!get(downloads).available &&
       !!window.cr?.watchTogether?.liveStart
@@ -849,12 +851,17 @@
       canShareVideo: canShare,
       prepareVideoShare: canShare
         ? async () => {
-            if (lanLiveShare && liveMse.busy) return true
+            if (lanLiveShare && liveMse.currentDescriptor) return true
+            if (liveMse.busy) {
+              const ok = await liveMse.waitPending()
+              if (ok && liveMse.currentDescriptor) return true
+            }
             const liveT = video && Number.isFinite(video.currentTime) && video.currentTime > 0.5 ? video.currentTime : 0
             const at = liveT > 0 ? liveT : cur
             return enterLanLiveShare(audioGuid || epId, curSub, at, !video?.paused)
           }
         : undefined,
+      isLanHttpPending: () => liveMse.busy || lanLiveShare,
       getLanStream: () => {
         const desc = liveMse.currentDescriptor
         return desc ? { kind: 'live', ...desc } : null
