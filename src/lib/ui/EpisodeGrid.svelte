@@ -9,12 +9,16 @@
     episodes,
     loading,
     onplay,
-    onoptions
+    onoptions,
+    emptyTitle = 'No episodes available',
+    emptyDetail = "This series doesn't have any episodes available to watch yet."
   }: {
     episodes: CrEpisode[]
     loading: boolean
     onplay: (epId: string, t?: number) => void
     onoptions?: (ep: CrEpisode, focusId: string) => void
+    emptyTitle?: string
+    emptyDetail?: string
   } = $props()
 
   function handleEpisodeOptions(e: Event, ep: CrEpisode, focusId: string) {
@@ -43,6 +47,11 @@
     {#each Array(8) as _e}
       <div class="shimmer aspect-video rounded-card"></div>
     {/each}
+  </div>
+{:else if episodes.length === 0}
+  <div in:fade={{ duration: 200 }} class="rounded-card bg-surface-1/80 px-6 py-8 ring-1 ring-white/5">
+    <p class="text-base font-bold text-white/85">{emptyTitle}</p>
+    <p class="mt-1 max-w-xl text-sm text-white/50">{emptyDetail}</p>
   </div>
 {:else}
   <div in:fade={{ duration: 200 }} class="grid grid-cols-2 gap-x-5 gap-y-7 md:grid-cols-3 xl:grid-cols-4">

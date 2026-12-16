@@ -54,6 +54,7 @@
     const res = checkContentRestriction(info.maturityRating, $prefs.extendedMaturityRating, $prefs.matureContent, $prefs.country)
     return res.restricted ? res : null
   })
+  const playable = $derived(epsLoading || episodes.length > 0 || !!(upNext && !upNext.fullyWatched))
 
   // ?downloaded (Downloads › a series): only what is saved on the device, so the page works offline.
   const downloadedView = $page.url.searchParams.has('downloaded')
@@ -235,9 +236,19 @@
       error = res.error
       return
     }
-    info = mapSeriesInfo(res.data.series)
+    const mappedInfo = mapSeriesInfo(res.data.series)
+    if (!mappedInfo) {
+      phase = 'error'
+      error = 'This series is not available.'
+      return
+    }
+    info = mappedInfo
     seasons = mapSeasons(res.data.seasons)
     upNext = res.data.upNext
+    if (!seasons.length) {
+      episodes = []
+      epsLoading = false
+    }
     phase = 'ready'
     // Focus the hero as soon as it renders so the first D-pad press works while episodes still load.
     focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
@@ -252,7 +263,7 @@
       if (ep >= 0) {
         focusIfIdle(() => document.getElementById(`ep-${ep}`), 'hero-play')
       } else {
-        focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+        focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'), playable ? undefined : 'hero-play')
       }
     }
   }
@@ -267,7 +278,7 @@
   </div>
 {:else}
   <div class="h-screen overflow-y-auto" style="scroll-padding-top:1.5rem">
-    <SeriesHero {hint} {info} {upNext} onplay={playMain}
+    <SeriesHero {hint} {info} {upNext} {playable} onplay={playMain}
       {inWatchlist}
       restricted={restriction}
       ontoggle={downloadedView ? undefined : toggleWatchlist}
@@ -282,8 +293,8 @@
               id={`season-${i}`}
               data-focusable
               data-focus-self
-              data-up="#hero-play"
-              data-down="#ep-0"
+              data-up={playable ? '#hero-play' : undefined}
+              data-down={episodes.length ? '#ep-0' : undefined}
               data-left={i > 0 ? `#season-${i - 1}` : undefined}
               data-right={i < seasons.length - 1 ? `#season-${i + 1}` : undefined}
               onclick={() => selectSeason(i)}
@@ -296,7 +307,16 @@
         </div>
       {/if}
 
-      <EpisodeGrid {episodes} loading={epsLoading} onplay={play} onoptions={openOptions} />
+      <EpisodeGrid
+        {episodes}
+        loading={epsLoading}
+        onplay={play}
+        onoptions={openOptions}
+        emptyTitle={seasons.length > 1 ? 'No episodes in this season' : 'No episodes available'}
+        emptyDetail={info?.availabilityNotes ?? (seasons.length > 1
+          ? "This season doesn't have any episodes available to watch yet."
+          : "This series doesn't have any episodes available to watch yet.")}
+      />
     </div>
   </div>
 {/if}
