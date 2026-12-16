@@ -537,6 +537,43 @@ describe('the download queue', () => {
     expect(saved).toEqual([])
   })
 
+  it('saves seek-preview BIF thumbnails alongside downloads, migrates them, and deletes them on removal or failure', async () => {
+    const program = new FakeProgram()
+    program.status = { ...program.status, module: { ...program.status.module, consented: true, installed: '4.10.2710.0' } }
+    const deleted: string[] = []
+    const moved: [string, string][] = []
+    const h = harness(program, {
+      vaultKeyHex: 'cd'.repeat(32),
+      saveSeekThumbnails: async (outPath) => outPath.replace(/\.cdv$/i, '.bif.cdv-bif'),
+      deleteFile: (p) => deleted.push(p),
+      moveFile: async (src, dest) => {
+        moved.push([src, dest])
+      }
+    })
+    const id = h.queue.start('ep-1')
+    await until(() => finished(h.queue.snapshotSync().items), 'the download with BIF to finish')
+    const item = h.queue.snapshotSync().items[0]
+    expect(item.bifFile).toBe(path.join('out', 'downloads', '.crunchy-cache', `${id}.bif.cdv-bif`))
+    expect(h.queue.bifFileFor(id)).toBe(item.bifFile)
+
+    await h.queue.migrateDir(path.join('sd', 'CrunchyDeck'))
+    const movedBif = path.join('sd', 'CrunchyDeck', '.crunchy-cache', `${id}.bif.cdv-bif`)
+    expect(moved).toContainEqual([item.bifFile, movedBif])
+    expect(h.queue.bifFileFor(id)).toBe(movedBif)
+
+    h.queue.remove(id, true)
+    expect(deleted).toContain(movedBif)
+
+    // Failed download cleans up any BIF file that already finished saving in parallel
+    program.script = (child) => {
+      child.event({ event: 'failed', code: 'network', message: 'boom' })
+      child.close(1)
+    }
+    const id2 = h.queue.start('ep-2')
+    await until(() => finished(h.queue.snapshotSync().items), 'the failing download to finish')
+    expect(deleted).toContain(path.join('out', 'downloads', '.crunchy-cache', `${id2}.bif.cdv-bif`))
+  })
+
   it('rounds default download quality up from display height (800p Steam Deck -> 1080p)', () => {
     expect(defaultMaxHeightForScreen(360)).toBe(360)
     expect(defaultMaxHeightForScreen(480)).toBe(480)

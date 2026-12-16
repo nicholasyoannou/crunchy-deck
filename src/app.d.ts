@@ -182,6 +182,8 @@ interface CrBridge {
     clearAll(): Promise<CrResult<number>>
     setPlayhead(id: string, playhead: number): Promise<CrResult<void>>
     mediaUrl(id: string): Promise<CrResult<string>>
+    /** Saved BIF seek-preview thumbnails for a downloaded episode; null when none were saved. */
+    thumbnails(id: string): Promise<CrResult<Uint8Array | null>>
     setup(): Promise<CrResult<void>>
     acceptModule(): Promise<CrResult<void>>
     declineModule(): Promise<CrResult<void>>

@@ -27,7 +27,7 @@ import {
   vaultPlaintextSize
 } from './cr/offlineVault.js'
 import { NativeVaultClient } from './cr/nativeVaultClient.js'
-import { releaseStream, resolveStream, setPlayhead as syncRemotePlayhead } from './cr/stream.js'
+import { loadThumbnails, releaseStream, resolveStream, setPlayhead as syncRemotePlayhead } from './cr/stream.js'
 import { loadSeries } from './cr/series.js'
 import {
   findManagedFfmpeg,
@@ -83,6 +83,7 @@ export interface DownloadItem {
   isMovie?: boolean
   thumbnail: string | null
   thumbnailFile?: string | null
+  bifFile?: string | null
   durationMs: number | null
   audioLocale: string | null
   subtitleLocale: string | null
@@ -226,6 +227,7 @@ export interface QueueDeps {
     subs: Record<string, { url: string; language?: string; format?: string }>
   ): Promise<SavedSubtitle[]>
   saveThumbnail?(outPath: string, url: string): Promise<string | null>
+  saveSeekThumbnails?(outPath: string, episodeId: string): Promise<string | null>
   saveSeries?(seriesId: string): void
   /** 64-hex (32-byte) device wrap key passed directly to the sidecar so output is written as a
    *  sealed CDV2 container inside `.crunchy-cache/<id>.cdv` with zero clear MP4 persisted. */
@@ -259,6 +261,7 @@ export interface DownloadQueue {
   fileFor(id: string): string | null
   subtitleFileFor(id: string, locale: string): string | null
   thumbnailFileFor(id: string): string | null
+  bifFileFor(id: string): string | null
   stopAll(): void
   setup(): Promise<void>
   accept(): Promise<void>
@@ -532,6 +535,9 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
         deps.saveThumbnail && item.thumbnail && /^https?:\/\//i.test(item.thumbnail)
           ? deps.saveThumbnail(outPath, item.thumbnail).catch(() => null)
           : Promise.resolve(null)
+      const savedBifPromise = deps.saveSeekThumbnails
+        ? deps.saveSeekThumbnails(outPath, stream.contentId).catch(() => null)
+        : Promise.resolve(null)
       const job = (deps.job ?? buildJob)(stream, maxHeight, outPath, selected.subtitleLocale, deps.vaultKeyHex ?? '')
       const failure = await download(
         job,
@@ -547,7 +553,7 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
           void releaseOnce()
         }
       )
-      const [savedSubs, savedThumb] = await Promise.all([savedSubsPromise, savedThumbPromise])
+      const [savedSubs, savedThumb, savedBif] = await Promise.all([savedSubsPromise, savedThumbPromise, savedBifPromise])
       if (cancelRequested) {
         item.state = 'cancelled'
         if (outPath) {
@@ -556,12 +562,14 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
         }
         for (const s of savedSubs) deps.deleteFile?.(s.file)
         if (savedThumb) deps.deleteFile?.(savedThumb)
+        if (savedBif) deps.deleteFile?.(savedBif)
       } else if (failure) {
         item.state = 'failed'
         item.error = describeFailure(failure.code, failure.message)
         if (outPath) deps.deleteFile?.(outPath)
         for (const s of savedSubs) deps.deleteFile?.(s.file)
         if (savedThumb) deps.deleteFile?.(savedThumb)
+        if (savedBif) deps.deleteFile?.(savedBif)
       } else {
         item.state = 'done'
         item.stage = null
@@ -569,6 +577,7 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
         item.fileSize = deps.fileSize?.(outPath) ?? item.total
         item.subtitles = savedSubs
         if (savedThumb) item.thumbnailFile = savedThumb
+        if (savedBif) item.bifFile = savedBif
         persist()
       }
     } catch (e) {
@@ -789,6 +798,13 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
             /* thumbnail may already be gone */
           }
         }
+        if (removed.bifFile) {
+          try {
+            deps.deleteFile?.(removed.bifFile)
+          } catch {
+            /* seek thumbnails may already be gone */
+          }
+        }
       }
       if (removed.state === 'done') persist()
       push()
@@ -818,6 +834,13 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
             deps.deleteFile?.(item.thumbnailFile)
           } catch {
             /* thumbnail may already be gone */
+          }
+        }
+        if (item.bifFile) {
+          try {
+            deps.deleteFile?.(item.bifFile)
+          } catch {
+            /* seek thumbnails may already be gone */
           }
         }
         if (item.state === 'done') cleared++
@@ -859,6 +882,15 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
               /* best effort for sidecar thumbnail */
             }
           }
+          if (item.bifFile) {
+            const nextBif = path.join(targetCacheDir, path.basename(item.bifFile))
+            try {
+              await deps.moveFile(item.bifFile, nextBif)
+              item.bifFile = nextBif
+            } catch {
+              /* best effort for sidecar seek thumbnails */
+            }
+          }
           moved++
         } catch {
           failed++
@@ -889,6 +921,10 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
     thumbnailFileFor(id) {
       const item = items.find((i) => i.id === id && i.state === 'done')
       return item?.thumbnailFile ?? null
+    },
+    bifFileFor(id) {
+      const item = items.find((i) => i.id === id && i.state === 'done')
+      return item?.bifFile ?? null
     },
     stopAll() {
       // Called on the way out: a killed program leaves its working files, so they are removed here,
@@ -1252,6 +1288,19 @@ async function fetchAndSaveThumbnail(outPath: string, url: string, masterKey: Bu
     const thumbPath = `${base}.thumb.${ext}.cdv-img`
     sealBufferToVault(buf, thumbPath, masterKey)
     return thumbPath
+  } catch {
+    return null
+  }
+}
+
+async function fetchAndSaveSeekThumbnails(outPath: string, episodeId: string, masterKey: Buffer): Promise<string | null> {
+  try {
+    const bytes = await loadThumbnails(episodeId)
+    if (!bytes || bytes.byteLength === 0) return null
+    const base = outPath.replace(/\.(mp4|cdv)$/i, '')
+    const bifPath = `${base}.bif.cdv-bif`
+    sealBufferToVault(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), bifPath, masterKey)
+    return bifPath
   } catch {
     return null
   }
@@ -1894,6 +1943,7 @@ export function initDownloads() {
       getPrefs: () => getProfilePrefs().catch(() => null),
       saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, resolveFfmpegExecutable(), masterKey, nativeVault),
       saveThumbnail: (outPath, url) => fetchAndSaveThumbnail(outPath, url, masterKey),
+      saveSeekThumbnails: (outPath, episodeId) => fetchAndSaveSeekThumbnails(outPath, episodeId, masterKey),
       saveSeries,
       vaultKeyHex: deriveDeviceWrapKey(masterKey).toString('hex'),
       spawn: ((cmd: string, args?: readonly string[], opts?: any) => {
@@ -2454,6 +2504,17 @@ export function initDownloads() {
       const playToken = crypto.randomBytes(24).toString('hex')
       activePlayback = { token: playToken, id }
       return `${OFFLINE_PROTOCOL}://vault/${playToken}/media/${encodeURIComponent(id)}`
+    })
+  )
+  ipcMain.handle('downloads:thumbnails', (_e, { id }: { id: string }) =>
+    wrap(async () => {
+      const bifFile = queue.bifFileFor(id)
+      if (!bifFile || !existsSync(bifFile) || !isVaultFile(bifFile)) return null
+      try {
+        return new Uint8Array(openVaultBuffer(bifFile, masterKey))
+      } catch {
+        return null
+      }
     })
   )
   ipcMain.handle('downloads:setup', () => wrap(() => queue.setup()))

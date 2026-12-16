@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte'
+  import { onMount, onDestroy, untrack } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
   import { goto } from '$app/navigation'
@@ -10,6 +10,9 @@
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
   import { sessionSubtitle } from '$lib/playback/sessionLanguage'
+  import { seekPreviews } from '$lib/playback/seekPreviews'
+  import { parseBif } from '$lib/playback/bif'
+  import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
   import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
@@ -34,9 +37,11 @@
   let dur = $state(0)
   let scrubbing = $state(false)
   let scrubTime = $state(0)
+  let skimLevel = $state(1)
   let seekTimer: ReturnType<typeof setTimeout> | null = null
   let seeking = $state(false)
   let seekTarget = $state(0)
+  let destroyed = false
 
   let overlay = $state(true)
   let overlayTimer: ReturnType<typeof setTimeout> | null = null
@@ -224,13 +229,15 @@
     if (!dur) return
     if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
-    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimMultiplier()))
+    skimLevel = skimMultiplier()
+    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimLevel))
     showOverlay()
     if (seekTimer) clearTimeout(seekTimer)
     // While a skip trigger is held, wait for its release (onSkimEnd) rather than seeking mid-skim.
     seekTimer = setTimeout(commitSeek, isSkimHeld() ? 1500 : 280)
   }
   function onSkimEnd() {
+    skimLevel = 1
     if (!scrubbing || !seekTimer) return
     clearTimeout(seekTimer)
     seekTimer = setTimeout(commitSeek, 280)
@@ -239,12 +246,14 @@
   function commitSeek() {
     if (!video) {
       scrubbing = false
+      skimLevel = 1
       return
     }
     seekTarget = scrubTime
     seeking = true
     video.currentTime = scrubTime
     scrubbing = false
+    skimLevel = 1
   }
 
   let bar: HTMLElement
@@ -512,7 +521,41 @@
     }, 15_000)
   })
 
+  // ---- seek previews (Settings › Playback) -------------------------------
+  // Saved BIF thumbnails from the vault (null for older downloads saved without one).
+  let previewFrames = $state.raw<BifFrames | null>(null)
+  let previewLoading = $state(false)
+  let previewFor = ''
+  let barWidth = $state(0)
+  $effect(() => {
+    const id = status === 'playing' && $seekPreviews ? (item?.id ?? '') : ''
+    if (!id || id === previewFor) return
+    previewFor = id
+    untrack(() => previewFrames)?.close()
+    previewFrames = null
+    previewLoading = true
+    void window.cr.downloads
+      .thumbnails(id)
+      .catch(() => null)
+      .then((res) => {
+        if (destroyed || previewFor !== id) return
+        const bytes = res?.ok ? res.data : null
+        const index = bytes ? parseBif(bytes) : null
+        previewFrames = bytes && index ? new BifFrames(bytes, index) : null
+        previewLoading = false
+        window.cr?.log(`[preview] offline ${id}: ${index ? `${index.frames.length} thumbnails` : 'none'}`)
+      })
+    return () => {
+      if (previewLoading && previewFor === id) {
+        previewFor = ''
+        previewLoading = false
+      }
+    }
+  })
+
   onDestroy(() => {
+    destroyed = true
+    previewFrames?.close()
     window.removeEventListener('cr:seek', onSeekEvent)
     window.removeEventListener('cr:closemenu', onCloseMenu)
     window.removeEventListener('cr:episode-step', onEpisodeStep)
@@ -715,6 +758,7 @@
           onpointermove={onBarMove}
           onpointerup={onBarUp}
           onclick={onBarClick}
+          bind:clientWidth={barWidth}
           class="group relative h-8 grow cursor-pointer outline-none"
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
@@ -722,8 +766,19 @@
           </div>
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
-            style="left:{progressPct}%"
+            style="left:{progressPct}%{$seekPreviews && scrubbing ? ';opacity:1' : ''}"
           ></div>
+          {#if $seekPreviews && scrubbing && dur > 0}
+            <SeekPreview
+              frames={previewFrames}
+              loading={previewLoading}
+              time={scrubTime}
+              timeText={fmt(scrubTime)}
+              skim={skimLevel}
+              pct={scrubTime / dur}
+              {barWidth}
+            />
+          {/if}
         </div>
         <span class="w-16 font-mono text-xs text-white/60">{fmt(dur)}</span>
       </div>
