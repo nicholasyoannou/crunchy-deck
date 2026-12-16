@@ -93,6 +93,8 @@ export interface WatchTogetherState {
   roomAudioOffsetMs: number
   /** Current host DelayNode value in ms (synced to LAN guests for display). */
   appliedHostAudioDelayMs: number
+  /** Guest-side fine-tune offset in ms for direct LAN HTTP stream sync (positive advances guest). */
+  lanSyncOffsetMs: number
   nearbyRooms: NearbyLanRoom[]
   connecting: boolean
   toast: { text: string; at: number } | null
@@ -119,11 +121,21 @@ export interface PlayerAdapter {
 }
 
 const AUDIO_OFFSET_KEY = 'cd:wt:audioOffsetMs'
+const LAN_SYNC_OFFSET_KEY = 'cd:wt:lanSyncOffsetMs'
 function loadSavedAudioOffsetMs(): number {
   try {
     const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(AUDIO_OFFSET_KEY) : null
     const n = raw ? Number(raw) : 0
     return Number.isFinite(n) ? Math.max(-150, Math.min(250, Math.round(n))) : 0
+  } catch {
+    return 0
+  }
+}
+function loadSavedLanSyncOffsetMs(): number {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(LAN_SYNC_OFFSET_KEY) : null
+    const n = raw ? Number(raw) : 0
+    return Number.isFinite(n) ? Math.max(-250, Math.min(250, Math.round(n))) : 0
   } catch {
     return 0
   }
@@ -158,6 +170,7 @@ const INITIAL: WatchTogetherState = {
   roomAudioSync: true,
   roomAudioOffsetMs: loadSavedAudioOffsetMs(),
   appliedHostAudioDelayMs: 0,
+  lanSyncOffsetMs: loadSavedLanSyncOffsetMs(),
   nearbyRooms: [],
   connecting: false,
   toast: null,
@@ -518,6 +531,19 @@ function sendToHost(msg: WatchMsg) {
 let hostFrameClock: { video: HTMLVideoElement; mediaTime: number; displayWallMs: number } | null = null
 let hostFrameVideo: HTMLVideoElement | null = null
 let hostFrameRvfcId = 0
+let hostFrameEventCleanup: (() => void) | null = null
+let hostResumeBroadcastsLeft = 0
+let hostLastResumePushMs = 0
+
+function invalidateHostFrameClock(armResumePush = false) {
+  hostFrameClock = null
+  if (armResumePush) {
+    hostResumeBroadcastsLeft = 2
+    hostLastResumePushMs = 0
+  } else {
+    hostResumeBroadcastsLeft = 0
+  }
+}
 
 function stopHostFrameTracker() {
   if (hostFrameVideo && hostFrameRvfcId && typeof (hostFrameVideo as any).cancelVideoFrameCallback === 'function') {
@@ -527,9 +553,13 @@ function stopHostFrameTracker() {
       /* ignore */
     }
   }
+  hostFrameEventCleanup?.()
+  hostFrameEventCleanup = null
   hostFrameVideo = null
   hostFrameRvfcId = 0
   hostFrameClock = null
+  hostResumeBroadcastsLeft = 0
+  hostLastResumePushMs = 0
 }
 
 function trackHostVideoFrames(video: HTMLVideoElement | null) {
@@ -537,6 +567,26 @@ function trackHostVideoFrames(video: HTMLVideoElement | null) {
   if (hostFrameVideo === video) return
   stopHostFrameTracker()
   hostFrameVideo = video
+
+  // Clear stale frame timestamps immediately on pause/seek/stall so a quick resume never reuses
+  // a pre-pause displayWallMs, and push settled post-resume frame clocks as soon as playback moves.
+  const onStop = () => invalidateHostFrameClock(false)
+  const onPlaying = () => {
+    if (get(watchTogether).role === 'host') {
+      invalidateHostFrameClock(true)
+    }
+  }
+  video.addEventListener('pause', onStop)
+  video.addEventListener('seeking', onStop)
+  video.addEventListener('waiting', onStop)
+  video.addEventListener('playing', onPlaying)
+  hostFrameEventCleanup = () => {
+    video.removeEventListener('pause', onStop)
+    video.removeEventListener('seeking', onStop)
+    video.removeEventListener('waiting', onStop)
+    video.removeEventListener('playing', onPlaying)
+  }
+
   const onFrame = (now: number, meta: { mediaTime: number; expectedDisplayTime: number }) => {
     if (hostFrameVideo !== video) return
     if (Number.isFinite(meta.mediaTime) && Number.isFinite(meta.expectedDisplayTime)) {
@@ -544,6 +594,19 @@ function trackHostVideoFrames(video: HTMLVideoElement | null) {
         video,
         mediaTime: meta.mediaTime,
         displayWallMs: Date.now() + (meta.expectedDisplayTime - now)
+      }
+      if (hostResumeBroadcastsLeft > 0 && !video.paused && !video.ended) {
+        const s = get(watchTogether)
+        const nowWall = Date.now()
+        if (s.active && s.role === 'host' && activeAdapter) {
+          if (hostResumeBroadcastsLeft >= 2 || nowWall - hostLastResumePushMs >= 350) {
+            hostResumeBroadcastsLeft--
+            hostLastResumePushMs = nowWall
+            pushHostState(false)
+          }
+        } else {
+          hostResumeBroadcastsLeft = 0
+        }
       }
     }
     try {
@@ -1916,12 +1979,15 @@ function handleIncomingMessage(peerId: string, transport: 'lan' | 'p2p', msg: Wa
       suppressDepth++
       try {
         if (msg.action === 'play') {
+          invalidateHostFrameClock(true)
           activeAdapter.applySync({ play: true })
           showToast(`${peerName} resumed`)
         } else if (msg.action === 'pause') {
+          invalidateHostFrameClock(false)
           activeAdapter.applySync({ play: false })
           showToast(`${peerName} paused`)
         } else if (msg.action === 'seek' && typeof msg.position === 'number') {
+          invalidateHostFrameClock(false)
           activeAdapter.applySync({ seekTo: msg.position })
           showToast(`${peerName} seeked`)
         }
@@ -3065,19 +3131,29 @@ export function getProjectedHostPosition(pb: PlaybackStatePayload | null = get(w
   return pb.duration > 0 ? Math.min(pb.duration, projected) : projected
 }
 
+/** Returns current clock sync diagnostics for logging / troubleshooting. */
+export function getClockSyncStats(): { offsetMs: number; rttMs: number; outputLatencyMs: number } {
+  return {
+    offsetMs: Math.round(clockSync.offsetMs),
+    rttMs: clockSync.rttMs,
+    outputLatencyMs: getLocalOutputLatencyMs()
+  }
+}
+
 /** Computes ClockSync playback correction for a guest watching a direct LAN HTTP stream.
  *  When `frameSample` from `requestVideoFrameCallback` is provided, compares glass-to-glass timestamps
- *  plus each side's measured audio/compositor output latency. */
+ *  plus each side's measured audio/compositor output latency and optional user fine-tune offset. */
 export function computeGuestLanStreamSync(
   video: HTMLVideoElement,
   frameSample?: { mediaTime: number; displayWallMs: number } | null
 ): SyncAction | null {
-  const pb = get(watchTogether).playback
+  const s = get(watchTogether)
+  const pb = s.playback
   if (!pb) return null
   const nowMs = Date.now()
   const useSample = !video.paused && frameSample && Math.abs(nowMs - frameSample.displayWallMs) < 1200
   const localPos = useSample ? frameSample!.mediaTime : video.currentTime || 0
-  const localNow = (useSample ? frameSample!.displayWallMs : nowMs) + getLocalOutputLatencyMs()
+  const localNow = (useSample ? frameSample!.displayWallMs : nowMs) + getLocalOutputLatencyMs() + s.lanSyncOffsetMs
   return computeSyncAction(pb, localPos, video.paused, localNow, clockSync.offsetMs)
 }
 
@@ -3238,15 +3314,44 @@ export function resetRoomAudioOffset(): void {
   showToast(`Host audio sync reset (${lastAppliedHostDelayMs}ms)`)
 }
 
+export function nudgeLanSyncOffset(deltaMs: number): void {
+  const s = get(watchTogether)
+  const next = Math.max(-250, Math.min(250, Math.round(s.lanSyncOffsetMs + deltaMs)))
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(LAN_SYNC_OFFSET_KEY, String(next))
+  } catch {
+    /* ignore */
+  }
+  watchTogether.update((st) => ({ ...st, lanSyncOffsetMs: next }))
+  showToast(`LAN sync offset: ${next >= 0 ? '+' : ''}${next}ms`)
+}
+
+export function resetLanSyncOffset(): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(LAN_SYNC_OFFSET_KEY)
+  } catch {
+    /* ignore */
+  }
+  watchTogether.update((st) => ({ ...st, lanSyncOffsetMs: 0 }))
+  showToast('LAN sync offset reset (0ms)')
+}
+
 
 export function sendRemoteControl(action: 'play' | 'pause' | 'seek', position?: number): void {
   const s = get(watchTogether)
   if (!s.active) return
   if (s.role === 'host') {
     if (activeAdapter) {
-      if (action === 'play') activeAdapter.applySync({ play: true })
-      else if (action === 'pause') activeAdapter.applySync({ play: false })
-      else if (action === 'seek' && typeof position === 'number') activeAdapter.applySync({ seekTo: position })
+      if (action === 'play') {
+        invalidateHostFrameClock(true)
+        activeAdapter.applySync({ play: true })
+      } else if (action === 'pause') {
+        invalidateHostFrameClock(false)
+        activeAdapter.applySync({ play: false })
+      } else if (action === 'seek' && typeof position === 'number') {
+        invalidateHostFrameClock(false)
+        activeAdapter.applySync({ seekTo: position })
+      }
       pushHostState(action === 'seek')
     }
     return
@@ -3313,24 +3418,30 @@ export function notifyLocalPlay(): void {
   if (suppressDepth > 0) return
   const s = get(watchTogether)
   if (!s.active) return
-  if (s.role === 'host') pushHostState(true)
-  else if (!s.hostOnly) sendToHost({ t: 'control', action: 'play', by: myProfile().name })
+  if (s.role === 'host') {
+    invalidateHostFrameClock(true)
+    pushHostState(true)
+  } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'play', by: myProfile().name })
 }
 
 export function notifyLocalPause(): void {
   if (suppressDepth > 0) return
   const s = get(watchTogether)
   if (!s.active) return
-  if (s.role === 'host') pushHostState(false)
-  else if (!s.hostOnly) sendToHost({ t: 'control', action: 'pause', by: myProfile().name })
+  if (s.role === 'host') {
+    invalidateHostFrameClock(false)
+    pushHostState(false)
+  } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'pause', by: myProfile().name })
 }
 
 export function notifyLocalSeek(position: number): void {
   if (suppressDepth > 0) return
   const s = get(watchTogether)
   if (!s.active) return
-  if (s.role === 'host') pushHostState(true)
-  else if (!s.hostOnly) sendToHost({ t: 'control', action: 'seek', position, by: myProfile().name })
+  if (s.role === 'host') {
+    invalidateHostFrameClock(false)
+    pushHostState(true)
+  } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'seek', position, by: myProfile().name })
 }
 
 export function notifyLocalBuffering(buffering: boolean): void {

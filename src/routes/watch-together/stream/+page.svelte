@@ -4,13 +4,16 @@
   import {
     watchTogether,
     computeGuestLanStreamSync,
+    getClockSyncStats,
     getProjectedHostPosition,
     leaveParty,
     requestLanVideoStream,
     sendRemoteControl,
     switchGuestToSyncMode,
     setRoomAudioSync,
-    nudgeRoomAudioOffset
+    nudgeRoomAudioOffset,
+    nudgeLanSyncOffset,
+    resetLanSyncOffset
   } from '$lib/watchTogether/session'
   import { LiveMsePlayer } from '$lib/watchTogether/liveMse'
 
@@ -38,6 +41,8 @@
   let guestFrame: { mediaTime: number; displayWallMs: number } | null = null
   let guestFrameRvfcId = 0
   let initialSnapPending = false
+  let resumeSettleUntil = 0
+  let resumeSnapsRemaining = 0
   let lastPbSeq = -1
   let lastPbPlaying = false
   let syncDiagLogged = false
@@ -112,39 +117,88 @@
   function applyLanClockSync(allowFineSnap = false) {
     if (!video || !$watchTogether.lanStream || !lanMediaReady) return
     const pb = $watchTogether.playback
-    const action = computeGuestLanStreamSync(video, guestFrame)
-    if (!action) return
-    if (!syncDiagLogged && guestFrame) {
-      syncDiagLogged = true
-      window.cr?.log(`[wt] LAN sync locked drift=${Math.round(action.driftSec * 1000)}ms (fineSnap=${allowFineSnap})`)
-    }
+    const now = Date.now()
 
-    const isFreshTransition =
-      !!pb && (pb.seq !== lastPbSeq && (!!pb.forceSeek || (pb.playing && !lastPbPlaying)))
+    const pbChanged = !!pb && pb.seq !== lastPbSeq
+    const isFreshResume = pbChanged && !!pb?.playing && !lastPbPlaying
+    const isFreshPause = pbChanged && !pb?.playing && lastPbPlaying
+    const isFreshSeek = pbChanged && !!pb?.forceSeek
+    const isFreshTransition = isFreshResume || isFreshSeek
+
     if (pb) {
       lastPbSeq = pb.seq
       lastPbPlaying = pb.playing
     }
 
-    // One-shot frame-accurate snap right at playback start or host seek/unpause (locks within ~25ms).
-    const shouldFineSnap = (allowFineSnap || isFreshTransition) && Math.abs(action.driftSec) >= 0.04
-    const seekTarget = action.seekTo !== undefined ? action.seekTo : shouldFineSnap ? action.expectedPosition : undefined
+    if (isFreshTransition) {
+      // Drop pre-pause/pre-seek frame timestamps so resume never projects off stale wall time.
+      guestFrame = null
+      driftHistory = []
+      rateNudging = false
+      rateCooldownUntil = 0
+      resumeSettleUntil = now + 2200
+      resumeSnapsRemaining = 1
+    } else if (isFreshPause) {
+      guestFrame = null
+      driftHistory = []
+      rateNudging = false
+      resumeSettleUntil = 0
+      resumeSnapsRemaining = 0
+    }
+
+    const action = computeGuestLanStreamSync(video, guestFrame)
+    if (!action) return
+    if (!syncDiagLogged && guestFrame) {
+      syncDiagLogged = true
+      const cs = getClockSyncStats()
+      window.cr?.log(
+        `[wt] LAN sync locked drift=${Math.round(action.driftSec * 1000)}ms (fineSnap=${allowFineSnap} off=${cs.offsetMs}ms rtt=${cs.rttMs}ms outLat=${cs.outputLatencyMs}ms)`
+      )
+    }
+
+    const absDrift = Math.abs(action.driftSec)
+    let seekTarget: number | undefined
+
+    if (!pb?.playing) {
+      // Park on the host's exact paused frame so resuming requires zero MSE keyframe seek stall.
+      if (absDrift >= 0.05) seekTarget = action.expectedPosition
+    } else if (absDrift >= 0.8) {
+      // Hard snap for large drift (>= 800ms) while data is already buffered locally in MSE.
+      seekTarget = action.expectedPosition
+    } else if ((allowFineSnap || isFreshTransition) && absDrift >= 0.05) {
+      // One-shot frame-accurate snap on startup, host seek, or unpause (skip if already within 50ms).
+      seekTarget = action.expectedPosition
+    } else if (
+      now < resumeSettleUntil &&
+      resumeSnapsRemaining > 0 &&
+      guestFrame &&
+      !video.paused &&
+      absDrift >= 0.18
+    ) {
+      // Once both host & guest have actually rendered post-resume frames, correct any asymmetric
+      // audio/MSE wake-up lag immediately instead of spending 10+ seconds rate-crawling.
+      resumeSnapsRemaining--
+      seekTarget = action.expectedPosition
+      window.cr?.log(`[wt] LAN post-resume snap drift=${Math.round(action.driftSec * 1000)}ms`)
+    }
 
     if (seekTarget !== undefined) {
       if (liveMse.isBuffered(seekTarget)) {
         video.currentTime = seekTarget
+        guestFrame = null
         driftHistory = []
         rateNudging = false
-        rateCooldownUntil = Date.now() + 2500
+        rateCooldownUntil = now + 600
         setGuestPlaybackRate(video, 1)
       } else if (video.buffered.length > 0) {
         const bStart = video.buffered.start(0)
         const bEnd = video.buffered.end(video.buffered.length - 1)
-        if ((allowFineSnap || isFreshTransition) && seekTarget >= bStart && seekTarget <= bEnd) {
+        if ((allowFineSnap || isFreshTransition || absDrift >= 0.8) && seekTarget >= bStart && seekTarget <= bEnd) {
           video.currentTime = seekTarget
+          guestFrame = null
           driftHistory = []
           rateNudging = false
-          rateCooldownUntil = Date.now() + 2500
+          rateCooldownUntil = now + 600
           setGuestPlaybackRate(video, 1)
         } else if (action.seekTo !== undefined && action.seekTo < bStart - 3) {
           // Host seeked behind our trimmed buffer window — request fresh encrypted stream slice.
@@ -155,25 +209,26 @@
     }
 
     let rate = 1
-    if (action.play !== false && seekTarget === undefined && pb?.playing) {
+    const hasRvfc = typeof (video as any).requestVideoFrameCallback === 'function'
+    if (action.play !== false && seekTarget === undefined && pb?.playing && !video.paused && (!hasRvfc || guestFrame)) {
       driftHistory.push(action.driftSec)
       if (driftHistory.length > 5) driftHistory.shift()
       const medDrift = medianOf(driftHistory)
       const absMed = Math.abs(medDrift)
-      const now = Date.now()
-      // Stay locked at bit-exact 1.00x unless 5-sample median drift exceeds 70ms, then gently pull
-      // back inside 20ms at ±1.5% linear resample (zero WSOLA frizz) and cool down for 5s.
+      // Stay at bit-exact 1.00x inside 35ms deadband; pull back inside 12ms at smooth ±1.5%..±2.5%
+      // linear resample (zero WSOLA pitch-filter frizz) with a brief 1.5s settle cooldown.
+      const step = absMed >= 0.12 ? 0.025 : 0.015
       if (rateNudging) {
-        if (absMed <= 0.02) {
+        if (absMed <= 0.012) {
           rateNudging = false
-          rateCooldownUntil = now + 5000
+          rateCooldownUntil = now + 1500
           driftHistory = []
         } else {
-          rate = medDrift > 0 ? 1.015 : 0.985
+          rate = medDrift > 0 ? 1 + step : 1 - step
         }
-      } else if (driftHistory.length >= 3 && absMed >= 0.07 && now >= rateCooldownUntil) {
+      } else if (driftHistory.length >= 3 && absMed >= 0.035 && now >= rateCooldownUntil) {
         rateNudging = true
-        rate = medDrift > 0 ? 1.015 : 0.985
+        rate = medDrift > 0 ? 1 + step : 1 - step
       }
     } else {
       rateNudging = false
@@ -181,8 +236,10 @@
     }
     setGuestPlaybackRate(video, rate)
     if (action.play === true && video.paused) {
+      guestFrame = null
       void video.play().catch(() => {})
     } else if (action.play === false && !video.paused) {
+      guestFrame = null
       video.pause()
     }
   }
@@ -239,6 +296,8 @@
         rateNudging = false
         guestFrame = null
         initialSnapPending = true
+        resumeSettleUntil = Date.now() + 2200
+        resumeSnapsRemaining = 1
         syncDiagLogged = false
         localCur = v.currentTime || targetStart
         localDur = ls.durationSecs || v.duration || 0
@@ -273,9 +332,11 @@
     }
   })
 
-  // Re-sync whenever host broadcasts a new playback state (play/pause/seek/heartbeat).
+  // Re-sync whenever host broadcasts a new playback state or user nudges LAN sync offset.
   $effect(() => {
     const pb = $watchTogether.playback
+    const _offset = $watchTogether.lanSyncOffsetMs
+    void _offset
     if (pb) {
       projectedPos = getProjectedHostPosition(pb)
       if (isDirectHttp && lanMediaReady) applyLanClockSync(false)
@@ -356,7 +417,7 @@
     const syncTick = setInterval(() => {
       projectedPos = getProjectedHostPosition($watchTogether.playback)
       if (isDirectHttp && lanMediaReady) applyLanClockSync(false)
-    }, 400)
+    }, 250)
 
     const onSeek = (e: Event) => {
       const delta = (e as CustomEvent<number>).detail
@@ -389,6 +450,17 @@
     sendRemoteControl($watchTogether.playback?.playing ? 'pause' : 'play')
   }
 
+  function onKey(e: KeyboardEvent) {
+    if (e.key === ' ') {
+      const active = document.activeElement
+      if (active && active.tagName === 'BUTTON' && active.id !== 'wt-stream-toggle') return
+      e.preventDefault()
+      togglePlay()
+    } else {
+      showOverlay()
+    }
+  }
+
   function fmt(t: number): string {
     if (!t || !isFinite(t)) return '0:00'
     const h = Math.floor(t / 3600)
@@ -399,6 +471,8 @@
       : `${m}:${s.toString().padStart(2, '0')}`
   }
 </script>
+
+<svelte:window onkeydown={onKey} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -601,7 +675,41 @@
             onclick={toggleMute}
             class="rounded-lg bg-white/10 px-3 py-2 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
           >{localMuted ? 'Unmute Here' : 'Mute Here'}</button>
-          {#if !isDirectHttp}
+          {#if isDirectHttp}
+            <div class="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1">
+              <button
+                id="wt-stream-lan-sync-reset"
+                data-focusable
+                data-focus-self
+                onclick={() => {
+                  showOverlay()
+                  resetLanSyncOffset()
+                }}
+                class="rounded px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
+                title="Click to reset fine sync offset"
+              >Sync: {$watchTogether.lanSyncOffsetMs >= 0 ? '+' : ''}{$watchTogether.lanSyncOffsetMs}ms</button>
+              <button
+                id="wt-stream-lan-sync-minus"
+                data-focusable
+                data-focus-self
+                onclick={() => {
+                  showOverlay()
+                  nudgeLanSyncOffset(-10)
+                }}
+                class="rounded bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
+              >-10ms</button>
+              <button
+                id="wt-stream-lan-sync-plus"
+                data-focusable
+                data-focus-self
+                onclick={() => {
+                  showOverlay()
+                  nudgeLanSyncOffset(10)
+                }}
+                class="rounded bg-white/10 px-2 py-1 text-xs font-bold text-white outline-none transition select:bg-brand select:text-black"
+              >+10ms</button>
+            </div>
+          {:else}
             <div class="flex items-center gap-1 rounded-lg bg-white/10 px-2 py-1">
               <button
                 id="wt-stream-sync-toggle"

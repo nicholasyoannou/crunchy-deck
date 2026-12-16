@@ -63,6 +63,20 @@ describe('ClockSync', () => {
     expect(Math.abs(cs.offsetMs - 250)).toBeLessThanOrEqual(3)
     expect(cs.rttMs).toBeLessThanOrEqual(25)
   })
+
+  it('rejects asymmetric high-RTT downlink queueing spikes during LAN video streaming', () => {
+    const cs = new ClockSync(9)
+    // Clean low-RTT samples: true offset = +100ms, RTT = 4ms
+    cs.record(1000, 1102, 1102, 1004)
+    cs.record(2000, 2102, 2102, 2004)
+    cs.record(3000, 3102, 3102, 3004)
+    // Asymmetric downlink congestion spikes: uplink 2ms, downlink 82ms -> naive offset = +60ms
+    cs.record(4000, 4102, 4102, 4084)
+    cs.record(5000, 5102, 5102, 5084)
+    cs.record(6000, 6102, 6102, 6084)
+    // Best-RTT half keeps the 4ms samples, staying locked at +100ms instead of drifting -40ms
+    expect(Math.abs(cs.offsetMs - 100)).toBeLessThanOrEqual(2)
+  })
 })
 
 describe('computeSyncAction', () => {
@@ -101,6 +115,10 @@ describe('computeSyncAction', () => {
     const shouldPause = computeSyncAction({ ...base, playing: false }, 100, false, 11_000, 0)
     expect(shouldPause.play).toBe(false)
     expect(shouldPause.seekTo).toBeUndefined()
+
+    const pausedOffFrame = computeSyncAction({ ...base, playing: false }, 100.15, false, 11_000, 0)
+    expect(pausedOffFrame.play).toBe(false)
+    expect(pausedOffFrame.seekTo).toBeCloseTo(100, 2)
   })
 
   it('accepts only private LAN hosts for same-Wi-Fi room-code upgrade', () => {

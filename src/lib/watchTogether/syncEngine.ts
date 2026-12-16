@@ -143,12 +143,13 @@ export type WatchMsg =
   | { t: 'rtc-audio-status'; enabled: boolean; delayMs: number; offsetMs: number }
   | { t: 'end'; reason: string }
 
-/** Rolling median NTP clock offset estimator: `hostTime ≈ localTime + offsetMs`. */
+/** Rolling lowest-RTT median NTP clock offset estimator: `hostTime ≈ localTime + offsetMs`.
+ *  Using the lowest-RTT half of recent samples rejects asymmetric Wi-Fi queueing spikes during video streaming. */
 export class ClockSync {
   private samples: { offset: number; rtt: number }[] = []
   private readonly maxSamples: number
 
-  constructor(maxSamples = 7) {
+  constructor(maxSamples = 9) {
     this.maxSamples = maxSamples
   }
 
@@ -164,8 +165,13 @@ export class ClockSync {
 
   get offsetMs(): number {
     if (!this.samples.length) return 0
-    const sorted = this.samples.map((s) => s.offset).sort((a, b) => a - b)
-    return sorted[Math.floor(sorted.length / 2)]
+    const byRtt = [...this.samples].sort((a, b) => a.rtt - b.rtt)
+    const bestCount = Math.max(1, Math.ceil(byRtt.length / 2))
+    const offsets = byRtt
+      .slice(0, bestCount)
+      .map((s) => s.offset)
+      .sort((a, b) => a - b)
+    return offsets[Math.floor(offsets.length / 2)]
   }
 
   get rttMs(): number {
@@ -214,7 +220,7 @@ export function computeSyncAction(
   }
 
   if (!state.playing) {
-    if (state.forceSeek || absDrift > 0.25) action.seekTo = expected
+    if (state.forceSeek || absDrift > 0.08) action.seekTo = expected
     return action
   }
 
