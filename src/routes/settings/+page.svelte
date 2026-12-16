@@ -6,7 +6,7 @@
   import { clearHome, prefetchHome } from '$lib/api/homeStore'
   import { getSkipSeconds, setSkipSeconds, SKIP_OPTIONS } from '$lib/playback/skip'
   import { getDefaultQuality, setDefaultQuality, QUALITY_OPTIONS, type Quality } from '$lib/playback/quality'
-  import { getNextEpStyle, setNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { getNextEpStyle, setNextEpStyle, getCreditsAction, setCreditsAction, type NextEpStyle, type CreditsAction } from '$lib/playback/nextEp'
   import { spoilerFree, setSpoilerFree } from '$lib/playback/spoilerFree'
   import { seekPreviews, setSeekPreviews } from '$lib/playback/seekPreviews'
   import {
@@ -56,7 +56,7 @@
     { id: 'account', label: 'Account', icon: 'user', points: ['Plan, billing and region', 'Switch or add profiles', 'Log out'] },
     { id: 'languages', label: 'Languages', icon: 'language', points: ['Display language', 'Audio language', 'Subtitle language'] },
     { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Maximum maturity rating (ALL to 18+)', 'Mature content filter', 'Password-protected changes'] },
-    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'Spoiler-free mode', 'Seek previews'] },
+    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'At the credits: next episode or skip outro', 'Spoiler-free mode', 'Seek previews'] },
     { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
     { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back / forward buttons', 'Previous / next episode buttons'] },
     { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList & MyAnimeList', 'Per-profile or whole-account scope', 'Link from your phone with a QR code'] },
@@ -205,6 +205,12 @@
   function chooseNextStyle(s: NextEpStyle) {
     nextStyle = s
     setNextEpStyle(s)
+  }
+  // --- playback: at the credits, the Next episode card or Skip Outro ---
+  let creditsAction = $state<CreditsAction>('next')
+  function chooseCreditsAction(a: CreditsAction) {
+    creditsAction = a
+    setCreditsAction(a)
   }
 
   // --- controls: rebindable skip + episode-switch bindings (single press, double-tap, or 2-button chord) ---
@@ -626,6 +632,7 @@
     skip = getSkipSeconds()
     quality = getDefaultQuality()
     nextStyle = getNextEpStyle()
+    creditsAction = getCreditsAction()
     refreshBindings()
     loadPrefs(true) // current profile's language + maturity prefs
     window.cr.account.membership().then((r: any) => (membership = r?.ok ? r.data : { premium: null }))
@@ -1122,6 +1129,35 @@
               >
             </div>
             <p class="mt-1.5 text-xs text-white/35">Full = thumbnail + title · Minimal = just "Next episode" + number.</p>
+          </div>
+          <div>
+            <div class="mb-2.5 text-white/70">At the credits</div>
+            <div class="flex flex-wrap gap-2">
+              <button
+                id="credits-next"
+                data-focusable
+                data-focus-self
+                onclick={() => chooseCreditsAction('next')}
+                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {creditsAction ===
+                'next'
+                  ? 'bg-brand text-black'
+                  : 'bg-surface-2 text-white/80'}">Next episode</button
+              >
+              <button
+                id="credits-skip"
+                data-focusable
+                data-focus-self
+                onclick={() => chooseCreditsAction('skip')}
+                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {creditsAction ===
+                'skip'
+                  ? 'bg-brand text-black'
+                  : 'bg-surface-2 text-white/80'}">Skip outro</button
+              >
+            </div>
+            <p class="mt-1.5 text-xs text-white/35">
+              Next episode = the next-episode card when the credits start · Skip outro = a Skip Outro button through the
+              credits, then the card.
+            </p>
           </div>
         </div>
 

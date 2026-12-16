@@ -46,6 +46,8 @@
   let loadedId = ''
   let nextStyle = $state<NextEpStyle>('full')
   let nextShown = false
+  let nextFresh = $state(false) // the Next episode card's first few seconds, as with Skip Intro online
+  let nextFreshTimer: ReturnType<typeof setTimeout> | null = null
 
   // Completed saved episodes belonging to the same series, ordered for next/previous navigation.
   const seriesItems = $derived.by(() => {
@@ -70,6 +72,8 @@
   const nextItem = $derived(curSeriesIdx >= 0 && curSeriesIdx + 1 < seriesItems.length ? seriesItems[curSeriesIdx + 1] : null)
   const prevItem = $derived(curSeriesIdx > 0 ? seriesItems[curSeriesIdx - 1] : null)
   const showNext = $derived(!!nextItem && dur > 0 && cur >= dur - 20)
+  // A few seconds when it appears, then only with the controls up (the online player's Skip and Next behave the same).
+  const nextVisible = $derived(showNext && (nextFresh || overlay))
 
   function playEpisode(target: DownloadItem | null) {
     if (!target) return
@@ -363,10 +367,16 @@
   $effect(() => {
     if (showNext && !nextShown && menu === 'none') {
       nextShown = true
+      nextFresh = true
+      if (nextFreshTimer) clearTimeout(nextFreshTimer)
+      nextFreshTimer = setTimeout(() => (nextFresh = false), 6000)
       focusEl('pl-next')
     }
     if (!showNext && nextShown) {
       nextShown = false
+      nextFresh = false
+    }
+    if (!nextVisible) {
       const a = document.activeElement as HTMLElement | null
       if (!a || a === document.body || a.id === 'pl-next') focusEl('pl-play')
     }
@@ -510,6 +520,7 @@
     window.removeEventListener('cr:skim-end', onSkimEnd)
     window.removeEventListener('cr:player-options', onPlayerOptions)
     if (overlayTimer) clearTimeout(overlayTimer)
+    if (nextFreshTimer) clearTimeout(nextFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
     savePlayhead()
@@ -692,7 +703,7 @@
           data-focusable
           data-focus-self
           data-player-seek
-          data-up={showNext && nextItem ? '#pl-next' : '#pl-back'}
+          data-up={nextVisible ? '#pl-next' : '#pl-back'}
           data-down="#pl-play"
           role="slider"
           aria-label="Seek"
@@ -796,7 +807,7 @@
   </div>
 
   <!-- next saved episode — floating, appears in the last 20s -->
-  {#if showNext && nextItem}
+  {#if nextVisible && nextItem}
     {@const hideNextTitle = shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
     <button
       id="pl-next"

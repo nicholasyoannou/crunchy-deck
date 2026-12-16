@@ -8,7 +8,7 @@
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { parseRestrictedError } from '$lib/data/contentRatings'
   import { resolveQualityHeight } from '$lib/playback/quality'
-  import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { getNextEpStyle, getCreditsAction, endOfEpisodePrompt, type NextEpStyle, type CreditsAction } from '$lib/playback/nextEp'
   import { spoilerFree } from '$lib/playback/spoilerFree'
   import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { downloads } from '$lib/downloads/store'
@@ -109,10 +109,13 @@
   let markers = $state<{ intro: SkipBlock | null; credits: SkipBlock | null; recap: SkipBlock | null; preview: SkipBlock | null } | null>(null)
   let next = $state<NextEpisode | null>(null)
   let nextStyle = $state<NextEpStyle>('full') // 'full' card vs 'minimal' (just "Next episode" + number)
-  let skipShown = false
+  let creditsAction = $state<CreditsAction>('next') // Settings › Playback › At the credits
+  let skipShownFor: SkipBlock | null = null // the intro/recap/outro whose Skip button has had its first few seconds
   let skipFresh = $state(false) // Skip button's first few seconds, before it waits for the controls
   let skipFreshTimer: ReturnType<typeof setTimeout> | null = null
   let nextShown = false
+  let nextFresh = $state(false) // the Next episode card's first few seconds, the same as Skip's
+  let nextFreshTimer: ReturnType<typeof setTimeout> | null = null
 
   // route-driven episode loading (so "Next episode" + Back re-load without a remount)
   let ready = $state(false)
@@ -632,6 +635,7 @@
 
   onMount(async () => {
     nextStyle = getNextEpStyle()
+    creditsAction = getCreditsAction()
     if (!window.cr) {
       status = 'error'
       errorMsg = 'Preload bridge unavailable.'
@@ -710,16 +714,22 @@
     doLoad(id, 'off', t, true)
   })
 
-  // ---- skip intro/recap + next episode -----------------------------------
+  // ---- skip intro/recap/outro + next episode -----------------------------
+  // At the credits: the Next episode card, or Skip Outro then the card (Settings › Playback › At the credits).
+  const endPrompt = $derived(endOfEpisodePrompt(cur, dur, markers?.credits, creditsAction, !!next))
   const skipBlock = $derived(
     markers?.intro && cur >= markers.intro.start && cur < markers.intro.end - 0.3
       ? markers.intro
       : markers?.recap && cur >= markers.recap.start && cur < markers.recap.end - 0.3
         ? markers.recap
-        : null
+        : endPrompt === 'skip-outro'
+          ? (markers?.credits ?? null)
+          : null
   )
-  const skipLabel = $derived(skipBlock?.type === 'recap' ? 'Skip Recap' : 'Skip Intro')
-  // Skip shows for a few seconds when the intro/recap starts, then hides until the controls are brought up.
+  const skipLabel = $derived(
+    skipBlock && skipBlock === markers?.credits ? 'Skip Outro' : skipBlock?.type === 'recap' ? 'Skip Recap' : 'Skip Intro'
+  )
+  // Skip shows for a few seconds when the intro/recap/outro starts, then hides until the controls are brought up.
   const skipVisible = $derived(!!skipBlock && (skipFresh || overlay))
   // Intro/recap/outro regions drawn directly on the progress bar (non-white so never confused with buffered).
   const barSegments = $derived(
@@ -737,10 +747,9 @@
         )
       : []
   )
-  const showNext = $derived(
-    !!next &&
-      ((!!markers?.credits && cur >= markers.credits.start) || (!markers?.credits && dur > 0 && cur >= dur - 20))
-  )
+  const showNext = $derived(endPrompt === 'next')
+  // The Next episode card behaves like Skip: a few seconds when it appears, then only with the controls up.
+  const nextVisible = $derived(showNext && !!next && (nextFresh || overlay))
   function skipMarker() {
     if (!video || !skipBlock) return
     seekVideoTo(skipBlock.end)
@@ -772,15 +781,15 @@
   }
   // auto-focus the Skip / Next button when it first appears, so a controller user just presses A
   $effect(() => {
-    if (!!skipBlock && !skipShown && menu === 'none') {
-      skipShown = true
+    if (!!skipBlock && skipBlock !== skipShownFor && menu === 'none') {
+      skipShownFor = skipBlock
       skipFresh = true
       if (skipFreshTimer) clearTimeout(skipFreshTimer)
       skipFreshTimer = setTimeout(() => (skipFresh = false), 6000)
       requestAnimationFrame(() => focusEl('pl-skip'))
     }
-    if (!skipBlock && skipShown) {
-      skipShown = false
+    if (!skipBlock && skipShownFor) {
+      skipShownFor = null
       skipFresh = false
     }
     if (!skipVisible) restoreFocusFrom('pl-skip')
@@ -788,12 +797,16 @@
   $effect(() => {
     if (showNext && !nextShown && menu === 'none') {
       nextShown = true
-      focusEl('pl-next')
+      nextFresh = true
+      if (nextFreshTimer) clearTimeout(nextFreshTimer)
+      nextFreshTimer = setTimeout(() => (nextFresh = false), 6000)
+      requestAnimationFrame(() => focusEl('pl-next'))
     }
     if (!showNext && nextShown) {
       nextShown = false
-      restoreFocusFrom('pl-next')
+      nextFresh = false
     }
+    if (!nextVisible) restoreFocusFrom('pl-next')
   })
 
   // ---- seek previews (Settings › Playback) -------------------------------
@@ -842,6 +855,7 @@
     previewFrames?.close()
     if (overlayTimer) clearTimeout(overlayTimer)
     if (skipFreshTimer) clearTimeout(skipFreshTimer)
+    if (nextFreshTimer) clearTimeout(nextFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
     syncProgress() // final progress push on back/exit
@@ -1241,7 +1255,7 @@
           data-focusable
           data-focus-self
           data-player-seek
-          data-up={skipVisible ? '#pl-skip' : showNext && next ? '#pl-next' : '#pl-back'}
+          data-up={skipVisible ? '#pl-skip' : nextVisible ? '#pl-next' : '#pl-back'}
           data-down="#pl-play"
           role="slider"
           aria-label="Seek"
@@ -1422,8 +1436,8 @@
     >
   {/if}
 
-  <!-- next episode — floating, appears at the credits / last 20s -->
-  {#if showNext && next}
+  <!-- next episode — floating, at the credits (after them with Skip Outro) / last 20s: a few seconds, then with the controls -->
+  {#if nextVisible && next}
     <button
       id="pl-next"
       inert={menu !== 'none'}
