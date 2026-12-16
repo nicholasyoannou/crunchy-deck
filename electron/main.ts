@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import path from 'node:path'
 import http from 'node:http'
 import dns from 'node:dns'
-import { createWriteStream, readFileSync, existsSync, renameSync, statSync, type WriteStream } from 'node:fs'
+import { createWriteStream, readFileSync, existsSync, renameSync, rmSync, statSync, type WriteStream } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import {
   TRAILER_COMMANDS,
@@ -20,7 +20,8 @@ import { fetchSponsorBlockSegments, type TrailerSegment } from './cr/sponsorBloc
 dns.setDefaultResultOrder('ipv4first')
 import { registerIpc } from './ipc.js'
 import { initUpdater } from './updater.js'
-import { initDownloads, OFFLINE_PROTOCOL } from './downloads.js'
+import { initDownloads, OFFLINE_PROTOCOL, resetDownloadsState } from './downloads.js'
+import { logout } from './cr/auth.js'
 import { initWatchTogetherLan } from './watchTogetherLan.js'
 import { initProximityWifi } from './proximityWifi.js'
 import { initSyncQueue, flushSyncQueue } from './cr/syncQueue.js'
@@ -820,6 +821,72 @@ function initTrailerPlayer(win: BrowserWindow) {
     void runInEmbed(trailerView, `window.__cdTrailerLock && window.__cdTrailerLock(${JSON.stringify(trailerLocked)})`)
   })
 }
+
+const RESET_USER_DATA_ENTRIES = [
+  'session.bin',
+  'device_id.txt',
+  'active-tokens.json',
+  'pending-sync.json',
+  'tracker-ids.json',
+  'trackers.bin',
+  'downloads.json',
+  'downloads-library.cdv',
+  'downloads-library.json',
+  'downloads-series.cdv',
+  'downloads-series.json',
+  'offline-vault.key',
+  'offline',
+  'offline-series',
+  'wdv-cdm',
+  'bin',
+  'update-state.json'
+]
+
+ipcMain.handle('app:reset', async () => {
+  console.log('[reset] wiping app data')
+  try {
+    resetDownloadsState()
+  } catch {
+    /* ignore */
+  }
+  try {
+    logout()
+  } catch {
+    /* ignore */
+  }
+  const userData = app.getPath('userData')
+  for (const entry of RESET_USER_DATA_ENTRIES) {
+    try {
+      rmSync(path.join(userData, entry), { recursive: true, force: true })
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    await session.defaultSession.clearStorageData()
+  } catch {
+    /* ignore */
+  }
+  try {
+    await session.defaultSession.clearCache()
+  } catch {
+    /* ignore */
+  }
+  // Under gamescope (Steam Deck Gaming Mode), never self-relaunch (spawning a second Electron
+  // window can hard-lock the compositor); exit cleanly so the user relaunches fresh from Steam.
+  const relaunch = !onGamescope
+  setTimeout(() => {
+    if (relaunch) {
+      app.relaunch(
+        process.env.APPIMAGE
+          ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) }
+          : undefined
+      )
+    }
+    app.quit()
+  }, 120)
+  return { ok: true as const, data: { relaunching: relaunch } }
+})
 
 // Plain graceful quit. On the Deck (Gaming Mode, launched from Steam, including mid-playback) it exits in
 // ~0.1s with every child process gone, and Steam sees the game end within ~0.5s. SIGTERM from Steam's

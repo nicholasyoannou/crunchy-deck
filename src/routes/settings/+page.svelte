@@ -71,7 +71,7 @@
     { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back / forward buttons', 'Previous / next episode buttons'] },
     { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList & MyAnimeList', 'Per-profile or whole-account scope', 'Link from your phone with a QR code'] },
     { id: 'updates', label: 'Updates', icon: 'refresh', points: ['Current version', 'Stable or Dev channel', 'Check for updates'] },
-    { id: 'about', label: 'About', icon: 'info-circle', points: ['What Crunchy Deck is', 'Contributors', 'Projects it builds on', 'Credits'] }
+    { id: 'about', label: 'About', icon: 'info-circle', points: ['What Crunchy Deck is', 'Contributors', 'Projects it builds on', 'Reset app'] }
   ]
   let preview = $state<{ id: string; points: string[]; top: number } | null>(null)
   const showPreview = (cat: (typeof SECTIONS)[number], e: Event) =>
@@ -88,6 +88,30 @@
     { name: 'Crunchyroll for TIZEN', by: 'jhassan8', url: 'https://github.com/jhassan8/crunchyroll-tizen' },
     { name: 'crunchyroll-linux', by: 'aarron-lee', url: 'https://github.com/aarron-lee/crunchyroll-linux' }
   ]
+  let resetConfirm = $state(false)
+  let resetBusy = $state(false)
+  let resetError = $state('')
+  async function resetApp() {
+    if (resetBusy) return
+    resetBusy = true
+    resetError = ''
+    try {
+      localStorage.clear()
+      sessionStorage.clear()
+    } catch {
+      /* ignore */
+    }
+    try {
+      const res = await window.cr.resetApp()
+      if (!res.ok) {
+        resetBusy = false
+        resetError = res.error
+      }
+    } catch (e: any) {
+      resetBusy = false
+      resetError = String(e?.message ?? e)
+    }
+  }
   // Downloads stays hidden in Settings until the user has triggered their first download.
   const sections = $derived(SECTIONS.filter((x) => x.id !== 'downloads' || downloadsUnlocked($downloads)))
   const section = $derived(sections.find((x) => x.id === $page.url.searchParams.get('s')) ?? null)
@@ -357,6 +381,13 @@
     editingContentPwd = false
     if (refocusButton) requestAnimationFrame(() => document.getElementById('content-pwd-btn')?.focus())
   }
+
+  $effect(() => {
+    if (section?.id !== 'about') {
+      resetConfirm = false
+      resetError = ''
+    }
+  })
 
   // Clear cached password / passToken whenever leaving Content restrictions.
   $effect(() => {
@@ -1750,6 +1781,58 @@
                 <span class="block text-xs text-white/45">by {p.by} · {p.url.replace('https://', '')}</span>
               </button>
             {/each}
+          </div>
+        </div>
+
+        <div>
+          <h2 class="mb-2 px-1 text-xs font-bold uppercase tracking-wide text-white/40">Reset</h2>
+          <div class="rounded-card bg-surface-1 p-4">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-bold text-white/85">Reset app</div>
+                <p class="mt-0.5 text-xs text-white/45">
+                  Sign out and erase local settings, trackers, cached episodes, and setup data.
+                  {window.cr.steam ? ' Crunchy Deck will close so you can relaunch fresh.' : ' Crunchy Deck will restart fresh.'}
+                </p>
+              </div>
+              <div class="flex shrink-0 gap-2">
+                {#if resetConfirm}
+                  <button
+                    id="about-reset-confirm"
+                    data-focusable
+                    data-focus-self
+                    disabled={resetBusy}
+                    onclick={resetApp}
+                    class="rounded bg-red-600/85 px-3 py-2 text-xs font-bold text-white outline-none transition select:ring-2 select:ring-brand disabled:opacity-60"
+                  >{resetBusy ? 'Resetting…' : 'Confirm reset'}</button>
+                  <button
+                    id="about-reset-cancel"
+                    data-focusable
+                    data-focus-self
+                    disabled={resetBusy}
+                    onclick={() => {
+                      resetConfirm = false
+                      requestAnimationFrame(() => document.getElementById('about-reset')?.focus())
+                    }}
+                    class={dlRowButton}
+                  >Cancel</button>
+                {:else}
+                  <button
+                    id="about-reset"
+                    data-focusable
+                    data-focus-self
+                    onclick={() => {
+                      resetConfirm = true
+                      requestAnimationFrame(() => document.getElementById('about-reset-cancel')?.focus())
+                    }}
+                    class={dlRowButton}
+                  >Reset app…</button>
+                {/if}
+              </div>
+            </div>
+            {#if resetError}
+              <p class="mt-2 text-xs text-red-400">{resetError}</p>
+            {/if}
           </div>
         </div>
 

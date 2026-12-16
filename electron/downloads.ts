@@ -1787,6 +1787,11 @@ function sweepStaleTempFiles(dir: string) {
   }
 }
 
+let resetCleanupHook: (() => void) | null = null
+export function resetDownloadsState(): void {
+  resetCleanupHook?.()
+}
+
 export function initDownloads() {
   const tool = findTool()
   const nativeVault = tool ? new NativeVaultClient(tool) : null
@@ -2551,6 +2556,34 @@ export function initDownloads() {
       return { ...settings, ...migration }
     })
   )
+
+  resetCleanupHook = () => {
+    try {
+      liveRegistry.stopAll()
+    } catch {
+      /* ignore */
+    }
+    try {
+      queue.stopAll()
+    } catch {
+      /* ignore */
+    }
+    try {
+      queue.clearAll()
+    } catch {
+      /* ignore */
+    }
+    try {
+      pruneSeries()
+    } catch {
+      /* ignore */
+    }
+    try {
+      nativeVault?.close()
+    } catch {
+      /* ignore */
+    }
+  }
 
   app.on('before-quit', () => {
     liveRegistry.stopAll()

@@ -10,6 +10,7 @@ interface CrBridge {
     ready(): Promise<boolean> // settles once the Widevine component check is done (even if it failed)
   }
   quit(): void // quit the app (app.quit() in main)
+  resetApp(): Promise<CrResult<{ relaunching: boolean }>> // wipe local data/session and restart (or quit on gamescope)
   openKeyboard?(): void
   onWindowFocus?(cb: (focused: boolean) => void): () => void
   openExternal(url: string): Promise<CrResult<void>>
