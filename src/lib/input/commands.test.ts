@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { dispatchCommand, shouldConfirmExitOnBack } from './commands'
+import { closeNav } from '$lib/nav/overlays'
 
 describe('dispatchCommand', () => {
   it('announces every command as cr:command so players keep their controls showing while navigating', () => {
@@ -16,13 +17,16 @@ describe('dispatchCommand', () => {
     expect(seen).toEqual(['left', 'down', 'confirm'])
   })
 
-  it('opens the Audio & Subtitles menu when X is pressed in a player, and nowhere else', () => {
+  it('opens the Audio & Subtitles menu when ☰ or X is pressed in a player, and nowhere else', () => {
     const opened = vi.fn()
+    closeNav() // with the side menu open, ☰ closes it first
     window.addEventListener('cr:player-options', opened)
     try {
       history.replaceState({}, '', '/watch/G123')
+      dispatchCommand('menu')
       dispatchCommand('options')
       history.replaceState({}, '', '/watch/offline/G123')
+      dispatchCommand('menu')
       dispatchCommand('options')
       history.replaceState({}, '', '/watchlist')
       dispatchCommand('options')
@@ -30,7 +34,7 @@ describe('dispatchCommand', () => {
       window.removeEventListener('cr:player-options', opened)
       history.replaceState({}, '', '/')
     }
-    expect(opened).toHaveBeenCalledTimes(2)
+    expect(opened).toHaveBeenCalledTimes(4)
   })
 })
 

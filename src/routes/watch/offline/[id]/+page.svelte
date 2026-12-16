@@ -278,7 +278,7 @@
     if (menu !== 'none') closeMenu()
   }
 
-  // X: Audio & Subtitles side by side, so changing either needs no trip along the control row.
+  // ☰ (or X): Audio & Subtitles side by side, so changing either needs no trip along the control row.
   function onPlayerOptions() {
     if (menu === 'options') return closeMenu()
     if (!item || status !== 'playing') return
@@ -778,7 +778,7 @@
     </button>
   {/if}
 
-  <!-- audio / subtitle lists: each has its own menu, and X shows both side by side -->
+  <!-- audio / subtitle lists: each has its own menu, and ☰ or X shows both side by side -->
   {#snippet audioItems()}
     <button
       id="pl-aud-0"
@@ -847,7 +847,7 @@
     {/if}
   {/snippet}
 
-  <!-- Audio / Subtitles popup menu (matches the online player); X shows both together -->
+  <!-- Audio / Subtitles popup menu (matches the online player); ☰ or X shows both together -->
   {#if menu === 'options' && item}
     <div id="pl-menu" class="absolute bottom-28 right-8 z-20 grid w-[32rem] grid-cols-2 divide-x divide-white/10 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
       <div class="min-w-0">
