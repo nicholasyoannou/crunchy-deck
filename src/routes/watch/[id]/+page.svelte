@@ -112,6 +112,8 @@
   let loadedId = ''
   const liveMse = new LiveMsePlayer()
   let lanLiveShare = $state(false)
+  let liveSeekSeq = 0
+  let liveSeekReloading = $state(false)
 
   const LICENSE = 'https://cr-license-proxy.prd.crunchyrollsvc.com/v1/license/widevine'
   const CERT =
@@ -151,31 +153,45 @@
   }
   function skip(delta: number) {
     if (!dur) return
-    if (!scrubbing) scrubTime = cur
+    if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
     scrubTime = Math.max(0, Math.min(dur, scrubTime + delta))
     showOverlay()
     if (seekTimer) clearTimeout(seekTimer)
-    seekTimer = setTimeout(commitSeek, 280) // one real seek after the burst of skips settles
+    // Give LAN live share a slightly wider coalesce window so rapid skips trigger one clean stream restart.
+    seekTimer = setTimeout(commitSeek, lanLiveShare ? 380 : 280)
   }
   function seekVideoTo(target: number) {
     if (!video) return
     seekTarget = target
     seeking = true
-    if (liveMse.active && !liveMse.isBuffered(target)) {
+    if ((liveMse.busy || lanLiveShare) && !liveMse.isBuffered(target)) {
+      const mySeek = ++liveSeekSeq
+      liveSeekReloading = true
       buffering = true
       void liveMse
         .seek(target)
         .then(() => {
-          cur = video.currentTime
-          notifyLocalSeek(video.currentTime)
+          if (mySeek !== liveSeekSeq) return
+          liveSeekReloading = false
+          buffering = false
+          seeking = false
+          cur = video && Number.isFinite(video.currentTime) && video.currentTime > 0 ? video.currentTime : target
+          notifyLocalSeek(cur, true)
         })
-        .catch((err) => window.cr?.log(`[wt] live MSE seek error: ${String(err)}`))
-        .finally(() => {
+        .catch((err) => {
+          if (mySeek !== liveSeekSeq) return
+          const msg = String(err?.message ?? err)
+          if (!/Superseded|Aborted/i.test(msg)) {
+            window.cr?.log(`[wt] live MSE seek error: ${msg}`)
+          }
+          liveSeekReloading = false
           buffering = false
           seeking = false
         })
     } else {
+      liveSeekSeq++
+      liveSeekReloading = false
       video.currentTime = target
     }
   }
@@ -279,6 +295,8 @@
         }
       })
       lanLiveShare = true
+      liveSeekSeq++
+      liveSeekReloading = false
       if (info.durationSecs > 0) dur = info.durationSecs
       cur = video.currentTime || atTime
       buffering = false
@@ -314,8 +332,10 @@
       await enterLanLiveShare(guid, sub, atTime, !video?.paused)
       return
     }
-    const wasLive = liveMse.active || lanLiveShare
+    const wasLive = liveMse.busy || lanLiveShare
     if (wasLive) {
+      liveSeekSeq++
+      liveSeekReloading = false
       liveMse.stop()
       lanLiveShare = false
     }
@@ -754,6 +774,8 @@
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
     syncProgress() // final progress push on back/exit
+    liveSeekSeq++
+    liveSeekReloading = false
     liveMse.stop()
     lanLiveShare = false
     releaseNow()
@@ -825,7 +847,7 @@
       canShareVideo: canShare,
       prepareVideoShare: canShare
         ? async () => {
-            if (lanLiveShare && liveMse.active) return true
+            if (lanLiveShare && liveMse.busy) return true
             const liveT = video && Number.isFinite(video.currentTime) && video.currentTime > 0.5 ? video.currentTime : 0
             const at = liveT > 0 ? liveT : cur
             return enterLanLiveShare(audioGuid || epId, curSub, at, !video?.paused)
@@ -836,15 +858,18 @@
         return desc ? { kind: 'live', ...desc } : null
       },
       releaseVideoShare: () => {
-        if (!lanLiveShare && !liveMse.active) return
+        if (!lanLiveShare && !liveMse.busy) return
         const liveT = video && Number.isFinite(video.currentTime) && video.currentTime > 0.5 ? video.currentTime : 0
-        const resumeAt = liveT > 0 ? liveT : cur > 0.5 ? cur : (liveMse.currentDescriptor?.baseSecs ?? 0)
+        const resumeAt = seeking ? seekTarget : liveT > 0 ? liveT : cur > 0.5 ? cur : (liveMse.currentDescriptor?.baseSecs ?? 0)
+        liveSeekSeq++
+        liveSeekReloading = false
         liveMse.stop()
         lanLiveShare = false
         if (!destroyed && s?.contentId === epId) {
           void doLoad(audioGuid || epId, curSub, resumeAt, false)
         }
       },
+      getSeekState: () => (seeking ? { target: seekTarget, reloading: liveSeekReloading } : null),
       getVideo: () => video ?? null,
       applySync: ({ play, seekTo, playbackRate }) => {
         if (!video) return
@@ -882,6 +907,7 @@
     ontimeupdate={() => {
       // while a seek is in flight, ignore the stale playhead so the thumb doesn't snap back;
       // release the hold once the playhead actually reaches the target (covers a missing 'seeked')
+      if (liveSeekReloading) return
       if (seeking) {
         if (Math.abs(video.currentTime - seekTarget) < 0.5) seeking = false
         else return
@@ -894,6 +920,7 @@
       buffering = true
     }}
     onseeked={() => {
+      if (liveSeekReloading) return
       seeking = false
       buffering = false
       cur = video.currentTime

@@ -64,10 +64,17 @@ export class LiveMsePlayer {
   private epoch = 0
   private lastOpts: LiveMseStartOpts | null = null
   private _active = false
+  private _pending = false
+  private desiredAutoplay = true
   private _duration = 0
 
   get active(): boolean {
     return this._active
+  }
+
+  /** True while actively streaming OR while a start/unbuffered seek is still opening. */
+  get busy(): boolean {
+    return this._active || this._pending
   }
 
   get duration(): number {
@@ -98,66 +105,74 @@ export class LiveMsePlayer {
   async start(video: HTMLVideoElement, opts: LiveMseStartOpts): Promise<LiveMseSessionDescriptor> {
     const myEpoch = ++this.epoch
     this.teardownCurrent()
+    this._pending = true
+    this.desiredAutoplay = opts.autoplay !== false
     this.video = video
     this.lastOpts = { ...opts }
 
-    if (!window.cr?.watchTogether?.liveStart) {
-      throw new Error('Local Wi-Fi live streaming is unavailable in this build.')
-    }
+    try {
+      if (!window.cr?.watchTogether?.liveStart) {
+        throw new Error('Local Wi-Fi live streaming is unavailable in this build.')
+      }
 
-    const startMs = opts.startSecs && opts.startSecs > 0 ? Math.round(opts.startSecs * 1000) : 0
-    const res = await window.cr.watchTogether.liveStart({
-      episodeId: opts.episodeId,
-      subtitleLocale: opts.subtitleLocale,
-      startMs,
-      maxHeight: opts.maxHeight
-    })
-    if (myEpoch !== this.epoch) {
-      if (res.ok) void window.cr.watchTogether.liveStop(res.data.sessionId)
-      throw new Error('Superseded')
-    }
-    if (!res.ok) throw new Error(res.error)
-
-    const info = res.data
-    this.sessionId = info.sessionId
-    this.lanToken = info.lanToken
-    this.lanStreamKey = info.lanStreamKey
-    this._baseSecs = info.baseSecs || 0
-    this._duration = info.durationSecs || 0
-
-    if (opts.beforeAttach) {
-      await opts.beforeAttach()
+      const startMs = opts.startSecs && opts.startSecs > 0 ? Math.round(opts.startSecs * 1000) : 0
+      const res = await window.cr.watchTogether.liveStart({
+        episodeId: opts.episodeId,
+        subtitleLocale: opts.subtitleLocale,
+        startMs,
+        maxHeight: opts.maxHeight
+      })
       if (myEpoch !== this.epoch) {
-        this.teardownCurrent()
+        if (res.ok) void window.cr.watchTogether.liveStop(res.data.sessionId)
         throw new Error('Superseded')
       }
-    }
+      if (!res.ok) throw new Error(res.error)
 
-    const descriptor: LiveMseSessionDescriptor = {
-      sessionId: info.sessionId,
-      lanToken: info.lanToken,
-      lanStreamKey: info.lanStreamKey,
-      baseSecs: info.baseSecs,
-      durationSecs: info.durationSecs
-    }
+      const info = res.data
+      this.sessionId = info.sessionId
+      this.lanToken = info.lanToken
+      this.lanStreamKey = info.lanStreamKey
+      this._baseSecs = info.baseSecs || 0
+      this._duration = info.durationSecs || 0
 
-    // Notify LAN guests as soon as the session is live so they connect in parallel with the host's first frame!
-    opts.onSessionStarted?.(descriptor)
+      if (opts.beforeAttach) {
+        await opts.beforeAttach()
+        if (myEpoch !== this.epoch) {
+          this.teardownCurrent()
+          throw new Error('Superseded')
+        }
+      }
 
-    await this.attachAndPump(
-      video,
-      {
-        streamUrl: info.streamUrl,
+      const descriptor: LiveMseSessionDescriptor = {
+        sessionId: info.sessionId,
+        lanToken: info.lanToken,
+        lanStreamKey: info.lanStreamKey,
         baseSecs: info.baseSecs,
-        durationSecs: info.durationSecs,
-        startSecs: opts.startSecs,
-        autoplay: opts.autoplay,
-        readAheadMaxSec: 18
-      },
-      myEpoch
-    )
+        durationSecs: info.durationSecs
+      }
 
-    return descriptor
+      // Notify LAN guests as soon as the session is live so they connect in parallel with the host's first frame!
+      opts.onSessionStarted?.(descriptor)
+
+      await this.attachAndPump(
+        video,
+        {
+          streamUrl: info.streamUrl,
+          baseSecs: info.baseSecs,
+          durationSecs: info.durationSecs,
+          startSecs: opts.startSecs,
+          autoplay: opts.autoplay,
+          readAheadMaxSec: 18
+        },
+        myEpoch
+      )
+
+      return descriptor
+    } finally {
+      if (myEpoch === this.epoch) {
+        this._pending = false
+      }
+    }
   }
 
   /** Consumes a LAN host's HTTP fMP4 fan-out URL directly on a guest device (no local helper process). */
@@ -479,17 +494,20 @@ export class LiveMsePlayer {
 
   async seek(timeSec: number): Promise<void> {
     const v = this.video
-    if (!v || !this._active || !this.lastOpts) return
-    if (this.isBuffered(timeSec)) {
+    if (!v || !this.lastOpts || (!this._active && !this._pending)) return
+    if (this._active && !this._pending && this.isBuffered(timeSec)) {
       v.currentTime = timeSec
       return
     }
-    const wasPlaying = !v.paused
+    // Preserve play/pause intent across rapid superseded seeks (v.paused may be true mid-reload).
+    if (this._active && !this._pending) {
+      this.desiredAutoplay = !v.paused
+    }
     await this.start(v, {
       ...this.lastOpts,
       beforeAttach: undefined,
       startSecs: Math.max(0, timeSec),
-      autoplay: wasPlaying
+      autoplay: this.desiredAutoplay
     })
   }
 
@@ -521,6 +539,7 @@ export class LiveMsePlayer {
 
   stop(): void {
     this.epoch++
+    this._pending = false
     this.teardownCurrent()
     this.lastOpts = null
     this.video = null

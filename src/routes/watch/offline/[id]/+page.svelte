@@ -169,7 +169,7 @@
 
   function skip(delta: number) {
     if (!dur) return
-    if (!scrubbing) scrubTime = cur
+    if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
     scrubTime = Math.max(0, Math.min(dur, scrubTime + delta))
     showOverlay()
@@ -397,6 +397,7 @@
         lanOfflineShare = null
         void window.cr?.watchTogether?.offlineShareStop?.()
       },
+      getSeekState: () => (seeking ? { target: seekTarget, reloading: false } : null),
       getVideo: () => video ?? null,
       applySync: ({ play, seekTo, playbackRate }) => {
         if (!video) return

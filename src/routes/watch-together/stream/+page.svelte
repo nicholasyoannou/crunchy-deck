@@ -33,8 +33,12 @@
 
   let scrubbing = $state(false)
   let scrubTime = $state(0)
+  let pendingSeekTarget: number | null = $state(null)
+  let pendingSeekSetAt = 0
+  let pendingSeekTimer: ReturnType<typeof setTimeout> | null = null
   let seekTimer: ReturnType<typeof setTimeout> | null = null
   let suppressClick = false
+  let lastStreamRefreshReqAt = 0
   let rateNudging = false
   let rateCooldownUntil = 0
   let driftHistory: number[] = []
@@ -104,7 +108,15 @@
   const hasMedia = $derived(($watchTogether.lanStream && lanMediaReady) || !!$watchTogether.remoteStream)
   const locked = $derived($watchTogether.hostOnly)
   const dur = $derived($watchTogether.playback?.duration || $watchTogether.lanStream?.durationSecs || localDur || 0)
-  const shownTime = $derived(scrubbing ? scrubTime : isDirectHttp && lanMediaReady ? localCur : projectedPos)
+  const shownTime = $derived(
+    scrubbing
+      ? scrubTime
+      : pendingSeekTarget !== null
+        ? pendingSeekTarget
+        : isDirectHttp && lanMediaReady
+          ? localCur
+          : projectedPos
+  )
   const progressPct = $derived(dur > 0 ? Math.max(0, Math.min(100, (shownTime / dur) * 100)) : 0)
   const bufferedPct = $derived(dur > 0 && isDirectHttp ? Math.max(0, Math.min(100, (localBuffered / dur) * 100)) : 0)
 
@@ -200,8 +212,9 @@
           rateNudging = false
           rateCooldownUntil = now + 600
           setGuestPlaybackRate(video, 1)
-        } else if (action.seekTo !== undefined && action.seekTo < bStart - 3) {
-          // Host seeked behind our trimmed buffer window — request fresh encrypted stream slice.
+        } else if (action.seekTo !== undefined && action.seekTo < bStart - 3 && pb?.playing && now - lastStreamRefreshReqAt > 2500) {
+          // Host is actively playing behind our trimmed buffer window — request fresh encrypted stream slice.
+          lastStreamRefreshReqAt = now
           requestLanVideoStream(true)
           return
         }
@@ -276,6 +289,7 @@
 
     const targetStart = Math.max(ls.baseSecs, getProjectedHostPosition($watchTogether.playback))
     const autoplay = $watchTogether.playback?.playing !== false
+    localCur = targetStart
 
     // Both online live and offline cached LAN streams arrive as CDVS AES-256-GCM encrypted fMP4
     // chunks decrypted strictly in memory via hardware WebCrypto (zero clear MP4 on Wi-Fi).
@@ -301,6 +315,9 @@
         syncDiagLogged = false
         localCur = v.currentTime || targetStart
         localDur = ls.durationSecs || v.duration || 0
+        if (pendingSeekTarget !== null && Math.abs(localCur - pendingSeekTarget) < 3) {
+          clearPendingSeek()
+        }
         startGuestFrameTracker(v)
         applyLanClockSync(true)
       })
@@ -339,9 +356,37 @@
     void _offset
     if (pb) {
       projectedPos = getProjectedHostPosition(pb)
+      if (
+        pendingSeekTarget !== null &&
+        pb.forceSeek &&
+        Math.abs(pb.position - pendingSeekTarget) > 3 &&
+        Date.now() - pendingSeekSetAt > 700
+      ) {
+        clearPendingSeek()
+      }
       if (isDirectHttp && lanMediaReady) applyLanClockSync(false)
     }
   })
+
+  function clearPendingSeek() {
+    pendingSeekTarget = null
+    if (pendingSeekTimer) {
+      clearTimeout(pendingSeekTimer)
+      pendingSeekTimer = null
+    }
+  }
+
+  function commitRemoteSeek(target: number) {
+    scrubbing = false
+    pendingSeekTarget = target
+    pendingSeekSetAt = Date.now()
+    if (pendingSeekTimer) clearTimeout(pendingSeekTimer)
+    pendingSeekTimer = setTimeout(() => {
+      pendingSeekTarget = null
+      pendingSeekTimer = null
+    }, 6000)
+    sendRemoteControl('seek', target)
+  }
 
   function toggleMute() {
     localMuted = !localMuted
@@ -355,15 +400,14 @@
       sendRemoteControl('seek', 0)
       return
     }
-    const base = scrubbing ? scrubTime : shownTime
+    const base = scrubbing ? scrubTime : pendingSeekTarget !== null ? pendingSeekTarget : shownTime
     const next = Math.max(0, dur > 0 ? Math.min(dur, base + delta) : base + delta)
     scrubbing = true
     scrubTime = next
     if (seekTimer) clearTimeout(seekTimer)
     seekTimer = setTimeout(() => {
-      scrubbing = false
-      sendRemoteControl('seek', scrubTime)
-    }, 240)
+      commitRemoteSeek(scrubTime)
+    }, 340)
   }
 
   function barTime(e: PointerEvent): number {
@@ -392,8 +436,7 @@
 
   function onBarUp() {
     if (!scrubbing) return
-    scrubbing = false
-    sendRemoteControl('seek', scrubTime)
+    commitRemoteSeek(scrubTime)
     suppressClick = true
     setTimeout(() => (suppressClick = false), 60)
   }
@@ -429,6 +472,7 @@
       window.removeEventListener('cr:seek', onSeek)
       if (overlayTimer) clearTimeout(overlayTimer)
       if (seekTimer) clearTimeout(seekTimer)
+      if (pendingSeekTimer) clearTimeout(pendingSeekTimer)
     }
   })
 
@@ -487,6 +531,9 @@
       if (!video) return
       localCur = video.currentTime
       if (Number.isFinite(video.duration) && video.duration > 0) localDur = video.duration
+      if (pendingSeekTarget !== null && lanMediaReady && Math.abs(localCur - pendingSeekTarget) < 3) {
+        clearPendingSeek()
+      }
     }}
     onprogress={() => {
       if (!video) return

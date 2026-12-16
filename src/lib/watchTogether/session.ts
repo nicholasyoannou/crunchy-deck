@@ -116,6 +116,8 @@ export interface PlayerAdapter {
   getLanStream?: () => LanStreamDescriptor | null
   /** Optional hook called when the last LAN screen-share guest disconnects. */
   releaseVideoShare?: () => void
+  /** Optional hook reporting an in-flight seek so broadcasts never emit stale pre-seek/0s positions. */
+  getSeekState?: () => { target: number; reloading: boolean } | null
   getVideo: () => HTMLVideoElement | null
   applySync: (opts: { play?: boolean; seekTo?: number; playbackRate?: number }) => void
 }
@@ -653,22 +655,26 @@ function buildCurrentState(forceSeek = false): PlaybackStatePayload | null {
   const video = activeAdapter.getVideo()
   trackHostVideoFrames(video)
   const duration = video && Number.isFinite(video.duration) ? video.duration : (s.playback?.duration ?? 0)
-  const playing = video ? !video.paused && !video.ended : false
+  const seekState = activeAdapter.getSeekState?.() ?? null
+  const playing = seekState?.reloading ? false : video ? !video.paused && !video.ended : false
   const nowMs = Date.now()
   const outLatencyMs = getLocalOutputLatencyMs()
   // When actively playing, use requestVideoFrameCallback's exact glass presentation time + local
   // audio/compositor output latency so low-latency guests don't play ahead of SteamOS hosts.
   const useFrameClock =
+    !seekState &&
     playing &&
     !forceSeek &&
     hostFrameClock &&
     hostFrameClock.video === video &&
     Math.abs(nowMs - hostFrameClock.displayWallMs) < 1200
-  const position = useFrameClock
-    ? hostFrameClock!.mediaTime
-    : video && Number.isFinite(video.currentTime)
-      ? video.currentTime
-      : (s.playback?.position ?? 0)
+  const position = seekState
+    ? seekState.target
+    : useFrameClock
+      ? hostFrameClock!.mediaTime
+      : video && Number.isFinite(video.currentTime)
+        ? video.currentTime
+        : (s.playback?.position ?? 0)
   const sentAt = (useFrameClock ? hostFrameClock!.displayWallMs : nowMs) + outLatencyMs
   return {
     seq: ++stateSeq,
@@ -3434,12 +3440,13 @@ export function notifyLocalPause(): void {
   } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'pause', by: myProfile().name })
 }
 
-export function notifyLocalSeek(position: number): void {
-  if (suppressDepth > 0) return
+export function notifyLocalSeek(position: number, force = false): void {
+  if (!force && suppressDepth > 0) return
   const s = get(watchTogether)
   if (!s.active) return
   if (s.role === 'host') {
-    invalidateHostFrameClock(false)
+    const v = activeAdapter?.getVideo()
+    invalidateHostFrameClock(!!(v && !v.paused && !v.ended))
     pushHostState(true)
   } else if (!s.hostOnly) sendToHost({ t: 'control', action: 'seek', position, by: myProfile().name })
 }

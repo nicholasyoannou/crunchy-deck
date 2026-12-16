@@ -433,8 +433,10 @@ export interface LiveStreamRegistry {
 
 export function initWatchTogetherLiveStream(runtime: LiveStreamRuntime): LiveStreamRegistry {
   let active: ActiveLiveSession | null = null
+  let startSeq = 0
 
   const stopSession = (sessionId?: string) => {
+    if (!sessionId) startSeq++
     if (!active) return
     if (sessionId && active.id !== sessionId) return
     const cur = active
@@ -458,8 +460,9 @@ export function initWatchTogetherLiveStream(runtime: LiveStreamRuntime): LiveStr
         throw new Error('Episode ID is required.')
       }
 
-      // Strictly one active ephemeral stream at a time.
+      // Strictly one active ephemeral stream at a time; invalidate any in-flight start.
       stopSession()
+      const myStart = ++startSeq
 
       const stream = await resolveStream(opts.episodeId)
       let tokenReleased = false
@@ -467,6 +470,10 @@ export function initWatchTogetherLiveStream(runtime: LiveStreamRuntime): LiveStr
         if (tokenReleased) return
         tokenReleased = true
         await releaseStream(stream.contentId, stream.videoToken).catch(() => {})
+      }
+      if (myStart !== startSeq) {
+        await releaseOnce()
+        throw new Error('Superseded')
       }
 
       const maxHeight = opts.maxHeight !== undefined ? opts.maxHeight : (runtime.defaultMaxHeight() ?? 1080)
@@ -579,6 +586,11 @@ export function initWatchTogetherLiveStream(runtime: LiveStreamRuntime): LiveStr
         stop
       }
       sessionRef = session
+      if (active) {
+        const prev = active
+        active = null
+        prev.stop()
+      }
       active = session
 
       const ready = await new Promise<{ baseSecs: number; durationSecs: number; width: number; height: number }>(
@@ -644,6 +656,12 @@ export function initWatchTogetherLiveStream(runtime: LiveStreamRuntime): LiveStr
           child.stdin!.end(JSON.stringify(job))
         }
       )
+
+      if (myStart !== startSeq || active !== session) {
+        if (active === session) active = null
+        stop()
+        throw new Error('Superseded')
+      }
 
       return {
         sessionId,
