@@ -10,19 +10,20 @@
   import { spoilerFree, setSpoilerFree } from '$lib/playback/spoilerFree'
   import { seekPreviews, setSeekPreviews } from '$lib/playback/seekPreviews'
   import {
-    getSkipBackBtn,
-    getSkipForwardBtn,
-    setSkipBackBtn,
-    setSkipForwardBtn,
-    getPrevEpisodeBtn,
-    getNextEpisodeBtn,
-    setPrevEpisodeBtn,
-    setNextEpisodeBtn,
-    buttonName,
-    armButtonCapture,
+    getSkipBackBinding,
+    getSkipForwardBinding,
+    setSkipBackBinding,
+    setSkipForwardBinding,
+    getPrevEpisodeBinding,
+    getNextEpisodeBinding,
+    setPrevEpisodeBinding,
+    setNextEpisodeBinding,
+    bindingLabel,
+    armBindingCapture,
     cancelButtonCapture,
-    DEFAULT_SKIP_BACK,
-    DEFAULT_SKIP_FORWARD
+    DEFAULT_SKIP_BACK_BINDING,
+    DEFAULT_SKIP_FORWARD_BINDING,
+    type ControlBinding
   } from '$lib/input/bindings'
   import { prefs, loadPrefs, savePref, clearPrefs } from '$lib/api/prefsStore'
   import { avatarUrl, currentProfile, onAvatarError, setCurrentProfile } from '$lib/api/profileStore'
@@ -206,37 +207,54 @@
     setNextEpStyle(s)
   }
 
-  // --- controls: rebindable skip + episode-switch buttons (press a gamepad button to capture it) ---
-  let skipBackBtn = $state(DEFAULT_SKIP_BACK)
-  let skipForwardBtn = $state(DEFAULT_SKIP_FORWARD)
-  let prevEpBtn = $state<number | null>(null)
-  let nextEpBtn = $state<number | null>(null)
+  // --- controls: rebindable skip + episode-switch bindings (single press, double-tap, or 2-button chord) ---
+  let skipBackBind = $state<ControlBinding>(DEFAULT_SKIP_BACK_BINDING)
+  let skipForwardBind = $state<ControlBinding>(DEFAULT_SKIP_FORWARD_BINDING)
+  let prevEpBind = $state<ControlBinding | null>(null)
+  let nextEpBind = $state<ControlBinding | null>(null)
   let capturing = $state<'back' | 'forward' | 'prevEp' | 'nextEp' | null>(null)
+  let captureHint = $state('')
   let captureTimer: ReturnType<typeof setTimeout> | null = null
   function refreshBindings() {
-    skipBackBtn = getSkipBackBtn()
-    skipForwardBtn = getSkipForwardBtn()
-    prevEpBtn = getPrevEpisodeBtn()
-    nextEpBtn = getNextEpisodeBtn()
+    skipBackBind = getSkipBackBinding()
+    skipForwardBind = getSkipForwardBinding()
+    prevEpBind = getPrevEpisodeBinding()
+    nextEpBind = getNextEpisodeBinding()
+  }
+  function stopCapture() {
+    cancelButtonCapture()
+    capturing = null
+    captureHint = ''
+    if (captureTimer) {
+      clearTimeout(captureTimer)
+      captureTimer = null
+    }
   }
   function rebind(which: 'back' | 'forward' | 'prevEp' | 'nextEp') {
-    cancelButtonCapture()
-    if (captureTimer) clearTimeout(captureTimer)
+    stopCapture()
     capturing = which
     const optional = which === 'prevEp' || which === 'nextEp'
-    armButtonCapture((index) => {
-      if (which === 'back' && index !== null) setSkipBackBtn(index)
-      else if (which === 'forward' && index !== null) setSkipForwardBtn(index)
-      else if (which === 'prevEp') setPrevEpisodeBtn(index)
-      else if (which === 'nextEp') setNextEpisodeBtn(index)
-      refreshBindings()
-      capturing = null
-      if (captureTimer) clearTimeout(captureTimer)
-    }, optional)
+    captureHint = optional ? 'Press button, ×2, or hold 2 (B to clear)…' : 'Press button, ×2, or hold 2 (B to cancel)…'
+    armBindingCapture(
+      (binding) => {
+        if (which === 'back' && binding !== null) setSkipBackBinding(binding)
+        else if (which === 'forward' && binding !== null) setSkipForwardBinding(binding)
+        else if (which === 'prevEp') setPrevEpisodeBinding(binding)
+        else if (which === 'nextEp') setNextEpisodeBinding(binding)
+        refreshBindings()
+        stopCapture()
+      },
+      {
+        allowClear: optional,
+        onCancel: () => stopCapture(),
+        onPreview: (text) => {
+          captureHint = text
+        }
+      }
+    )
     captureTimer = setTimeout(() => {
-      cancelButtonCapture()
-      capturing = null
-    }, 6000)
+      stopCapture()
+    }, 8000)
   }
   onDestroy(() => {
     if (phoneQr) void window.cr.trackers.cancelPhone()
@@ -998,7 +1016,7 @@
         <div class="space-y-4 rounded-card bg-surface-1 p-4 text-sm">
           <div>
             <div class="mb-2.5 text-white/70">
-              Skip interval <span class="text-white/40">({buttonName(skipBackBtn)} / {buttonName(skipForwardBtn)})</span>
+              Skip interval <span class="text-white/40">({bindingLabel(skipBackBind)} / {bindingLabel(skipForwardBind)})</span>
             </div>
             <div class="flex flex-wrap gap-2">
               {#each SKIP_OPTIONS as n, i}
@@ -1283,7 +1301,7 @@
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Skip back</span>
             <span class="font-bold {capturing === 'back' ? 'animate-pulse text-brand' : 'text-white/55'}"
-              >{capturing === 'back' ? 'Press a button…' : buttonName(skipBackBtn)}</span>
+              >{capturing === 'back' ? captureHint : bindingLabel(skipBackBind)}</span>
           </button>
           <button
             id="bind-forward"
@@ -1293,7 +1311,7 @@
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Skip forward</span>
             <span class="font-bold {capturing === 'forward' ? 'animate-pulse text-brand' : 'text-white/55'}"
-              >{capturing === 'forward' ? 'Press a button…' : buttonName(skipForwardBtn)}</span>
+              >{capturing === 'forward' ? captureHint : bindingLabel(skipForwardBind)}</span>
           </button>
           <button
             id="bind-prev-ep"
@@ -1302,8 +1320,8 @@
             onclick={() => rebind('prevEp')}
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Previous episode</span>
-            <span class="font-bold {capturing === 'prevEp' ? 'animate-pulse text-brand' : prevEpBtn === null ? 'text-white/35' : 'text-white/55'}"
-              >{capturing === 'prevEp' ? 'Press a button (B to clear)…' : buttonName(prevEpBtn)}</span>
+            <span class="font-bold {capturing === 'prevEp' ? 'animate-pulse text-brand' : prevEpBind === null ? 'text-white/35' : 'text-white/55'}"
+              >{capturing === 'prevEp' ? captureHint : bindingLabel(prevEpBind)}</span>
           </button>
           <button
             id="bind-next-ep"
@@ -1312,13 +1330,13 @@
             onclick={() => rebind('nextEp')}
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Next episode</span>
-            <span class="font-bold {capturing === 'nextEp' ? 'animate-pulse text-brand' : nextEpBtn === null ? 'text-white/35' : 'text-white/55'}"
-              >{capturing === 'nextEp' ? 'Press a button (B to clear)…' : buttonName(nextEpBtn)}</span>
+            <span class="font-bold {capturing === 'nextEp' ? 'animate-pulse text-brand' : nextEpBind === null ? 'text-white/35' : 'text-white/55'}"
+              >{capturing === 'nextEp' ? captureHint : bindingLabel(nextEpBind)}</span>
           </button>
         </div>
         <p class="mt-2 px-1 text-xs text-white/35">
-          Highlight a row, press A, then press L1 / L2 / R1 / R2 / Y / L3 / R3 to assign (nav buttons stay safe).
-          Hold a skip button to fast-forward / rewind. Press B while capturing an episode button to clear it.
+          Highlight a row, press A, then press a button, double-tap it, or hold two together (L1 / L2 / R1 / R2 / Y / L3 / R3; nav buttons stay safe).
+          Hold a skip bind to fast-forward / rewind. Press B while capturing to clear an episode bind or cancel.
         </p>
       </section>
       {:else if section.id === 'tracking'}
