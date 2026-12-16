@@ -109,7 +109,7 @@
   let markers = $state<{ intro: SkipBlock | null; credits: SkipBlock | null; recap: SkipBlock | null; preview: SkipBlock | null } | null>(null)
   let next = $state<NextEpisode | null>(null)
   let nextStyle = $state<NextEpStyle>('full') // 'full' card vs 'minimal' (just "Next episode" + number)
-  let creditsAction = $state<CreditsAction>('next') // Settings › Playback › At the credits
+  let creditsAction = $state<CreditsAction>('skip') // Settings › Playback › At the credits
   let skipShownFor: SkipBlock | null = null // the intro/recap/outro whose Skip button has had its first few seconds
   let skipFresh = $state(false) // Skip button's first few seconds, before it waits for the controls
   let skipFreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -714,9 +714,9 @@
     doLoad(id, 'off', t, true)
   })
 
-  // ---- skip intro/recap/outro + next episode -----------------------------
-  // At the credits: the Next episode card, or Skip Outro then the card (Settings › Playback › At the credits).
-  const endPrompt = $derived(endOfEpisodePrompt(cur, dur, markers?.credits, creditsAction, !!next))
+  // ---- skip intro/recap/outro/preview + next episode ---------------------
+  // At the credits: Skip Outro (default) then the card, or Next episode right away (Settings › Playback › At the credits).
+  const endPrompt = $derived(endOfEpisodePrompt(cur, dur, markers?.credits, creditsAction, !!next, markers?.preview))
   const skipBlock = $derived(
     markers?.intro && cur >= markers.intro.start && cur < markers.intro.end - 0.3
       ? markers.intro
@@ -724,21 +724,30 @@
         ? markers.recap
         : endPrompt === 'skip-outro'
           ? (markers?.credits ?? null)
-          : null
+          : endPrompt === 'skip-preview'
+            ? (markers?.preview ?? null)
+            : null
   )
   const skipLabel = $derived(
-    skipBlock && skipBlock === markers?.credits ? 'Skip Outro' : skipBlock?.type === 'recap' ? 'Skip Recap' : 'Skip Intro'
+    skipBlock && skipBlock === markers?.credits
+      ? 'Skip Outro'
+      : skipBlock && skipBlock === markers?.preview
+        ? 'Skip Preview'
+        : skipBlock?.type === 'recap'
+          ? 'Skip Recap'
+          : 'Skip Intro'
   )
-  // Skip shows for a few seconds when the intro/recap/outro starts, then hides until the controls are brought up.
+  // Skip shows for a few seconds when the intro/recap/outro/preview starts, then hides until the controls are brought up.
   const skipVisible = $derived(!!skipBlock && (skipFresh || overlay))
-  // Intro/recap/outro regions drawn directly on the progress bar (non-white so never confused with buffered).
+  // Intro/recap/outro/preview regions drawn directly on the progress bar (non-white so never confused with buffered).
   const barSegments = $derived(
     dur > 0
       ? (
           [
             ['recap', markers?.recap, 'bg-amber-400/85'],
             ['intro', markers?.intro, 'bg-amber-400/90'],
-            ['outro', markers?.credits, 'bg-sky-400/85']
+            ['outro', markers?.credits, 'bg-sky-400/85'],
+            ['preview', markers?.preview, 'bg-sky-400/70']
           ] as const
         ).flatMap(([key, b, color]) =>
           b && b.start < dur

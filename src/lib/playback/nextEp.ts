@@ -21,16 +21,16 @@ export function setNextEpStyle(s: NextEpStyle): void {
 }
 
 // What the player offers once the credits roll (Settings › Playback › At the credits):
-//  - 'next' : the Next episode card from the start of the credits (the default).
-//  - 'skip' : a Skip Outro button through the credits, then the Next episode card after them.
+//  - 'skip' : a Skip Outro button through the credits, then the Next episode card after them (the default).
+//  - 'next' : the Next episode card from the start of the credits.
 const CREDITS_KEY = 'cr.creditsAction'
 export type CreditsAction = 'next' | 'skip'
 
 export function getCreditsAction(): CreditsAction {
   try {
-    return localStorage.getItem(CREDITS_KEY) === 'skip' ? 'skip' : 'next'
+    return localStorage.getItem(CREDITS_KEY) === 'next' ? 'next' : 'skip'
   } catch {
-    return 'next'
+    return 'skip'
   }
 }
 
@@ -42,16 +42,21 @@ export function setCreditsAction(a: CreditsAction): void {
   }
 }
 
-/** The prompt to show at `t` seconds: Skip Outro while in the credits (when that's the choice), else the Next episode
- *  card from the credits (or after them, when skipping them is the choice), or for the last 20s without credit times. */
+/** The prompt to show at `t` seconds: Skip Outro while in the credits (when that's the choice), Skip Preview while in
+ *  a preview segment, else the Next episode card from the credits (or after them when skipping), or for the last 20s
+ *  without credit times. */
 export function endOfEpisodePrompt(
   t: number,
   duration: number,
   credits: { start: number; end: number } | null | undefined,
   action: CreditsAction,
-  hasNext: boolean
-): 'skip-outro' | 'next' | null {
+  hasNext: boolean,
+  preview?: { start: number; end: number } | null
+): 'skip-outro' | 'skip-preview' | 'next' | null {
   if (credits && action === 'skip' && t >= credits.start && t < credits.end - 0.3) return 'skip-outro'
+  if (preview && t >= preview.start && t < preview.end - 0.3) {
+    if (action === 'skip' || !credits || t < credits.start) return 'skip-preview'
+  }
   if (!hasNext) return null
   if (credits) return t >= (action === 'skip' ? credits.end - 0.3 : credits.start) ? 'next' : null
   return duration > 0 && t >= duration - 20 ? 'next' : null

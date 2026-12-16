@@ -206,8 +206,8 @@
     nextStyle = s
     setNextEpStyle(s)
   }
-  // --- playback: at the credits, the Next episode card or Skip Outro ---
-  let creditsAction = $state<CreditsAction>('next')
+  // --- playback: at the credits, Skip Outro (default) or the Next episode card ---
+  let creditsAction = $state<CreditsAction>('skip')
   function chooseCreditsAction(a: CreditsAction) {
     creditsAction = a
     setCreditsAction(a)
@@ -1134,16 +1134,6 @@
             <div class="mb-2.5 text-white/70">At the credits</div>
             <div class="flex flex-wrap gap-2">
               <button
-                id="credits-next"
-                data-focusable
-                data-focus-self
-                onclick={() => chooseCreditsAction('next')}
-                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {creditsAction ===
-                'next'
-                  ? 'bg-brand text-black'
-                  : 'bg-surface-2 text-white/80'}">Next episode</button
-              >
-              <button
                 id="credits-skip"
                 data-focusable
                 data-focus-self
@@ -1153,10 +1143,20 @@
                   ? 'bg-brand text-black'
                   : 'bg-surface-2 text-white/80'}">Skip outro</button
               >
+              <button
+                id="credits-next"
+                data-focusable
+                data-focus-self
+                onclick={() => chooseCreditsAction('next')}
+                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {creditsAction ===
+                'next'
+                  ? 'bg-brand text-black'
+                  : 'bg-surface-2 text-white/80'}">Next episode</button
+              >
             </div>
             <p class="mt-1.5 text-xs text-white/35">
-              Next episode = the next-episode card when the credits start · Skip outro = a Skip Outro button through the
-              credits, then the card.
+              Skip outro = a Skip Outro button through the credits, then the card · Next episode = the next-episode card
+              when the credits start.
             </p>
           </div>
         </div>
