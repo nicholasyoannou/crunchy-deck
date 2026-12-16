@@ -18,7 +18,7 @@
   import { seekPreviews } from '$lib/playback/seekPreviews'
   import { parseBif } from '$lib/playback/bif'
   import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
-  import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
+  import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
     areAllPeersOnLan,
@@ -268,13 +268,16 @@
   afterNavigate(({ from }) => {
     if (from && from.route.id !== '/watch/[id]') openedFrom = from.url.pathname // not Next/Previous episode
   })
-  function onSeriesPage(e: Event) {
+  function goToSeries(): boolean {
     const id = s?.meta.seriesId
-    if (!id) return // not loaded: View keeps its usual meaning (search)
-    e.preventDefault()
+    if (!id) return false
     const url = `/series/${encodeURIComponent(id)}`
     if (openedFrom === url) history.back()
     else void goto(url, { replaceState: true })
+    return true
+  }
+  function onSeriesPage(e: Event) {
+    if (goToSeries()) e.preventDefault() // not loaded: View keeps its usual meaning (search)
   }
 
   // ---- age rating intro --------------------------------------------------
@@ -949,6 +952,33 @@
       }
     ]
   })
+  const optionActions = $derived.by((): PlayerOptionAction[] => {
+    const out: PlayerOptionAction[] = []
+    if (next) {
+      out.push({
+        key: 'next',
+        label: 'Next episode',
+        icon: 'player-skip-forward',
+        value: next.episodeNumber ? `E${next.episodeNumber}` : undefined,
+        pick: () => {
+          closeMenu()
+          void playNext()
+        }
+      })
+    }
+    if (s?.meta.seriesId) {
+      out.push({
+        key: 'episodes',
+        label: 'Episodes',
+        icon: 'list-details',
+        pick: () => {
+          closeMenu()
+          goToSeries()
+        }
+      })
+    }
+    return out
+  })
   function onEpisodeStep(e: Event) {
     const dir = (e as CustomEvent).detail as number
     if (dir > 0) void playNext()
@@ -1504,6 +1534,7 @@
       eyebrow="Playback options"
       title={s.meta.seriesTitle || s.meta.title || ''}
       sections={optionSections}
+      actions={optionActions}
       bind:view={optView}
       onclose={closeMenu}
     />

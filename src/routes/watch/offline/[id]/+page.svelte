@@ -2,18 +2,19 @@
   import { onMount, onDestroy, untrack } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, afterNavigate } from '$app/navigation'
   import { downloads, refreshDownloads, episodeFromDownload } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
   import { autoNext, getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
+  import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
   import { sessionSubtitle } from '$lib/playback/sessionLanguage'
   import { seekPreviews } from '$lib/playback/seekPreviews'
   import { parseBif } from '$lib/playback/bif'
   import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
-  import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
+  import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
     attachPlayer,
@@ -94,6 +95,28 @@
     playEpisode(prevItem)
   }
 
+  $effect(() => {
+    if (item?.seriesId) {
+      setSeriesReturn({ seriesId: item.seriesId, season: item.seasonNumber, episode: item.episodeNumber })
+    }
+  })
+  let openedFrom = ''
+  afterNavigate(({ from }) => {
+    if (from && from.route.id !== '/watch/offline/[id]') openedFrom = from.url.pathname
+  })
+  function goToSeries(): boolean {
+    const id = item?.seriesId
+    if (!id) return false
+    savePlayhead()
+    const url = `/series/${encodeURIComponent(id)}`
+    if (openedFrom === url) history.back()
+    else void goto(url, { replaceState: true })
+    return true
+  }
+  function onSeriesPage(e: Event) {
+    if (goToSeries()) e.preventDefault()
+  }
+
   // Audio & Subtitles submenus
   let menu = $state<'none' | 'audio' | 'subtitle' | 'options'>('none')
   let menuOpener = ''
@@ -147,6 +170,33 @@
         note: 'Offline episodes play in the quality they were downloaded in.'
       }
     ]
+  })
+  const optionActions = $derived.by((): PlayerOptionAction[] => {
+    const out: PlayerOptionAction[] = []
+    if (nextItem) {
+      out.push({
+        key: 'next',
+        label: 'Next episode',
+        icon: 'player-skip-forward',
+        value: nextItem.episodeNumber ? `E${nextItem.episodeNumber}` : undefined,
+        pick: () => {
+          closeMenu()
+          playNext()
+        }
+      })
+    }
+    if (item?.seriesId) {
+      out.push({
+        key: 'episodes',
+        label: 'Episodes',
+        icon: 'list-details',
+        pick: () => {
+          closeMenu()
+          goToSeries()
+        }
+      })
+    }
+    return out
   })
 
   function fmt(t: number): string {
@@ -512,6 +562,7 @@
     window.addEventListener('cr:seek', onSeekEvent)
     window.addEventListener('cr:closemenu', onCloseMenu)
     window.addEventListener('cr:episode-step', onEpisodeStep)
+    window.addEventListener('cr:player-series', onSeriesPage)
     window.addEventListener('cr:command', showOverlay)
     window.addEventListener('cr:skim-end', onSkimEnd)
     window.addEventListener('cr:player-options', onPlayerOptions)
@@ -559,6 +610,7 @@
     window.removeEventListener('cr:seek', onSeekEvent)
     window.removeEventListener('cr:closemenu', onCloseMenu)
     window.removeEventListener('cr:episode-step', onEpisodeStep)
+    window.removeEventListener('cr:player-series', onSeriesPage)
     window.removeEventListener('cr:command', showOverlay)
     window.removeEventListener('cr:skim-end', onSkimEnd)
     window.removeEventListener('cr:player-options', onPlayerOptions)
@@ -902,6 +954,7 @@
       eyebrow="Playback options"
       title={item.seriesTitle || item.title || ''}
       sections={optionSections}
+      actions={optionActions}
       bind:view={optView}
       onclose={closeMenu}
     />

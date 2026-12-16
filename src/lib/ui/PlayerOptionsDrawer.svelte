@@ -8,6 +8,13 @@
     options: PlayerOption[]
     note?: string
   }
+  export type PlayerOptionAction = {
+    key: string
+    label: string
+    icon: string
+    value?: string
+    pick: () => void
+  }
 </script>
 
 <script lang="ts">
@@ -23,9 +30,17 @@
     eyebrow,
     title,
     sections,
+    actions = [],
     view = $bindable('main'),
     onclose
-  }: { eyebrow: string; title: string; sections: PlayerOptionSection[]; view?: string; onclose: () => void } = $props()
+  }: {
+    eyebrow: string
+    title: string
+    sections: PlayerOptionSection[]
+    actions?: PlayerOptionAction[]
+    view?: string
+    onclose: () => void
+  } = $props()
 
   const current = $derived(sections.find((s) => s.key === view) ?? null)
 
@@ -96,6 +111,17 @@
             <span class="text-white/40"><Icon name="chevron-right" size={16} /></span>
           </button>
         {/each}
+        {#if actions.length}
+          <div class="mt-2 border-t border-white/10 pt-2">
+            {#each actions as act (act.key)}
+              <button id={`plo-act-${act.key}`} data-focusable data-focus-self onclick={act.pick} class={rowCls}>
+                <span class="text-white/70 transition group-select:text-brand"><Icon name={act.icon} /></span>
+                <span class="min-w-0 flex-1">{act.label}</span>
+                {#if act.value}<span class="max-w-[45%] truncate text-sm font-semibold text-white/55">{act.value}</span>{/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
       {/if}
     </div>
 
