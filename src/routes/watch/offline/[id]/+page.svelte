@@ -642,7 +642,7 @@
           data-focusable
           data-focus-self
           data-player-seek
-          data-up="#pl-back"
+          data-up={showNext && nextItem ? '#pl-next' : '#pl-back'}
           data-down="#pl-play"
           role="slider"
           aria-label="Seek"
