@@ -1,5 +1,6 @@
 import type { CrBanner, CrItem, CrRowDescriptor } from './types'
 import { mapBanners } from './map'
+import { clearPageStates } from '$lib/nav/pageState'
 
 export type HomeResult =
   | { ok: true; banners: CrBanner[]; rows: CrRowDescriptor[] }
@@ -75,4 +76,5 @@ export function clearHome(): void {
   cache = null
   rowCache.clear()
   viewState = null
+  clearPageStates()
 }

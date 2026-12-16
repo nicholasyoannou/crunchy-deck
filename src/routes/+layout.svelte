@@ -1,7 +1,8 @@
 <script lang="ts">
   import '../app.css'
   import { onMount } from 'svelte'
-  import { goto } from '$app/navigation'
+  import { goto, beforeNavigate } from '$app/navigation'
+  import { markNavigation } from '$lib/nav/pageState'
   import { startGamepadPoller } from '$lib/input/poller'
   import { startDragScroll } from '$lib/input/dragScroll'
   import { startSteamChordTracker } from '$lib/input/steamChord'
@@ -32,6 +33,10 @@
   import { watchTogether } from '$lib/watchTogether/session'
 
   let { children } = $props()
+
+  beforeNavigate(({ type }) => {
+    markNavigation(type)
+  })
 
   onMount(() => {
     watchDownloads() // one subscription to the main process, for as long as the app runs

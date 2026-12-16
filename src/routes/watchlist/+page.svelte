@@ -1,16 +1,28 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte'
-  import { goto } from '$app/navigation'
+  import { onMount, onDestroy, tick } from 'svelte'
+  import { goto, beforeNavigate, afterNavigate } from '$app/navigation'
   import { page } from '$app/stores'
   import type { CrItem } from '$lib/api/types'
   import { mapItems } from '$lib/api/map'
   import { authGuard } from '$lib/api/guard'
+  import { pageKey, readBackPageState, restorePageView, savePageState } from '$lib/nav/pageState'
   import PosterGrid from '$lib/ui/PosterGrid.svelte'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
   import Icon from '$lib/ui/Icon.svelte'
 
+  type WatchlistSaved = {
+    wlItems: CrItem[]
+    customLists: CustomList[]
+    listItems: CrItem[]
+    listId: string
+  }
+
   let authed = $state(false)
   let error = $state('')
+  let mounted = true
+  let scroller: HTMLElement | undefined = $state()
+  let lastFocusedId: string | null = null
+  let cancelRestore: (() => void) | null = null
 
   // Watchlist tab state
   let wlPhase: 'loading' | 'ready' | 'empty' | 'error' = $state('loading')
@@ -67,51 +79,93 @@
     goto(`/watchlist?tab=lists&list=${encodeURIComponent(list.id)}`)
   }
 
-  async function loadWatchlist() {
-    wlPhase = 'loading'
+  function persistState(url: URL = $page.url) {
+    if (!scroller || !authed) return
+    savePageState<WatchlistSaved>(pageKey(url), {
+      scrollTop: scroller.scrollTop,
+      focusedId: lastFocusedId,
+      data: { wlItems, customLists, listItems, listId: selectedListId }
+    })
+  }
+
+  function onFocusIn(e: FocusEvent) {
+    const t = e.target as HTMLElement | null
+    if (t?.id && t.id !== 'app-content') lastFocusedId = t.id
+  }
+
+  beforeNavigate(({ from }) => {
+    if (from?.url) persistState(from.url)
+  })
+
+  afterNavigate(({ type, to }) => {
+    if (type !== 'popstate' || !to?.url || !authed) return
+    const saved = readBackPageState<WatchlistSaved>(pageKey(to.url))
+    if (!saved) return
+    lastFocusedId = saved.focusedId
+    cancelRestore?.()
+    void tick().then(() => {
+      if (!mounted) return
+      cancelRestore = restorePageView(() => scroller, saved, () => mounted)
+    })
+  })
+
+  async function loadWatchlist(silent = false) {
+    if (!silent) wlPhase = 'loading'
     const res = await window.cr.api.watchlist()
+    if (!mounted) return
     if (!res.ok) {
       if (authGuard(res)) return
-      wlPhase = 'error'
-      error = res.error
+      if (!silent) {
+        wlPhase = 'error'
+        error = res.error
+      }
       return
     }
     wlItems = mapItems(res.data)
     wlPhase = wlItems.length ? 'ready' : 'empty'
   }
 
-  async function loadLists(force = false) {
+  async function loadLists(force = false, silent = false) {
     if (!force && (listsPhase === 'ready' || listsPhase === 'empty' || listsPhase === 'loading')) return
-    listsPhase = 'loading'
+    if (!silent) listsPhase = 'loading'
     const res = await window.cr.api.lists()
+    if (!mounted) return
     if (!res.ok) {
       if (authGuard(res)) return
-      listsPhase = 'error'
-      error = res.error
+      if (!silent) {
+        listsPhase = 'error'
+        error = res.error
+      }
       return
     }
     customLists = res.data
     listsPhase = customLists.length ? 'ready' : 'empty'
   }
 
-  async function loadSelectedList(listId: string) {
+  async function loadSelectedList(listId: string, silent = false) {
     activeListIdLoaded = listId
-    listItemsPhase = 'loading'
-    listItemsError = ''
-    deleteArmed = false
+    if (!silent) {
+      listItemsPhase = 'loading'
+      listItemsError = ''
+      deleteArmed = false
+    }
     const res = await window.cr.api.listItems(listId)
-    if (activeListIdLoaded !== listId) return
+    if (!mounted || activeListIdLoaded !== listId) return
     if (!res.ok) {
       if (authGuard(res)) return
-      listItemsPhase = 'error'
-      listItemsError = res.error
+      if (!silent) {
+        listItemsPhase = 'error'
+        listItemsError = res.error
+      }
       return
     }
     listItems = mapItems(res.data)
     listItemsPhase = listItems.length ? 'ready' : 'empty'
-    requestAnimationFrame(() => {
-      document.getElementById(listItems.length ? 'cl-0' : 'cl-back')?.focus()
-    })
+    if (!silent) {
+      requestAnimationFrame(() => {
+        document.getElementById(listItems.length ? 'cl-0' : 'cl-back')?.focus()
+      })
+    }
   }
 
   async function submitCreateList() {
@@ -162,7 +216,36 @@
       return
     }
     authed = true
+    const saved = readBackPageState<WatchlistSaved>(pageKey($page.url))
+    if (saved?.data) {
+      wlItems = saved.data.wlItems
+      wlPhase = wlItems.length ? 'ready' : 'empty'
+      customLists = saved.data.customLists
+      listsPhase = customLists.length ? 'ready' : 'empty'
+      if (selectedListId && saved.data.listId === selectedListId) {
+        activeListIdLoaded = selectedListId
+        listItems = saved.data.listItems
+        listItemsPhase = listItems.length ? 'ready' : 'empty'
+      }
+      lastFocusedId = saved.focusedId
+      await tick()
+      if (!mounted) return
+      const fallback = selectedListId
+        ? 'cl-0'
+        : tab === 'lists'
+          ? (customLists.length ? 'list-0' : 'list-new')
+          : (wlItems.length ? 'wl-0' : 'tab-watchlist')
+      cancelRestore = restorePageView(() => scroller, saved, () => mounted, fallback)
+      // Silently refresh in background so watchlist/list changes on the series page stay current.
+      void loadWatchlist(true)
+      void loadLists(true, true)
+      if (selectedListId && saved.data.listId === selectedListId) {
+        void loadSelectedList(selectedListId, true)
+      }
+      return
+    }
     await Promise.all([loadWatchlist(), loadLists(true)])
+    if (!mounted) return
     requestAnimationFrame(() => {
       const target = selectedListId
         ? 'cl-0'
@@ -174,6 +257,9 @@
   })
 
   onDestroy(() => {
+    mounted = false
+    cancelRestore?.()
+    persistState()
     window.removeEventListener('cr:lists-tab', onListsTabEvent)
   })
 
@@ -188,7 +274,7 @@
   })
 </script>
 
-<div class="h-screen overflow-y-auto px-10 py-8">
+<div bind:this={scroller} onfocusin={onFocusIn} onscroll={() => persistState()} class="h-screen overflow-y-auto px-10 py-8">
   {#if selectedListId}
     <!-- Single Crunchylist detail view -->
     <div class="mb-6 flex flex-wrap items-center justify-between gap-4">

@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy, tick } from 'svelte'
+  import { page } from '$app/stores'
   import { goto } from '$app/navigation'
+  import { pageKey, readBackPageState, restorePageView, savePageState } from '$lib/nav/pageState'
   import ButtonGlyph from '$lib/ui/ButtonGlyph.svelte'
   import { openEpisodeOptions } from '$lib/ui/episodeOptions'
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
@@ -19,14 +21,44 @@
     stageLabel
   } from '$lib/downloads/store'
 
+  const stateKey = pageKey($page.url)
   let phase = $state<'loading' | 'ready'>('loading')
   let online = $state(typeof navigator === 'undefined' || navigator.onLine)
+  let mounted = true
+  let scroller: HTMLElement | undefined = $state()
+  let lastFocusedId: string | null = null
+  let cancelRestore: (() => void) | null = null
+
+  function persistState() {
+    if (phase !== 'ready' || !scroller) return
+    savePageState(stateKey, { scrollTop: scroller.scrollTop, focusedId: lastFocusedId })
+  }
+
+  function onFocusIn(e: FocusEvent) {
+    const t = e.target as HTMLElement | null
+    if (t?.id && t.id !== 'app-content') lastFocusedId = t.id
+  }
 
   onMount(async () => {
     if (!window.cr) return
+    const saved = readBackPageState(stateKey)
     await refreshDownloads()
+    if (!mounted) return
     phase = 'ready'
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('#app-content [data-focusable]')?.focus())
+    if (saved) {
+      lastFocusedId = saved.focusedId
+      await tick()
+      if (!mounted) return
+      cancelRestore = restorePageView(() => scroller, saved, () => mounted)
+    } else {
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('#app-content [data-focusable]')?.focus())
+    }
+  })
+
+  onDestroy(() => {
+    mounted = false
+    cancelRestore?.()
+    persistState()
   })
 
   const tool = $derived($downloads.tool)
@@ -103,7 +135,7 @@
 
 <svelte:window ononline={() => (online = true)} onoffline={() => (online = false)} />
 
-<div class="h-screen overflow-y-auto px-10 py-8">
+<div bind:this={scroller} onfocusin={onFocusIn} onscroll={persistState} class="h-screen overflow-y-auto px-10 py-8">
   <div class="mb-6 flex items-baseline justify-between gap-4">
     <h1 class="flex items-center gap-3 text-2xl font-black">
       Downloads
