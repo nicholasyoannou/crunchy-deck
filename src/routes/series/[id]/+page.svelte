@@ -6,13 +6,15 @@
   import { downloads, refreshDownloads, downloadSeriesKey, episodeFromDownload } from '$lib/downloads/store'
   import { authGuard } from '$lib/api/guard'
   import { takeHint, type SeriesHint } from '$lib/api/seriesHint'
-  import { takeSeriesReturn } from '$lib/playback/seriesReturn'
+  import { takeSeriesReturn, getReturnToEpisode } from '$lib/playback/seriesReturn'
   import type { CrSeriesInfo, CrSeason, CrEpisode, CrUpNext } from '$lib/api/types'
   import SeriesHero from '$lib/ui/SeriesHero.svelte'
   import EpisodeGrid from '$lib/ui/EpisodeGrid.svelte'
   import { openEpisodeOptions, openSeriesOptions } from '$lib/ui/episodeOptions'
+  import { openTrailerOverlay } from '$lib/ui/trailerOverlay'
   import { prefs, loadPrefs } from '$lib/api/prefsStore'
   import { checkContentRestriction } from '$lib/data/contentRatings'
+  import { formatAvailabilityNote } from '$lib/data/availabilityNotes'
 
   const startId = $page.params.id ?? ''
   let hint: SeriesHint | null = $state(takeHint(startId))
@@ -23,7 +25,7 @@
   let selected = $state(0)
   let episodes: CrEpisode[] = $state([])
   let epsLoading = $state(true)
-  let upNext: CrUpNext = $state(null)
+  let upNext = $state<CrUpNext>(null)
   let inWatchlist: boolean | null = $state(null)
   let wlBusy = false
   let error = $state('')
@@ -53,6 +55,10 @@
     if (!info?.maturityRating || !$prefs) return null
     const res = checkContentRestriction(info.maturityRating, $prefs.extendedMaturityRating, $prefs.matureContent, $prefs.country)
     return res.restricted ? res : null
+  })
+  const playable = $derived.by(() => {
+    const u = upNext
+    return epsLoading || episodes.length > 0 || !!(u && !u.fullyWatched)
   })
 
   // ?downloaded (Downloads › a series): only what is saved on the device, so the page works offline.
@@ -95,11 +101,21 @@
     const next = all.find((e) => e.progress && !e.watched) ?? all.find((e) => !e.watched)
     if (next && all.some((e) => e.progress)) {
       upNext = { id: next.id, seasonNumber: next.seasonNumber, episodeNumber: next.episodeNumber, playhead: next.playhead ?? 0, fullyWatched: false }
-      selected = numbers.indexOf(next.seasonNumber)
+      if (getReturnToEpisode()) selected = numbers.indexOf(next.seasonNumber)
+    }
+    if (spot) {
+      const want = numbers.indexOf(spot.season ?? -1)
+      if (want >= 0) selected = want
     }
     epsLoading = false
     phase = 'ready'
-    focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+    const curEps = seasons[selected] ? savedEpisodes(seasons[selected].number) : []
+    const ep = spot?.episode != null ? curEps.findIndex((e) => e.episodeNumber === spot.episode) : -1
+    if (ep >= 0) {
+      focusIfIdle(() => document.getElementById(`ep-${ep}`), 'hero-play')
+    } else {
+      focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+    }
   }
 
   async function toggleWatchlist(): Promise<boolean | null> {
@@ -165,6 +181,25 @@
     window.addEventListener('cr:season-step', onStep)
     return () => window.removeEventListener('cr:season-step', onStep)
   })
+
+  const heroTrailer = $derived.by(() => {
+    const curSeason = seasons[selected]
+    return (curSeason && seasonTrailers[curSeason.id]) || seriesTrailer
+  })
+  function playHeroTrailer() {
+    const t = heroTrailer
+    if (!t?.id) return
+    const curSeason = seasons[selected]
+    const series = info?.title ?? hint?.title ?? 'Trailer'
+    const fallbackTitle = curSeason && seasonTrailers[curSeason.id] ? curSeason.title : series
+    openTrailerOverlay({
+      title: t.title?.trim() || fallbackTitle,
+      channel: t.channel?.trim() || '',
+      videoId: t.id,
+      url: t.url,
+      returnFocusId: 'hero-trailer'
+    })
+  }
 
   function play(epId: string, t = 0) {
     const local = saved.find((i) => i.episodeId === epId)
@@ -235,9 +270,19 @@
       error = res.error
       return
     }
-    info = mapSeriesInfo(res.data.series)
+    const mappedInfo = mapSeriesInfo(res.data.series)
+    if (!mappedInfo) {
+      phase = 'error'
+      error = 'This series is not available.'
+      return
+    }
+    info = mappedInfo
     seasons = mapSeasons(res.data.seasons)
     upNext = res.data.upNext
+    if (!seasons.length) {
+      episodes = []
+      epsLoading = false
+    }
     phase = 'ready'
     // Focus the hero as soon as it renders so the first D-pad press works while episodes still load.
     focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
@@ -252,7 +297,7 @@
       if (ep >= 0) {
         focusIfIdle(() => document.getElementById(`ep-${ep}`), 'hero-play')
       } else {
-        focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'))
+        focusIfIdle(() => document.querySelector<HTMLElement>('#app-content [data-focusable]'), playable ? undefined : 'hero-play')
       }
     }
   }
@@ -267,7 +312,8 @@
   </div>
 {:else}
   <div class="h-screen overflow-y-auto" style="scroll-padding-top:1.5rem">
-    <SeriesHero {hint} {info} {upNext} onplay={playMain}
+    <SeriesHero {hint} {info} {upNext} {playable} onplay={playMain}
+      ontrailer={heroTrailer ? playHeroTrailer : undefined}
       {inWatchlist}
       restricted={restriction}
       ontoggle={downloadedView ? undefined : toggleWatchlist}
@@ -282,8 +328,8 @@
               id={`season-${i}`}
               data-focusable
               data-focus-self
-              data-up="#hero-play"
-              data-down="#ep-0"
+              data-up={playable ? '#hero-play' : heroTrailer ? '#hero-trailer' : undefined}
+              data-down={episodes.length ? '#ep-0' : undefined}
               data-left={i > 0 ? `#season-${i - 1}` : undefined}
               data-right={i < seasons.length - 1 ? `#season-${i + 1}` : undefined}
               onclick={() => selectSeason(i)}
@@ -296,7 +342,18 @@
         </div>
       {/if}
 
-      <EpisodeGrid {episodes} loading={epsLoading} onplay={play} onoptions={openOptions} />
+      <EpisodeGrid
+        {episodes}
+        loading={epsLoading}
+        onplay={play}
+        onoptions={openOptions}
+        emptyTitle={seasons.length > 1 ? 'No episodes in this season' : 'No episodes available'}
+        emptyDetail={info?.availabilityNotes
+          ? formatAvailabilityNote(info.availabilityNotes)
+          : seasons.length > 1
+            ? "This season doesn't have any episodes available to watch yet."
+            : "This series doesn't have any episodes available to watch yet."}
+      />
     </div>
   </div>
 {/if}

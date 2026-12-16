@@ -2,12 +2,14 @@ import { describe, expect, it } from 'vitest'
 import {
   ClockSync,
   computeSyncAction,
+  extraMediaId,
   formatProximityPin,
   generateRoomCode,
   isCrAvatarFile,
   isPrivateLanHost,
   normalizeProximityPin,
   normalizeRoomCode,
+  parseExtraMedia,
   parseJoinTarget
 } from './syncEngine'
 
@@ -132,5 +134,56 @@ describe('computeSyncAction', () => {
     expect(isPrivateLanHost('172.32.0.1')).toBe(false)
     expect(isPrivateLanHost('example.com')).toBe(false)
     expect(isPrivateLanHost('')).toBe(false)
+  })
+})
+
+describe('openings and trailers shared by the host', () => {
+  it('accepts AnimeThemes and kara.moe videos and YouTube trailer ids', () => {
+    const theme = parseExtraMedia({
+      kind: 'theme',
+      src: 'https://v.animethemes.moe/Frieren-OP1.webm',
+      eyebrow: 'Opening 1',
+      title: 'Yuusha',
+      subtitle: 'YOASOBI'
+    })
+    expect(theme).toEqual({ kind: 'theme', src: 'https://v.animethemes.moe/Frieren-OP1.webm', eyebrow: 'Opening 1', title: 'Yuusha', subtitle: 'YOASOBI' })
+    expect(extraMediaId(theme!)).toBe('theme:https://v.animethemes.moe/Frieren-OP1.webm')
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://kara.moe/hardsubs/abc-123.mp4' })).not.toBeNull()
+    const trailer = parseExtraMedia({ kind: 'trailer', videoId: 'dQw4w9WgXcQ', title: 'PV', channel: 'Aniplex' })
+    expect(trailer).toEqual({ kind: 'trailer', videoId: 'dQw4w9WgXcQ', title: 'PV', channel: 'Aniplex' })
+    expect(extraMediaId(trailer!)).toBe('trailer:dQw4w9WgXcQ')
+  })
+
+  it('refuses untrusted hosts, traversal, wrong extensions, query/hash, or malformed ids, and sanitizes text', () => {
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://evil.example/x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'http://v.animethemes.moe/x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://v.animethemes.moe.evil.example/x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://v.animethemes.moe/../x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://kara.moe/hardsubs/../other/x.mp4' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://kara.moe/hardsubs/%2e%2e/x.mp4' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://v.animethemes.moe/x.webm?y=1' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://v.animethemes.moe/x.webm#frag' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://v.animethemes.moe:8443/x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://user@v.animethemes.moe/x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://v.animethemes.moe/sub/x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://v.animethemes.moe/x.mp4' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://kara.moe/other/x.mp4' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'theme', src: 'https://kara.moe/hardsubs/x.webm' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'trailer', videoId: 'abc"<script>' })).toBeNull()
+    expect(parseExtraMedia({ kind: 'trailer', videoId: 'x'.repeat(40) })).toBeNull()
+    expect(parseExtraMedia({ kind: 'episode' })).toBeNull()
+    expect(parseExtraMedia('theme')).toBeNull()
+    const clean = parseExtraMedia({
+      kind: 'trailer',
+      videoId: 'dQw4w9WgXcQ',
+      title: `  \u202eFrieren\nPV\t${'x'.repeat(500)}`,
+      channel: '  Aniplex\r\n '
+    })
+    expect(clean?.kind).toBe('trailer')
+    if (clean?.kind === 'trailer') {
+      expect(clean.title).toHaveLength(200)
+      expect(clean.title.startsWith('FrierenPV')).toBe(true)
+      expect(clean.channel).toBe('Aniplex')
+    }
   })
 })

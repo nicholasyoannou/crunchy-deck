@@ -3,6 +3,18 @@
   import { untrack } from 'svelte'
   import { themePlayer } from './themePlayer'
   import ButtonGlyph from './ButtonGlyph.svelte'
+  import {
+    watchTogether,
+    attachPlayer,
+    isRoomControlsLocked,
+    notifyControlsLocked,
+    notifyLocalPlay,
+    notifyLocalPause,
+    notifyLocalSeek,
+    notifyPlayerReady,
+    shouldAutoplayExtra
+  } from '$lib/watchTogether/session'
+  import { extraMediaId, type ExtraMedia } from '$lib/watchTogether/syncEngine'
 
   // Same look and buttons as the trailer player (electron/trailerUi.ts): A play/pause, Left/Right 10s, B close;
   // Y swaps to the karaoke version (kara.moe) and back, carrying on from the same point.
@@ -29,9 +41,52 @@
   let scrubTarget: number | null = $state(null)
   let lastSeekTarget: number | null = null
   let resumeAt = 0 // where to pick up after swapping versions or recovering from a 503
+  let resumePlaying = $state(true)
+  let initialPlayNotified = false
+  let pendingSync: { play?: boolean; seekTo?: number; playbackRate?: number } | null = null
   let hideTimer: ReturnType<typeof setTimeout> | undefined
   let scrubTimer: ReturnType<typeof setTimeout> | undefined
   let retryTimer: ReturnType<typeof setTimeout> | undefined
+
+  function currentExtraId(): string {
+    return src ? `theme:${src}` : ''
+  }
+
+  function applySyncToVideo(v: HTMLVideoElement | undefined, opts: { play?: boolean; seekTo?: number; playbackRate?: number }) {
+    if (!v || v.readyState < 1) {
+      pendingSync = {
+        play: opts.play !== undefined ? opts.play : pendingSync?.play,
+        seekTo: opts.seekTo !== undefined ? opts.seekTo : pendingSync?.seekTo,
+        playbackRate: opts.playbackRate !== undefined ? opts.playbackRate : pendingSync?.playbackRate
+      }
+      if (opts.play === false) {
+        resumePlaying = false
+        v?.pause()
+      } else if (opts.play === true) {
+        resumePlaying = true
+      }
+      return
+    }
+    if (opts.seekTo !== undefined) {
+      clearTimeout(scrubTimer)
+      scrubTimer = undefined
+      scrubTarget = null
+      const clamped = v.duration > 0 ? Math.max(0, Math.min(v.duration, opts.seekTo)) : Math.max(0, opts.seekTo)
+      lastSeekTarget = clamped
+      v.currentTime = clamped
+      time = clamped
+    }
+    if (opts.playbackRate !== undefined && Math.abs((v.playbackRate || 1) - opts.playbackRate) > 0.004) {
+      v.playbackRate = opts.playbackRate
+    }
+    if (opts.play === true) {
+      resumePlaying = true
+      void v.play().catch(() => {})
+    } else if (opts.play === false) {
+      resumePlaying = false
+      v.pause()
+    }
+  }
 
   const shownTime = $derived(scrubTarget ?? time)
   const progressPct = $derived(duration > 0 ? Math.max(0, Math.min(100, (shownTime / duration) * 100)) : 0)
@@ -80,6 +135,7 @@
     lastSeekTarget = target
     buffering = !isBufferedAt(video, target)
     video.currentTime = target
+    notifyLocalSeek(target, false, currentExtraId())
   }
 
   function triggerRetryNow() {
@@ -127,6 +183,9 @@
     src = $themePlayer.src
     sing = false
     resumeAt = 0
+    resumePlaying = shouldAutoplayExtra(src ? `theme:${src}` : '')
+    initialPlayNotified = false
+    pendingSync = null
     lastSeekTarget = null
     scrubTarget = null
     time = duration = bufferedEnd = 0
@@ -139,13 +198,28 @@
     const onCmd = (e: Event) => {
       const cmd = (e as CustomEvent<string>).detail
       const v = video
+      const extraId = currentExtraId()
+      if ((cmd === 'toggle' || cmd === 'back' || cmd === 'forward') && extraId && isRoomControlsLocked(extraId)) {
+        notifyControlsLocked()
+        show()
+        return
+      }
       if (cmd === 'toggle') {
         if (failed) {
           triggerRetryNow()
         } else if (v) {
           if (scrubTarget !== null) commitScrub()
+          const willPlay = v.paused || v.ended
           if (v.ended) v.currentTime = 0
-          void (v.paused || v.ended ? v.play() : v.pause())
+          if (willPlay) {
+            resumePlaying = true
+            void v.play().catch(() => {})
+            notifyLocalPlay(extraId)
+          } else {
+            resumePlaying = false
+            v.pause()
+            notifyLocalPause(extraId)
+          }
         }
       }
       if (v && (cmd === 'back' || cmd === 'forward')) {
@@ -159,6 +233,7 @@
           lastSeekTarget = next
           v.currentTime = next
           time = next
+          notifyLocalSeek(next, false, extraId)
         } else {
           scrubTarget = next
           clearTimeout(scrubTimer)
@@ -169,6 +244,9 @@
         clearTimeout(scrubTimer)
         clearTimeout(retryTimer)
         resumeAt = scrubTarget ?? v?.currentTime ?? 0
+        resumePlaying = v ? !v.paused && !v.ended : true
+        initialPlayNotified = false
+        pendingSync = null
         scrubTarget = null
         lastSeekTarget = null
         sing = !sing
@@ -189,6 +267,31 @@
       video?.pause() // silent while it fades out
     }
   })
+
+  // Watch Together: the open song is what the room watches. Guests open it with the host, and play/pause/seek
+  // follow whoever presses them (only the host in host-only rooms). Y's karaoke swap is a new song for the room.
+  $effect(() => {
+    if (!$themePlayer.open || !src) return
+    const extra: ExtraMedia = { kind: 'theme', src, eyebrow: $themePlayer.eyebrow, title: $themePlayer.title, subtitle: $themePlayer.subtitle }
+    return attachPlayer({
+      episodeId: extraMediaId(extra),
+      extra,
+      seriesId: null,
+      title: [extra.eyebrow, extra.title].filter(Boolean).join(' · '),
+      seriesTitle: '',
+      seasonNumber: null,
+      episodeNumber: null,
+      canShareVideo: false,
+      getSeekState: () =>
+        scrubTarget !== null
+          ? { target: scrubTarget, reloading: false }
+          : resumeAt > 0
+            ? { target: resumeAt, reloading: true }
+            : null,
+      getVideo: () => video ?? null,
+      applySync: (opts) => applySyncToVideo(video, opts)
+    })
+  })
 </script>
 
 {#if $themePlayer.open}
@@ -198,7 +301,7 @@
       <video
         bind:this={video}
         {src}
-        autoplay
+        autoplay={resumePlaying}
         playsinline
         preload="auto"
         ontimeupdate={(e) => {
@@ -210,10 +313,23 @@
         onloadedmetadata={(e) => {
           const v = e.currentTarget
           duration = v.duration || duration
-          if (resumeAt > 0 && v.duration > 1) {
-            v.currentTime = Math.min(resumeAt, v.duration - 1)
+          if (pendingSync) {
+            const queued = pendingSync
+            pendingSync = null
+            resumeAt = 0
+            applySyncToVideo(v, queued)
+          } else if (resumeAt > 0 && v.duration > 1) {
+            const target = Math.min(resumeAt, v.duration - 1)
+            resumeAt = 0
+            v.currentTime = target
+            time = target
+            if (!resumePlaying) v.pause()
+          } else {
+            resumeAt = 0
+            if (!resumePlaying) v.pause()
           }
-          resumeAt = 0
+          const extraId = currentExtraId()
+          if (extraId) notifyPlayerReady(extraId)
         }}
         onwaiting={() => (buffering = true)}
         onseeking={() => {
@@ -228,12 +344,24 @@
           paused = ended = buffering = retrying = failed = false
           retryCount = 0
           lastSeekTarget = null
+          if (!initialPlayNotified && $watchTogether.active && $watchTogether.role === 'host') {
+            initialPlayNotified = true
+            notifyLocalPlay(currentExtraId())
+          }
         }}
-        onplay={() => (paused = ended = false)}
-        onpause={() => (paused = true)}
+        onplay={() => {
+          paused = ended = false
+        }}
+        onpause={() => {
+          paused = true
+        }}
         onended={() => {
           ended = true
+          paused = true
           buffering = false
+          if ($watchTogether.active && $watchTogether.role === 'host') {
+            notifyLocalPause(currentExtraId())
+          }
         }}
         onerror={handleVideoError}
         onclick={() => window.dispatchEvent(new CustomEvent('cr:theme-cmd', { detail: 'toggle' }))}
@@ -258,6 +386,12 @@
           <p class="mb-1 font-bold text-white">This video couldn't be played</p>
           <p class="text-sm text-white/55">{sing ? 'kara.moe' : 'AnimeThemes'} may be rate-limiting or unreachable. Press A to retry.</p>
         </div>
+      </div>
+    {/if}
+
+    {#if $watchTogether.active && $watchTogether.toast}
+      <div class="pointer-events-none absolute right-8 top-7 z-10 rounded-full bg-black/80 px-4 py-1.5 text-xs font-semibold text-white ring-1 ring-white/15">
+        {$watchTogether.toast.text}
       </div>
     {/if}
 

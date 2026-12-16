@@ -1,12 +1,16 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte'
-  import { goto } from '$app/navigation'
+  import { onMount, onDestroy, tick } from 'svelte'
+  import { page } from '$app/stores'
+  import { goto, beforeNavigate } from '$app/navigation'
   import type { CrItem } from '$lib/api/types'
   import { mapItems } from '$lib/api/map'
   import { authGuard } from '$lib/api/guard'
+  import { pageKey, readBackPageState, restorePageView, savePageState } from '$lib/nav/pageState'
   import PosterGrid from '$lib/ui/PosterGrid.svelte'
   import OnScreenKeyboard from '$lib/ui/OnScreenKeyboard.svelte'
 
+  type SearchSaved = { query: string; items: CrItem[]; phase: 'idle' | 'ready' }
+  const stateKey = pageKey($page.url)
   let query = $state('')
   let items: CrItem[] = $state([])
   let phase: 'idle' | 'searching' | 'ready' | 'error' = $state('idle')
@@ -16,8 +20,30 @@
   // Steam launch -> rely on the Steam OSK over the native field; bare launch -> in-app keyboard.
   let useOSK = $state(false)
   let editingSearch = $state(false)
+  let mounted = true
+  let scroller: HTMLElement | undefined = $state()
+  let lastFocusedId: string | null = null
+  let cancelRestore: (() => void) | null = null
 
   let inputEl: HTMLInputElement | undefined = $state()
+
+  function persistState() {
+    if (!scroller?.isConnected || (phase !== 'ready' && !query.trim())) return
+    savePageState<SearchSaved>(stateKey, {
+      scrollTop: scroller.scrollTop,
+      focusedId: lastFocusedId,
+      data: { query, items, phase: phase === 'ready' ? 'ready' : 'idle' }
+    })
+  }
+
+  beforeNavigate(() => {
+    persistState()
+  })
+
+  function onFocusIn(e: FocusEvent) {
+    const t = e.target as HTMLElement | null
+    if (t?.id && t.id !== 'app-content') lastFocusedId = t.id
+  }
 
   function beginEditSearch() {
     editingSearch = true
@@ -50,6 +76,17 @@
       return
     }
     useOSK = !window.cr.steam
+    const saved = readBackPageState<SearchSaved>(stateKey)
+    if (saved?.data && (saved.data.query || saved.data.items.length)) {
+      query = saved.data.query
+      items = saved.data.items
+      phase = saved.data.phase
+      lastFocusedId = saved.focusedId
+      await tick()
+      if (!mounted) return
+      cancelRestore = restorePageView(() => scroller, saved, () => mounted, items.length ? 'search-0' : 'search-input-btn')
+      return
+    }
     if (useOSK) {
       // Bare launch: land on the in-app keyboard so typing starts immediately.
       requestAnimationFrame(() => document.getElementById('key-1-0')?.focus())
@@ -60,7 +97,10 @@
   })
 
   onDestroy(() => {
+    mounted = false
+    cancelRestore?.()
     clearTimeout(timer)
+    persistState()
     if (document.activeElement === inputEl) inputEl?.blur()
   })
 
@@ -93,7 +133,7 @@
   }
 </script>
 
-<div class="h-screen overflow-y-auto px-10 py-8">
+<div bind:this={scroller} onfocusin={onFocusIn} onscroll={persistState} class="h-screen overflow-y-auto px-10 py-8">
   <!-- query field — Press-A-to-edit button on Steam once dismissed so navigation never re-opens OSK -->
   <div class="mb-4 flex items-center gap-3">
     <span class="text-lg text-white/40">🔍</span>

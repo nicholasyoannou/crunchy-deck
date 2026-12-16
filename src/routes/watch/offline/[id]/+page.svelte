@@ -1,13 +1,21 @@
 <script lang="ts">
-  import { onMount, onDestroy } from 'svelte'
+  import { onMount, onDestroy, untrack } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, afterNavigate } from '$app/navigation'
   import { downloads, refreshDownloads, episodeFromDownload } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
-  import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { autoNext, getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
+  import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
+  import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
+  import { sessionSubtitle } from '$lib/playback/sessionLanguage'
+  import { seekPreviews } from '$lib/playback/seekPreviews'
+  import { parseBif } from '$lib/playback/bif'
+  import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
+  import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
+  import Icon from '$lib/ui/Icon.svelte'
   import {
     watchTogether,
     attachPlayer,
@@ -31,9 +39,11 @@
   let dur = $state(0)
   let scrubbing = $state(false)
   let scrubTime = $state(0)
+  let skimLevel = $state(1)
   let seekTimer: ReturnType<typeof setTimeout> | null = null
   let seeking = $state(false)
   let seekTarget = $state(0)
+  let destroyed = false
 
   let overlay = $state(true)
   let overlayTimer: ReturnType<typeof setTimeout> | null = null
@@ -43,6 +53,8 @@
   let loadedId = ''
   let nextStyle = $state<NextEpStyle>('full')
   let nextShown = false
+  let nextFresh = $state(false) // the Next episode card's first few seconds, as with Skip Intro online
+  let nextFreshTimer: ReturnType<typeof setTimeout> | null = null
 
   // Completed saved episodes belonging to the same series, ordered for next/previous navigation.
   const seriesItems = $derived.by(() => {
@@ -67,6 +79,8 @@
   const nextItem = $derived(curSeriesIdx >= 0 && curSeriesIdx + 1 < seriesItems.length ? seriesItems[curSeriesIdx + 1] : null)
   const prevItem = $derived(curSeriesIdx > 0 ? seriesItems[curSeriesIdx - 1] : null)
   const showNext = $derived(!!nextItem && dur > 0 && cur >= dur - 20)
+  // A few seconds when it appears, then only with the controls up (the online player's Skip and Next behave the same).
+  const nextVisible = $derived(showNext && (nextFresh || overlay))
 
   function playEpisode(target: DownloadItem | null) {
     if (!target) return
@@ -82,8 +96,30 @@
     playEpisode(prevItem)
   }
 
+  $effect(() => {
+    if (item?.seriesId) {
+      setSeriesReturn({ seriesId: item.seriesId, season: item.seasonNumber, episode: item.episodeNumber })
+    }
+  })
+  let openedFrom = ''
+  afterNavigate(({ from }) => {
+    if (from && from.route.id !== '/watch/offline/[id]') openedFrom = from.url.pathname
+  })
+  function goToSeries(): boolean {
+    const id = item?.seriesId
+    if (!id) return false
+    savePlayhead()
+    const url = `/series/${encodeURIComponent(id)}`
+    if (openedFrom === url) history.back()
+    else void goto(url, { replaceState: true })
+    return true
+  }
+  function onSeriesPage(e: Event) {
+    if (goToSeries()) e.preventDefault()
+  }
+
   // Audio & Subtitles submenus
-  let menu = $state<'none' | 'audio' | 'subtitle'>('none')
+  let menu = $state<'none' | 'audio' | 'subtitle' | 'options'>('none')
   let menuOpener = ''
   let curSub = $state<string>('off')
   let activeCueLines = $state<string[]>([])
@@ -93,6 +129,76 @@
   const audioDisplay = $derived(
     item?.audioLocale ? langLabel(AUDIO_LANGUAGES, item.audioLocale, item.audioLocale) : 'Default audio'
   )
+
+  // ☰ (or X): the side menu. A download keeps the audio and quality it was saved with, so those rows only show them.
+  let optView = $state('main')
+  const optionSections = $derived.by((): PlayerOptionSection[] => {
+    if (!item) return []
+    const burned = item.subtitleLocale ? `${langLabel(SUBTITLE_LANGUAGES, item.subtitleLocale, item.subtitleLocale)} (Burned in)` : ''
+    const quality = item.height ? `${item.height}p` : 'Saved quality'
+    return [
+      {
+        key: 'audio',
+        label: 'Audio',
+        icon: 'volume',
+        value: audioDisplay,
+        options: [{ key: 'aud-0', label: audioDisplay, selected: true, pick: closeMenu }],
+        note: 'Offline episodes include the audio language saved when downloaded.'
+      },
+      {
+        key: 'subtitles',
+        label: 'Subtitles',
+        icon: 'badge-cc',
+        value: subTracks.length ? (curSub === 'off' ? 'Off' : langLabel(SUBTITLE_LANGUAGES, curSub, curSub)) : burned || 'None saved',
+        options: subTracks.length
+          ? [
+              { key: 'off', label: 'Off', selected: curSub === 'off', pick: () => chooseSub('off') },
+              ...subTracks.map((tr, i) => ({
+                key: `sub-${i}`,
+                label: langLabel(SUBTITLE_LANGUAGES, tr.locale, tr.locale),
+                selected: curSub === tr.locale,
+                pick: () => chooseSub(tr.locale)
+              }))
+            ]
+          : [{ key: 'none', label: burned || 'No subtitle tracks saved', selected: !!burned, pick: closeMenu }]
+      },
+      {
+        key: 'quality',
+        label: 'Quality',
+        icon: 'badge-hd',
+        value: quality,
+        options: [{ key: 'saved', label: quality, selected: true, pick: closeMenu }],
+        note: 'Offline episodes play in the quality they were downloaded in.'
+      }
+    ]
+  })
+  const optionActions = $derived.by((): PlayerOptionAction[] => {
+    const out: PlayerOptionAction[] = []
+    if (nextItem) {
+      out.push({
+        key: 'next',
+        label: 'Next episode',
+        icon: 'player-skip-forward',
+        value: nextItem.episodeNumber ? `E${nextItem.episodeNumber}` : undefined,
+        pick: () => {
+          closeMenu()
+          playNext()
+        }
+      })
+    }
+    if (item?.seriesId) {
+      out.push({
+        key: 'episodes',
+        label: 'Episodes',
+        icon: 'list-details',
+        pick: () => {
+          closeMenu()
+          goToSeries()
+        }
+      })
+    }
+    return out
+  })
 
   function fmt(t: number): string {
     if (!t || !isFinite(t)) return '0:00'
@@ -155,7 +261,10 @@
     }
   }
 
+  // Picked here, kept for the next episodes until the player closes (this page stays mounted across episodes).
+  let pickedSub: string | null = null
   function chooseSub(locale: string) {
+    pickedSub = locale
     applySubtitleTrack(locale)
     closeMenu()
   }
@@ -171,21 +280,31 @@
     if (!dur) return
     if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
-    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta))
+    skimLevel = skimMultiplier()
+    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimLevel))
     showOverlay()
     if (seekTimer) clearTimeout(seekTimer)
+    // While a skip trigger is held, wait for its release (onSkimEnd) rather than seeking mid-skim.
+    seekTimer = setTimeout(commitSeek, isSkimHeld() ? 1500 : 280)
+  }
+  function onSkimEnd() {
+    skimLevel = 1
+    if (!scrubbing || !seekTimer) return
+    clearTimeout(seekTimer)
     seekTimer = setTimeout(commitSeek, 280)
   }
 
   function commitSeek() {
     if (!video) {
       scrubbing = false
+      skimLevel = 1
       return
     }
     seekTarget = scrubTime
     seeking = true
     video.currentTime = scrubTime
     scrubbing = false
+    skimLevel = 1
   }
 
   let bar: HTMLElement
@@ -268,7 +387,20 @@
   }
 
   function onCloseMenu() {
-    if (menu !== 'none') closeMenu()
+    if (menu === 'options' && optView !== 'main') optView = 'main' // B in the side menu: back out of a setting first
+    else if (menu !== 'none') closeMenu()
+  }
+
+  function onPlayerOptions() {
+    if (menu === 'options') return closeMenu()
+    if (!item || status !== 'playing') return
+    if (menu === 'none') {
+      const a = document.activeElement?.id
+      menuOpener = a?.startsWith('pl-') && a !== 'pl-next' ? a : 'pl-play'
+    }
+    optView = 'main'
+    menu = 'options'
+    showOverlay()
   }
 
   function onEpisodeStep(e: Event) {
@@ -295,10 +427,16 @@
   $effect(() => {
     if (showNext && !nextShown && menu === 'none') {
       nextShown = true
+      nextFresh = true
+      if (nextFreshTimer) clearTimeout(nextFreshTimer)
+      nextFreshTimer = setTimeout(() => (nextFresh = false), 6000)
       focusEl('pl-next')
     }
     if (!showNext && nextShown) {
       nextShown = false
+      nextFresh = false
+    }
+    if (!nextVisible) {
       const a = document.activeElement as HTMLElement | null
       if (!a || a === document.body || a.id === 'pl-next') focusEl('pl-play')
     }
@@ -347,7 +485,8 @@
         p?.subtitleLanguage ||
         (found.audioLocale && !found.audioLocale.startsWith('en') ? p?.displayLanguage || 'en-US' : '')
       const hit = want ? subs.find((s) => s.locale === want) : null
-      curSub = hit ? hit.locale : 'off'
+      // What was picked in this player since it opened wins over the prefs (sessionLanguage.ts).
+      curSub = sessionSubtitle(pickedSub, (l) => subs.some((s) => s.locale === l), hit ? hit.locale : 'off')
     } else {
       curSub = 'off'
     }
@@ -424,19 +563,60 @@
     window.addEventListener('cr:seek', onSeekEvent)
     window.addEventListener('cr:closemenu', onCloseMenu)
     window.addEventListener('cr:episode-step', onEpisodeStep)
+    window.addEventListener('cr:player-series', onSeriesPage)
     window.addEventListener('cr:command', showOverlay)
+    window.addEventListener('cr:skim-end', onSkimEnd)
+    window.addEventListener('cr:player-options', onPlayerOptions)
     ready = true
     syncTimer = setInterval(() => {
       if (video && !video.paused) savePlayhead()
     }, 15_000)
   })
 
+  // ---- seek previews (Settings › Playback) -------------------------------
+  // Saved BIF thumbnails from the vault (null for older downloads saved without one).
+  let previewFrames = $state.raw<BifFrames | null>(null)
+  let previewLoading = $state(false)
+  let previewFor = ''
+  let barWidth = $state(0)
+  $effect(() => {
+    const id = status === 'playing' && $seekPreviews ? (item?.id ?? '') : ''
+    if (!id || id === previewFor) return
+    previewFor = id
+    untrack(() => previewFrames)?.close()
+    previewFrames = null
+    previewLoading = true
+    void window.cr.downloads
+      .thumbnails(id)
+      .catch(() => null)
+      .then((res) => {
+        if (destroyed || previewFor !== id) return
+        const bytes = res?.ok ? res.data : null
+        const index = bytes ? parseBif(bytes) : null
+        previewFrames = bytes && index ? new BifFrames(bytes, index) : null
+        previewLoading = false
+        window.cr?.log(`[preview] offline ${id}: ${index ? `${index.frames.length} thumbnails` : 'none'}`)
+      })
+    return () => {
+      if (previewLoading && previewFor === id) {
+        previewFor = ''
+        previewLoading = false
+      }
+    }
+  })
+
   onDestroy(() => {
+    destroyed = true
+    previewFrames?.close()
     window.removeEventListener('cr:seek', onSeekEvent)
     window.removeEventListener('cr:closemenu', onCloseMenu)
     window.removeEventListener('cr:episode-step', onEpisodeStep)
+    window.removeEventListener('cr:player-series', onSeriesPage)
     window.removeEventListener('cr:command', showOverlay)
+    window.removeEventListener('cr:skim-end', onSkimEnd)
+    window.removeEventListener('cr:player-options', onPlayerOptions)
     if (overlayTimer) clearTimeout(overlayTimer)
+    if (nextFreshTimer) clearTimeout(nextFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
     savePlayhead()
@@ -499,7 +679,8 @@
     onended={() => {
       paused = true
       savePlayhead()
-      if (nextItem) {
+      const isWtGuest = $watchTogether.active && $watchTogether.role === 'guest'
+      if ($autoNext && nextItem && !isWtGuest) {
         playNext()
       } else {
         showOverlay()
@@ -619,7 +800,7 @@
           data-focusable
           data-focus-self
           data-player-seek
-          data-up="#pl-back"
+          data-up={nextVisible ? '#pl-next' : '#pl-back'}
           data-down="#pl-play"
           role="slider"
           aria-label="Seek"
@@ -631,6 +812,7 @@
           onpointermove={onBarMove}
           onpointerup={onBarUp}
           onclick={onBarClick}
+          bind:clientWidth={barWidth}
           class="group relative h-8 grow cursor-pointer outline-none"
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
@@ -638,8 +820,19 @@
           </div>
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
-            style="left:{progressPct}%"
+            style="left:{progressPct}%{$seekPreviews && scrubbing ? ';opacity:1' : ''}"
           ></div>
+          {#if $seekPreviews && scrubbing && dur > 0}
+            <SeekPreview
+              frames={previewFrames}
+              loading={previewLoading}
+              time={scrubTime}
+              timeText={fmt(scrubTime)}
+              skim={skimLevel}
+              pct={scrubTime / dur}
+              {barWidth}
+            />
+          {/if}
         </div>
         <span class="w-16 font-mono text-xs text-white/60">{fmt(dur)}</span>
       </div>
@@ -723,40 +916,50 @@
   </div>
 
   <!-- next saved episode — floating, appears in the last 20s -->
-  {#if showNext && nextItem}
-    {@const hideNextTitle = shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
+  {#if nextVisible && nextItem}
+    {@const plainTitle = nextStyle === 'minimal' || shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
+    <!-- same look as the online player's Next card (glass; selected = thin orange outline) -->
     <button
       id="pl-next"
+      inert={menu !== 'none'}
       data-focusable
       data-down="#pl-play"
       onclick={playNext}
-      class="absolute bottom-28 right-8 z-30 flex items-center gap-3 rounded-lg bg-surface-1/95 p-3 pr-5 text-left shadow-2xl outline-none ring-1 ring-white/10 backdrop-blur transition select:ring-4 select:ring-brand"
+      class="group absolute bottom-28 right-8 z-30 flex max-w-[360px] items-center gap-3 rounded-xl bg-black/65 p-2 pr-4 text-left ring-1 ring-white/20 backdrop-blur-md outline-none transition-colors duration-150 select:bg-black/80 select:ring-2 select:ring-brand"
     >
-      {#if nextStyle === 'minimal'}
-        <div class="min-w-0 px-1">
-          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-          <div class="text-sm font-bold text-white">
-            {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
-          </div>
-        </div>
-      {:else}
-        {#if nextItem.thumbnail}<img src={nextItem.thumbnail} alt="" class="h-12 w-20 rounded object-cover" />{/if}
-        <div class="min-w-0">
-          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-          <div class="line-clamp-1 text-sm font-bold text-white">
-            {#if hideNextTitle}
-              {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
-            {:else}
-              {#if nextItem.episodeNumber}E{nextItem.episodeNumber} · {/if}{nextItem.title}
-            {/if}
-          </div>
-        </div>
+      {#if nextStyle !== 'minimal' && nextItem.thumbnail}
+        <img src={nextItem.thumbnail} alt="" class="h-14 w-[100px] shrink-0 rounded-lg object-cover" />
       {/if}
+      <div class="min-w-0 {nextStyle === 'minimal' || !nextItem.thumbnail ? 'py-1 pl-2' : ''}">
+        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-white/60 transition-colors group-select:text-brand">
+          <Icon name="player-track-next" size={14} stroke={2.25} />
+          <span>Next episode</span>
+        </div>
+        <div class="mt-0.5 line-clamp-1 text-sm font-bold text-white">
+          {#if plainTitle}
+            {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
+          {:else}
+            {#if nextItem.episodeNumber}E{nextItem.episodeNumber} · {/if}{nextItem.title}
+          {/if}
+        </div>
+      </div>
     </button>
   {/if}
 
+  <!-- ☰ (or X): the side menu with Audio, Subtitles and Quality -->
+  {#if menu === 'options' && item}
+    <PlayerOptionsDrawer
+      eyebrow="Playback options"
+      title={item.seriesTitle || item.title || ''}
+      sections={optionSections}
+      actions={optionActions}
+      bind:view={optView}
+      onclose={closeMenu}
+    />
+  {/if}
+
   <!-- Audio / Subtitles popup menu (matches the online player) -->
-  {#if menu !== 'none' && item}
+  {#if menu !== 'none' && menu !== 'options' && item}
     <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-72 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
       <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">
         {menu === 'audio' ? 'Audio' : 'Subtitles'}

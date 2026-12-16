@@ -320,6 +320,11 @@ export function dispatchCommand(cmd: NavCommand) {
       }
       break
     case 'options': {
+      // X in a player also opens its Audio & Subtitles menu (see ☰ under menu).
+      if (location.pathname.startsWith('/watch/')) {
+        window.dispatchEvent(new CustomEvent('cr:player-options'))
+        break
+      }
       const a = document.activeElement as HTMLElement | null
       if (a && a.dataset.episodeOptions !== undefined) {
         window.dispatchEvent(new CustomEvent('cr:episode-options', { detail: { id: a.id } }))
@@ -336,6 +341,11 @@ export function dispatchCommand(cmd: NavCommand) {
       }
       if (!isNavOpen() && a && a.dataset.profileOptions !== undefined) {
         window.dispatchEvent(new CustomEvent('cr:profile-options', { detail: { profileId: a.dataset.profileOptions } }))
+        break
+      }
+      // ☰ in a player opens its Audio & Subtitles menu instead of the side menu (☰ again or B closes it).
+      if (!isNavOpen() && location.pathname.startsWith('/watch/')) {
+        window.dispatchEvent(new CustomEvent('cr:player-options'))
         break
       }
       if (isNavOpen()) closeNav()

@@ -6,22 +6,34 @@
   import { clearHome, prefetchHome } from '$lib/api/homeStore'
   import { getSkipSeconds, setSkipSeconds, SKIP_OPTIONS } from '$lib/playback/skip'
   import { getDefaultQuality, setDefaultQuality, QUALITY_OPTIONS, type Quality } from '$lib/playback/quality'
-  import { getNextEpStyle, setNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
-  import { spoilerFree, setSpoilerFree } from '$lib/playback/spoilerFree'
   import {
-    getSkipBackBtn,
-    getSkipForwardBtn,
-    setSkipBackBtn,
-    setSkipForwardBtn,
-    getPrevEpisodeBtn,
-    getNextEpisodeBtn,
-    setPrevEpisodeBtn,
-    setNextEpisodeBtn,
-    buttonName,
-    armButtonCapture,
+    autoNext,
+    setAutoNext,
+    getNextEpStyle,
+    setNextEpStyle,
+    getCreditsAction,
+    setCreditsAction,
+    type NextEpStyle,
+    type CreditsAction
+  } from '$lib/playback/nextEp'
+  import { spoilerFree, setSpoilerFree } from '$lib/playback/spoilerFree'
+  import { seekPreviews, setSeekPreviews } from '$lib/playback/seekPreviews'
+  import { returnToEpisode, setReturnToEpisode } from '$lib/playback/seriesReturn'
+  import {
+    getSkipBackBinding,
+    getSkipForwardBinding,
+    setSkipBackBinding,
+    setSkipForwardBinding,
+    getPrevEpisodeBinding,
+    getNextEpisodeBinding,
+    setPrevEpisodeBinding,
+    setNextEpisodeBinding,
+    bindingLabel,
+    armBindingCapture,
     cancelButtonCapture,
-    DEFAULT_SKIP_BACK,
-    DEFAULT_SKIP_FORWARD
+    DEFAULT_SKIP_BACK_BINDING,
+    DEFAULT_SKIP_FORWARD_BINDING,
+    type ControlBinding
   } from '$lib/input/bindings'
   import { prefs, loadPrefs, savePref, clearPrefs } from '$lib/api/prefsStore'
   import { avatarUrl, currentProfile, onAvatarError, setCurrentProfile } from '$lib/api/profileStore'
@@ -54,12 +66,12 @@
     { id: 'account', label: 'Account', icon: 'user', points: ['Plan, billing and region', 'Switch or add profiles', 'Log out'] },
     { id: 'languages', label: 'Languages', icon: 'language', points: ['Display language', 'Audio language', 'Subtitle language'] },
     { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Maximum maturity rating (ALL to 18+)', 'Mature content filter', 'Password-protected changes'] },
-    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'Spoiler-free mode'] },
+    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'At the credits: skip outro or next episode', 'Auto-play next episode', 'Spoiler-free mode', 'Seek previews', 'Jump to last episode on return'] },
     { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
     { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back / forward buttons', 'Previous / next episode buttons'] },
     { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList & MyAnimeList', 'Per-profile or whole-account scope', 'Link from your phone with a QR code'] },
     { id: 'updates', label: 'Updates', icon: 'refresh', points: ['Current version', 'Stable or Dev channel', 'Check for updates'] },
-    { id: 'about', label: 'About', icon: 'info-circle', points: ['What Crunchy Deck is', 'Contributors', 'Projects it builds on', 'Credits'] }
+    { id: 'about', label: 'About', icon: 'info-circle', points: ['What Crunchy Deck is', 'Contributors', 'Projects it builds on', 'Reset app'] }
   ]
   let preview = $state<{ id: string; points: string[]; top: number } | null>(null)
   const showPreview = (cat: (typeof SECTIONS)[number], e: Event) =>
@@ -76,6 +88,30 @@
     { name: 'Crunchyroll for TIZEN', by: 'jhassan8', url: 'https://github.com/jhassan8/crunchyroll-tizen' },
     { name: 'crunchyroll-linux', by: 'aarron-lee', url: 'https://github.com/aarron-lee/crunchyroll-linux' }
   ]
+  let resetConfirm = $state(false)
+  let resetBusy = $state(false)
+  let resetError = $state('')
+  async function resetApp() {
+    if (resetBusy) return
+    resetBusy = true
+    resetError = ''
+    try {
+      localStorage.clear()
+      sessionStorage.clear()
+    } catch {
+      /* ignore */
+    }
+    try {
+      const res = await window.cr.resetApp()
+      if (!res.ok) {
+        resetBusy = false
+        resetError = res.error
+      }
+    } catch (e: any) {
+      resetBusy = false
+      resetError = String(e?.message ?? e)
+    }
+  }
   // Downloads stays hidden in Settings until the user has triggered their first download.
   const sections = $derived(SECTIONS.filter((x) => x.id !== 'downloads' || downloadsUnlocked($downloads)))
   const section = $derived(sections.find((x) => x.id === $page.url.searchParams.get('s')) ?? null)
@@ -204,38 +240,61 @@
     nextStyle = s
     setNextEpStyle(s)
   }
+  // --- playback: at the credits, Skip Outro (default) or the Next episode card ---
+  let creditsAction = $state<CreditsAction>('skip')
+  function chooseCreditsAction(a: CreditsAction) {
+    creditsAction = a
+    setCreditsAction(a)
+  }
 
-  // --- controls: rebindable skip + episode-switch buttons (press a gamepad button to capture it) ---
-  let skipBackBtn = $state(DEFAULT_SKIP_BACK)
-  let skipForwardBtn = $state(DEFAULT_SKIP_FORWARD)
-  let prevEpBtn = $state<number | null>(null)
-  let nextEpBtn = $state<number | null>(null)
+  // --- controls: rebindable skip + episode-switch bindings (single press, double-tap, or 2-button chord) ---
+  let skipBackBind = $state<ControlBinding>(DEFAULT_SKIP_BACK_BINDING)
+  let skipForwardBind = $state<ControlBinding>(DEFAULT_SKIP_FORWARD_BINDING)
+  let prevEpBind = $state<ControlBinding | null>(null)
+  let nextEpBind = $state<ControlBinding | null>(null)
   let capturing = $state<'back' | 'forward' | 'prevEp' | 'nextEp' | null>(null)
+  let captureHint = $state('')
   let captureTimer: ReturnType<typeof setTimeout> | null = null
   function refreshBindings() {
-    skipBackBtn = getSkipBackBtn()
-    skipForwardBtn = getSkipForwardBtn()
-    prevEpBtn = getPrevEpisodeBtn()
-    nextEpBtn = getNextEpisodeBtn()
+    skipBackBind = getSkipBackBinding()
+    skipForwardBind = getSkipForwardBinding()
+    prevEpBind = getPrevEpisodeBinding()
+    nextEpBind = getNextEpisodeBinding()
+  }
+  function stopCapture() {
+    cancelButtonCapture()
+    capturing = null
+    captureHint = ''
+    if (captureTimer) {
+      clearTimeout(captureTimer)
+      captureTimer = null
+    }
   }
   function rebind(which: 'back' | 'forward' | 'prevEp' | 'nextEp') {
-    cancelButtonCapture()
-    if (captureTimer) clearTimeout(captureTimer)
+    stopCapture()
     capturing = which
     const optional = which === 'prevEp' || which === 'nextEp'
-    armButtonCapture((index) => {
-      if (which === 'back' && index !== null) setSkipBackBtn(index)
-      else if (which === 'forward' && index !== null) setSkipForwardBtn(index)
-      else if (which === 'prevEp') setPrevEpisodeBtn(index)
-      else if (which === 'nextEp') setNextEpisodeBtn(index)
-      refreshBindings()
-      capturing = null
-      if (captureTimer) clearTimeout(captureTimer)
-    }, optional)
+    captureHint = optional ? 'Press button, ×2, or hold 2 (B to clear)…' : 'Press button, ×2, or hold 2 (B to cancel)…'
+    armBindingCapture(
+      (binding) => {
+        if (which === 'back' && binding !== null) setSkipBackBinding(binding)
+        else if (which === 'forward' && binding !== null) setSkipForwardBinding(binding)
+        else if (which === 'prevEp') setPrevEpisodeBinding(binding)
+        else if (which === 'nextEp') setNextEpisodeBinding(binding)
+        refreshBindings()
+        stopCapture()
+      },
+      {
+        allowClear: optional,
+        onCancel: () => stopCapture(),
+        onPreview: (text) => {
+          captureHint = text
+        }
+      }
+    )
     captureTimer = setTimeout(() => {
-      cancelButtonCapture()
-      capturing = null
-    }, 6000)
+      stopCapture()
+    }, 8000)
   }
   onDestroy(() => {
     if (phoneQr) void window.cr.trackers.cancelPhone()
@@ -322,6 +381,13 @@
     editingContentPwd = false
     if (refocusButton) requestAnimationFrame(() => document.getElementById('content-pwd-btn')?.focus())
   }
+
+  $effect(() => {
+    if (section?.id !== 'about') {
+      resetConfirm = false
+      resetError = ''
+    }
+  })
 
   // Clear cached password / passToken whenever leaving Content restrictions.
   $effect(() => {
@@ -607,6 +673,7 @@
     skip = getSkipSeconds()
     quality = getDefaultQuality()
     nextStyle = getNextEpStyle()
+    creditsAction = getCreditsAction()
     refreshBindings()
     loadPrefs(true) // current profile's language + maturity prefs
     window.cr.account.membership().then((r: any) => (membership = r?.ok ? r.data : { premium: null }))
@@ -997,7 +1064,7 @@
         <div class="space-y-4 rounded-card bg-surface-1 p-4 text-sm">
           <div>
             <div class="mb-2.5 text-white/70">
-              Skip interval <span class="text-white/40">({buttonName(skipBackBtn)} / {buttonName(skipForwardBtn)})</span>
+              Skip interval <span class="text-white/40">({bindingLabel(skipBackBind)} / {bindingLabel(skipForwardBind)})</span>
             </div>
             <div class="flex flex-wrap gap-2">
               {#each SKIP_OPTIONS as n, i}
@@ -1104,9 +1171,55 @@
             </div>
             <p class="mt-1.5 text-xs text-white/35">Full = thumbnail + title · Minimal = just "Next episode" + number.</p>
           </div>
+          <div>
+            <div class="mb-2.5 text-white/70">At the credits</div>
+            <div class="flex flex-wrap gap-2">
+              <button
+                id="credits-skip"
+                data-focusable
+                data-focus-self
+                onclick={() => chooseCreditsAction('skip')}
+                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {creditsAction ===
+                'skip'
+                  ? 'bg-brand text-black'
+                  : 'bg-surface-2 text-white/80'}">Skip outro</button
+              >
+              <button
+                id="credits-next"
+                data-focusable
+                data-focus-self
+                onclick={() => chooseCreditsAction('next')}
+                class="rounded px-3 py-2 font-bold outline-none transition select:ring-2 select:ring-brand {creditsAction ===
+                'next'
+                  ? 'bg-brand text-black'
+                  : 'bg-surface-2 text-white/80'}">Next episode</button
+              >
+            </div>
+            <p class="mt-1.5 text-xs text-white/35">
+              Skip outro = a Skip Outro button through the credits, then the card · Next episode = the next-episode card
+              when the credits start.
+            </p>
+          </div>
         </div>
 
         <div class="mt-4 divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
+          <button
+            id="set-auto-next"
+            data-focusable
+            data-focus-self
+            onclick={() => setAutoNext(!$autoNext)}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+          >
+            <span class="min-w-0">
+              <span class="block text-white/85">Auto-play next episode</span>
+              <span class="block text-xs font-medium text-white/40">
+                Play the next episode automatically when the current one ends
+              </span>
+            </span>
+            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$autoNext ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$autoNext ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            </span>
+          </button>
           <button
             id="set-spoiler-free"
             data-focusable
@@ -1122,6 +1235,40 @@
             </span>
             <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$spoilerFree ? 'bg-brand' : 'bg-surface-3'}">
               <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$spoilerFree ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            </span>
+          </button>
+          <button
+            id="set-seek-previews"
+            data-focusable
+            data-focus-self
+            onclick={() => setSeekPreviews(!$seekPreviews)}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+          >
+            <span class="min-w-0">
+              <span class="block text-white/85">Seek previews</span>
+              <span class="block text-xs font-medium text-white/40">
+                Show a picture of the scene while you skim through an episode
+              </span>
+            </span>
+            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$seekPreviews ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$seekPreviews ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            </span>
+          </button>
+          <button
+            id="set-return-episode"
+            data-focusable
+            data-focus-self
+            onclick={() => setReturnToEpisode(!$returnToEpisode)}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+          >
+            <span class="min-w-0">
+              <span class="block text-white/85">Jump to last episode on return</span>
+              <span class="block text-xs font-medium text-white/40">
+                When returning to a series from the player, open its season and select where you left off
+              </span>
+            </span>
+            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$returnToEpisode ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$returnToEpisode ? 'left-[1.375rem]' : 'left-0.5'}"></span>
             </span>
           </button>
         </div>
@@ -1265,7 +1412,7 @@
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Skip back</span>
             <span class="font-bold {capturing === 'back' ? 'animate-pulse text-brand' : 'text-white/55'}"
-              >{capturing === 'back' ? 'Press a button…' : buttonName(skipBackBtn)}</span>
+              >{capturing === 'back' ? captureHint : bindingLabel(skipBackBind)}</span>
           </button>
           <button
             id="bind-forward"
@@ -1275,7 +1422,7 @@
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Skip forward</span>
             <span class="font-bold {capturing === 'forward' ? 'animate-pulse text-brand' : 'text-white/55'}"
-              >{capturing === 'forward' ? 'Press a button…' : buttonName(skipForwardBtn)}</span>
+              >{capturing === 'forward' ? captureHint : bindingLabel(skipForwardBind)}</span>
           </button>
           <button
             id="bind-prev-ep"
@@ -1284,8 +1431,8 @@
             onclick={() => rebind('prevEp')}
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Previous episode</span>
-            <span class="font-bold {capturing === 'prevEp' ? 'animate-pulse text-brand' : prevEpBtn === null ? 'text-white/35' : 'text-white/55'}"
-              >{capturing === 'prevEp' ? 'Press a button (B to clear)…' : buttonName(prevEpBtn)}</span>
+            <span class="font-bold {capturing === 'prevEp' ? 'animate-pulse text-brand' : prevEpBind === null ? 'text-white/35' : 'text-white/55'}"
+              >{capturing === 'prevEp' ? captureHint : bindingLabel(prevEpBind)}</span>
           </button>
           <button
             id="bind-next-ep"
@@ -1294,13 +1441,13 @@
             onclick={() => rebind('nextEp')}
             class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card">
             <span class="text-white/80">Next episode</span>
-            <span class="font-bold {capturing === 'nextEp' ? 'animate-pulse text-brand' : nextEpBtn === null ? 'text-white/35' : 'text-white/55'}"
-              >{capturing === 'nextEp' ? 'Press a button (B to clear)…' : buttonName(nextEpBtn)}</span>
+            <span class="font-bold {capturing === 'nextEp' ? 'animate-pulse text-brand' : nextEpBind === null ? 'text-white/35' : 'text-white/55'}"
+              >{capturing === 'nextEp' ? captureHint : bindingLabel(nextEpBind)}</span>
           </button>
         </div>
         <p class="mt-2 px-1 text-xs text-white/35">
-          Highlight a row, press A, then press L1 / L2 / R1 / R2 / Y / L3 / R3 to assign (nav buttons stay safe).
-          Hold a skip button to fast-forward / rewind. Press B while capturing an episode button to clear it.
+          Highlight a row, press A, then press a button, double-tap it, or hold two together (L1 / L2 / R1 / R2 / Y / L3 / R3; nav buttons stay safe).
+          Hold a skip bind to fast-forward / rewind. Press B while capturing to clear an episode bind or cancel.
         </p>
       </section>
       {:else if section.id === 'tracking'}
@@ -1634,6 +1781,58 @@
                 <span class="block text-xs text-white/45">by {p.by} · {p.url.replace('https://', '')}</span>
               </button>
             {/each}
+          </div>
+        </div>
+
+        <div>
+          <h2 class="mb-2 px-1 text-xs font-bold uppercase tracking-wide text-white/40">Reset</h2>
+          <div class="rounded-card bg-surface-1 p-4">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-bold text-white/85">Reset app</div>
+                <p class="mt-0.5 text-xs text-white/45">
+                  Sign out and erase local settings, trackers, cached episodes, and setup data.
+                  {window.cr.steam ? ' Crunchy Deck will close so you can relaunch fresh.' : ' Crunchy Deck will restart fresh.'}
+                </p>
+              </div>
+              <div class="flex shrink-0 gap-2">
+                {#if resetConfirm}
+                  <button
+                    id="about-reset-confirm"
+                    data-focusable
+                    data-focus-self
+                    disabled={resetBusy}
+                    onclick={resetApp}
+                    class="rounded bg-red-600/85 px-3 py-2 text-xs font-bold text-white outline-none transition select:ring-2 select:ring-brand disabled:opacity-60"
+                  >{resetBusy ? 'Resetting…' : 'Confirm reset'}</button>
+                  <button
+                    id="about-reset-cancel"
+                    data-focusable
+                    data-focus-self
+                    disabled={resetBusy}
+                    onclick={() => {
+                      resetConfirm = false
+                      requestAnimationFrame(() => document.getElementById('about-reset')?.focus())
+                    }}
+                    class={dlRowButton}
+                  >Cancel</button>
+                {:else}
+                  <button
+                    id="about-reset"
+                    data-focusable
+                    data-focus-self
+                    onclick={() => {
+                      resetConfirm = true
+                      requestAnimationFrame(() => document.getElementById('about-reset-cancel')?.focus())
+                    }}
+                    class={dlRowButton}
+                  >Reset app…</button>
+                {/if}
+              </div>
+            </div>
+            {#if resetError}
+              <p class="mt-2 text-xs text-red-400">{resetError}</p>
+            {/if}
           </div>
         </div>
 

@@ -6,7 +6,9 @@
     hint,
     info,
     upNext,
+    playable = true,
     onplay,
+    ontrailer,
     inWatchlist = null,
     restricted = null,
     ontoggle,
@@ -15,7 +17,9 @@
     hint: SeriesHint | null
     info: CrSeriesInfo | null
     upNext: CrUpNext
+    playable?: boolean
     onplay: () => void
+    ontrailer?: () => void
     inWatchlist?: boolean | null
     restricted?: { contentRating: string | null; profileLimit: string } | null
     ontoggle?: () => void
@@ -77,19 +81,33 @@
         </div>
       {/if}
       <div class="flex items-center gap-3">
-        <button
-          id="hero-play"
-          data-focusable
-          data-focus-self
-          data-scroll-top
-          onclick={onplay}
-          class="inline-flex items-center gap-2 rounded-lg px-7 py-3 font-bold outline-none transition select:ring-4 {restricted
-            ? 'bg-surface-2/90 text-white/75 select:ring-white/30'
-            : 'bg-brand text-black select:ring-white/40'}"
-        >
-          <span class="text-lg">{restricted ? '🔒' : '▶'}</span>
-          {restricted ? `Restricted (${restricted.contentRating ?? 'Mature'})` : playLabel}
-        </button>
+        {#if playable}
+          <button
+            id="hero-play"
+            data-focusable
+            data-focus-self
+            data-scroll-top
+            onclick={onplay}
+            class="inline-flex items-center gap-2 rounded-lg px-7 py-3 font-bold outline-none transition select:ring-4 {restricted
+              ? 'bg-surface-2/90 text-white/75 select:ring-white/30'
+              : 'bg-brand text-black select:ring-white/40'}"
+          >
+            <span class="text-lg">{restricted ? '🔒' : '▶'}</span>
+            {restricted ? `Restricted (${restricted.contentRating ?? 'Mature'})` : playLabel}
+          </button>
+        {:else if ontrailer}
+          <button
+            id="hero-trailer"
+            data-focusable
+            data-focus-self
+            data-scroll-top
+            onclick={ontrailer}
+            class="inline-flex items-center gap-2 rounded-lg bg-brand px-7 py-3 font-bold text-black outline-none transition select:ring-4 select:ring-white/40"
+          >
+            <span class="text-lg">▶</span>
+            Trailer
+          </button>
+        {/if}
         {#if ontoggle && inWatchlist !== null}
           <button
             id="hero-watchlist"

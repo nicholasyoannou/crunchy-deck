@@ -8,11 +8,18 @@
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { parseRestrictedError } from '$lib/data/contentRatings'
   import { resolveQualityHeight } from '$lib/playback/quality'
-  import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { autoNext, getNextEpStyle, getCreditsAction, endOfEpisodePrompt, type NextEpStyle, type CreditsAction } from '$lib/playback/nextEp'
   import { spoilerFree } from '$lib/playback/spoilerFree'
   import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { downloads } from '$lib/downloads/store'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
+  import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
+  import { sessionAudio, sessionSubtitle } from '$lib/playback/sessionLanguage'
+  import { seekPreviews } from '$lib/playback/seekPreviews'
+  import { parseBif } from '$lib/playback/bif'
+  import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
+  import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
+  import Icon from '$lib/ui/Icon.svelte'
   import {
     watchTogether,
     areAllPeersOnLan,
@@ -79,13 +86,14 @@
   // responsive seeking: scrubbing updates the bar instantly; the real seek is committed (debounced)
   let scrubbing = $state(false)
   let scrubTime = $state(0)
+  let skimLevel = $state(1) // how fast a held skip trigger is skimming (1×, 2×, 4×, 8×), shown on the seek preview
   let seekTimer: ReturnType<typeof setTimeout> | null = null
 
   // chrome
   let overlay = $state(true)
   let overlayTimer: ReturnType<typeof setTimeout> | null = null
   let showRating = $state(false)
-  let menu: 'none' | 'audio' | 'subtitle' | 'quality' = $state('none')
+  let menu: 'none' | 'audio' | 'subtitle' | 'quality' | 'options' = $state('none')
 
   // tracks
   let audioGuid = $state('') // guid of the currently-loaded audio version
@@ -102,10 +110,13 @@
   let markers = $state<{ intro: SkipBlock | null; credits: SkipBlock | null; recap: SkipBlock | null; preview: SkipBlock | null } | null>(null)
   let next = $state<NextEpisode | null>(null)
   let nextStyle = $state<NextEpStyle>('full') // 'full' card vs 'minimal' (just "Next episode" + number)
-  let skipShown = false
+  let creditsAction = $state<CreditsAction>('skip') // Settings › Playback › At the credits
+  let skipShownFor: SkipBlock | null = null // the intro/recap/outro whose Skip button has had its first few seconds
   let skipFresh = $state(false) // Skip button's first few seconds, before it waits for the controls
   let skipFreshTimer: ReturnType<typeof setTimeout> | null = null
   let nextShown = false
+  let nextFresh = $state(false) // the Next episode card's first few seconds, the same as Skip's
+  let nextFreshTimer: ReturnType<typeof setTimeout> | null = null
 
   // route-driven episode loading (so "Next episode" + Back re-load without a remount)
   let ready = $state(false)
@@ -155,10 +166,18 @@
     if (!dur) return
     if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
-    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta))
+    skimLevel = skimMultiplier()
+    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimLevel))
     showOverlay()
     if (seekTimer) clearTimeout(seekTimer)
     // Give LAN live share a slightly wider coalesce window so rapid skips trigger one clean stream restart.
+    // While a skip trigger is held, wait for its release (onSkimEnd) rather than seeking mid-skim.
+    seekTimer = setTimeout(commitSeek, isSkimHeld() ? 1500 : lanLiveShare ? 380 : 280)
+  }
+  function onSkimEnd() {
+    skimLevel = 1
+    if (!scrubbing || !seekTimer) return
+    clearTimeout(seekTimer)
     seekTimer = setTimeout(commitSeek, lanLiveShare ? 380 : 280)
   }
   function seekVideoTo(target: number) {
@@ -203,6 +222,7 @@
     // record the target + mark an in-flight seek so the thumb stays put while the region buffers
     seekVideoTo(scrubTime)
     scrubbing = false
+    skimLevel = 1
   }
   // pointer (touch/mouse) scrubbing on the bar
   let bar: HTMLElement
@@ -249,13 +269,16 @@
   afterNavigate(({ from }) => {
     if (from && from.route.id !== '/watch/[id]') openedFrom = from.url.pathname // not Next/Previous episode
   })
-  function onSeriesPage(e: Event) {
+  function goToSeries(): boolean {
     const id = s?.meta.seriesId
-    if (!id) return // not loaded: View keeps its usual meaning (search)
-    e.preventDefault()
+    if (!id) return false
     const url = `/series/${encodeURIComponent(id)}`
     if (openedFrom === url) history.back()
     else void goto(url, { replaceState: true })
+    return true
+  }
+  function onSeriesPage(e: Event) {
+    if (goToSeries()) e.preventDefault() // not loaded: View keeps its usual meaning (search)
   }
 
   // ---- age rating intro --------------------------------------------------
@@ -374,13 +397,18 @@
     // First load of an episode: honour the profile's language prefs. Audio = the version whose locale
     // matches (re-resolve that guid if it isn't the one we opened); subtitle = the preferred soft-sub
     // when this stream offers it, else stay off. Manual audio/sub switches pass initial=false and skip this.
+    // What was picked in this player since it opened wins over the prefs for every later episode (sessionLanguage.ts).
     if (initial) {
       const p = get(prefs)
-      if (p?.audioLanguage) {
-        const v = s.versions.find((x) => x.audio_locale === p.audioLanguage)
+      const versions = s.versions
+      const audio = sessionAudio(pickedAudio, p?.audioLanguage, (l) => versions.some((x) => x.audio_locale === l))
+      if (audio) {
+        const v = versions.find((x) => x.audio_locale === audio)
         if (v && v.guid !== guid) return doLoad(v.guid, sub, atTime, true)
       }
-      if (p?.subtitleLanguage && s.hardSubs[p.subtitleLanguage]) sub = p.subtitleLanguage
+      const hardSubs = s.hardSubs
+      const profileSub = p?.subtitleLanguage && hardSubs[p.subtitleLanguage] ? p.subtitleLanguage : sub
+      sub = sessionSubtitle(pickedSub, (l) => !!hardSubs[l], profileSub)
     }
     curSub = sub
     // Fast-path Next Episode: when hosting with active LAN video viewers, start directly in live
@@ -471,15 +499,21 @@
   }
   function closeMenu() {
     menu = 'none'
+    showOverlay() // presses inside the menu never armed the auto-hide; arm it now it's closed
     focusEl(menuOpener || 'pl-play')
   }
+  // Picked here, kept for the next episodes until the player closes (this page stays mounted across episodes).
+  let pickedAudio: string | null = null
+  let pickedSub: string | null = null
   async function chooseAudio(v: { guid: string; audio_locale: string }) {
+    pickedAudio = v.audio_locale
     if (v.guid === audioGuid) return closeMenu()
     menu = 'none'
     await doLoad(v.guid, curSub, video?.currentTime ?? 0, false)
     focusEl('pl-play')
   }
   async function chooseSub(loc: string) {
+    pickedSub = loc
     if (loc === curSub) return closeMenu()
     menu = 'none'
     await doLoad(audioGuid, loc, video?.currentTime ?? 0, false)
@@ -605,6 +639,7 @@
 
   onMount(async () => {
     nextStyle = getNextEpStyle()
+    creditsAction = getCreditsAction()
     if (!window.cr) {
       status = 'error'
       errorMsg = 'Preload bridge unavailable.'
@@ -683,25 +718,40 @@
     doLoad(id, 'off', t, true)
   })
 
-  // ---- skip intro/recap + next episode -----------------------------------
+  // ---- skip intro/recap/outro/preview + next episode ---------------------
+  // At the credits: Skip Outro (default) then the card, or Next episode right away (Settings › Playback › At the credits).
+  const endPrompt = $derived(endOfEpisodePrompt(cur, dur, markers?.credits, creditsAction, !!next, markers?.preview))
   const skipBlock = $derived(
     markers?.intro && cur >= markers.intro.start && cur < markers.intro.end - 0.3
       ? markers.intro
       : markers?.recap && cur >= markers.recap.start && cur < markers.recap.end - 0.3
         ? markers.recap
-        : null
+        : endPrompt === 'skip-outro'
+          ? (markers?.credits ?? null)
+          : endPrompt === 'skip-preview'
+            ? (markers?.preview ?? null)
+            : null
   )
-  const skipLabel = $derived(skipBlock?.type === 'recap' ? 'Skip Recap' : 'Skip Intro')
-  // Skip shows for a few seconds when the intro/recap starts, then hides until the controls are brought up.
+  const skipLabel = $derived(
+    skipBlock && skipBlock === markers?.credits
+      ? 'Skip Outro'
+      : skipBlock && skipBlock === markers?.preview
+        ? 'Skip Preview'
+        : skipBlock?.type === 'recap'
+          ? 'Skip Recap'
+          : 'Skip Intro'
+  )
+  // Skip shows for a few seconds when the intro/recap/outro/preview starts, then hides until the controls are brought up.
   const skipVisible = $derived(!!skipBlock && (skipFresh || overlay))
-  // Intro/recap/outro regions drawn directly on the progress bar (non-white so never confused with buffered).
+  // Intro/recap/outro/preview regions drawn directly on the progress bar (non-white so never confused with buffered).
   const barSegments = $derived(
     dur > 0
       ? (
           [
             ['recap', markers?.recap, 'bg-amber-400/85'],
             ['intro', markers?.intro, 'bg-amber-400/90'],
-            ['outro', markers?.credits, 'bg-sky-400/85']
+            ['outro', markers?.credits, 'bg-sky-400/85'],
+            ['preview', markers?.preview, 'bg-sky-400/70']
           ] as const
         ).flatMap(([key, b, color]) =>
           b && b.start < dur
@@ -710,13 +760,21 @@
         )
       : []
   )
-  const showNext = $derived(
-    !!next &&
-      ((!!markers?.credits && cur >= markers.credits.start) || (!markers?.credits && dur > 0 && cur >= dur - 20))
-  )
+  const showNext = $derived(endPrompt === 'next')
+  // The Next episode card behaves like Skip: a few seconds when it appears, then only with the controls up.
+  const nextVisible = $derived(showNext && !!next && (nextFresh || overlay))
   function skipMarker() {
     if (!video || !skipBlock) return
-    seekVideoTo(skipBlock.end)
+    const isWtGuest = $watchTogether.active && $watchTogether.role === 'guest'
+    if (dur > 0 && skipBlock.end >= dur - 0.5) {
+      if ($autoNext && next && !isWtGuest) {
+        void playNext()
+        return
+      }
+      seekVideoTo(Math.max(0, dur - 0.1))
+    } else {
+      seekVideoTo(skipBlock.end)
+    }
     showOverlay()
     focusEl('pl-play')
   }
@@ -745,15 +803,15 @@
   }
   // auto-focus the Skip / Next button when it first appears, so a controller user just presses A
   $effect(() => {
-    if (!!skipBlock && !skipShown && menu === 'none') {
-      skipShown = true
+    if (!!skipBlock && skipBlock !== skipShownFor && menu === 'none') {
+      skipShownFor = skipBlock
       skipFresh = true
       if (skipFreshTimer) clearTimeout(skipFreshTimer)
       skipFreshTimer = setTimeout(() => (skipFresh = false), 6000)
       requestAnimationFrame(() => focusEl('pl-skip'))
     }
-    if (!skipBlock && skipShown) {
-      skipShown = false
+    if (!skipBlock && skipShownFor) {
+      skipShownFor = null
       skipFresh = false
     }
     if (!skipVisible) restoreFocusFrom('pl-skip')
@@ -761,18 +819,65 @@
   $effect(() => {
     if (showNext && !nextShown && menu === 'none') {
       nextShown = true
-      focusEl('pl-next')
+      nextFresh = true
+      if (nextFreshTimer) clearTimeout(nextFreshTimer)
+      nextFreshTimer = setTimeout(() => (nextFresh = false), 6000)
+      requestAnimationFrame(() => focusEl('pl-next'))
     }
     if (!showNext && nextShown) {
       nextShown = false
-      restoreFocusFrom('pl-next')
+      nextFresh = false
     }
+    if (!nextVisible) restoreFocusFrom('pl-next')
+  })
+
+  // ---- seek previews (Settings › Playback) -------------------------------
+  // Crunchyroll's thumbnails for this episode, fetched once it is playing (not competing with its first segments).
+  let previewFrames = $state.raw<BifFrames | null>(null)
+  let previewLoading = $state(false)
+  let previewFor = ''
+  let barWidth = $state(0)
+  $effect(() => {
+    const id = status === 'playing' && $seekPreviews ? (s?.contentId ?? '') : ''
+    if (!id || id === previewFor) return
+    previewFor = id
+    untrack(() => previewFrames)?.close()
+    previewFrames = null
+    previewLoading = true
+    const timer = setTimeout(async () => {
+      const res = await window.cr.player.thumbnails(id).catch(() => null)
+      if (destroyed || previewFor !== id) return
+      const bytes = res?.ok ? res.data : null
+      const index = bytes ? parseBif(bytes) : null
+      previewFrames = bytes && index ? new BifFrames(bytes, index) : null
+      previewLoading = false
+      window.cr?.log(`[preview] ${id}: ${index ? `${index.frames.length} thumbnails` : 'none'}`)
+    }, 1500)
+    return () => {
+      clearTimeout(timer)
+      if (previewLoading && previewFor === id) {
+        previewFor = '' // left before it loaded: try again when this episode plays next
+        previewLoading = false
+      }
+    }
+  })
+  // The part of the episode the skim is in, named on the preview in the colours the seek bar marks it with.
+  const scrubPart = $derived.by((): { text: string; tone: 'amber' | 'sky' } | null => {
+    const t = scrubTime
+    const within = (b: SkipBlock | null | undefined) => !!b && t >= b.start && t < b.end
+    if (within(markers?.recap)) return { text: 'Recap', tone: 'amber' }
+    if (within(markers?.intro)) return { text: 'Intro', tone: 'amber' }
+    if (within(markers?.credits)) return { text: 'Credits', tone: 'sky' }
+    if (within(markers?.preview)) return { text: 'Preview', tone: 'sky' }
+    return null
   })
 
   onDestroy(() => {
     destroyed = true
+    previewFrames?.close()
     if (overlayTimer) clearTimeout(overlayTimer)
     if (skipFreshTimer) clearTimeout(skipFreshTimer)
+    if (nextFreshTimer) clearTimeout(nextFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
     syncProgress() // final progress push on back/exit
@@ -790,8 +895,91 @@
     skip((e as CustomEvent).detail as number)
   }
   function onCloseMenu() {
-    if (menu !== 'none') closeMenu()
+    if (menu === 'options' && optView !== 'main') optView = 'main' // B in the side menu: back out of a setting first
+    else if (menu !== 'none') closeMenu()
   }
+  // ☰ (or X): the side menu with Audio, Subtitles and Quality, so changing one needs no trip along the control row.
+  let optView = $state('main')
+  function onPlayerOptions() {
+    if (menu === 'options') return closeMenu()
+    if (!s || status !== 'playing') return
+    if (menu === 'none') {
+      const a = document.activeElement?.id
+      menuOpener = a?.startsWith('pl-') && a !== 'pl-skip' && a !== 'pl-next' ? a : 'pl-play'
+    }
+    optView = 'main'
+    menu = 'options'
+  }
+  const optionSections = $derived.by((): PlayerOptionSection[] => {
+    if (!s) return []
+    const audio = s.versions.find((v) => v.guid === audioGuid)
+    return [
+      {
+        key: 'audio',
+        label: 'Audio',
+        icon: 'volume',
+        value: audio ? langLabel(AUDIO_LANGUAGES, audio.audio_locale, audio.audio_locale) : '',
+        options: s.versions.map((v, i) => ({
+          key: `aud-${i}`,
+          label: `${langLabel(AUDIO_LANGUAGES, v.audio_locale, v.audio_locale)}${v.original ? ' (Original)' : ''}`,
+          selected: v.guid === audioGuid,
+          pick: () => chooseAudio(v)
+        }))
+      },
+      {
+        key: 'subtitles',
+        label: 'Subtitles',
+        icon: 'badge-cc',
+        value: curSub === 'off' ? 'Off' : langLabel(SUBTITLE_LANGUAGES, curSub, curSub),
+        options: [
+          { key: 'off', label: 'Off', selected: curSub === 'off', pick: () => chooseSub('off') },
+          ...subLocales.map((loc, i) => ({
+            key: `sub-${i}`,
+            label: langLabel(SUBTITLE_LANGUAGES, loc, loc),
+            selected: curSub === loc,
+            pick: () => chooseSub(loc)
+          }))
+        ]
+      },
+      {
+        key: 'quality',
+        label: 'Quality',
+        icon: 'badge-hd',
+        value: curQuality === 'auto' ? 'Auto' : `${curQuality}p`,
+        options: [
+          { key: 'auto', label: 'Auto', selected: curQuality === 'auto', pick: () => chooseQuality('auto') },
+          ...qualities.map((h) => ({ key: `q-${h}`, label: `${h}p`, selected: curQuality === h, pick: () => chooseQuality(h) }))
+        ]
+      }
+    ]
+  })
+  const optionActions = $derived.by((): PlayerOptionAction[] => {
+    const out: PlayerOptionAction[] = []
+    if (next) {
+      out.push({
+        key: 'next',
+        label: 'Next episode',
+        icon: 'player-skip-forward',
+        value: next.episodeNumber ? `E${next.episodeNumber}` : undefined,
+        pick: () => {
+          closeMenu()
+          void playNext()
+        }
+      })
+    }
+    if (s?.meta.seriesId) {
+      out.push({
+        key: 'episodes',
+        label: 'Episodes',
+        icon: 'list-details',
+        pick: () => {
+          closeMenu()
+          goToSeries()
+        }
+      })
+    }
+    return out
+  })
   function onEpisodeStep(e: Event) {
     const dir = (e as CustomEvent).detail as number
     if (dir > 0) void playNext()
@@ -803,7 +991,11 @@
     window.addEventListener('cr:episode-step', onEpisodeStep)
     window.addEventListener('cr:player-series', onSeriesPage)
     window.addEventListener('cr:command', showOverlay)
+    window.addEventListener('cr:skim-end', onSkimEnd)
+    window.addEventListener('cr:player-options', onPlayerOptions)
     return () => {
+      window.removeEventListener('cr:player-options', onPlayerOptions)
+      window.removeEventListener('cr:skim-end', onSkimEnd)
       window.removeEventListener('cr:command', showOverlay)
       window.removeEventListener('cr:player-series', onSeriesPage)
       window.removeEventListener('cr:seek', onSeekEvent)
@@ -956,6 +1148,17 @@
       paused = true
       syncProgress()
       notifyLocalPause()
+    }}
+    onended={() => {
+      paused = true
+      syncProgress()
+      notifyLocalPause()
+      const isWtGuest = $watchTogether.active && $watchTogether.role === 'guest'
+      if ($autoNext && next && !isWtGuest) {
+        void playNext()
+      } else {
+        showOverlay()
+      }
     }}
     onwaiting={() => {
       buffering = true
@@ -1112,7 +1315,7 @@
           data-focusable
           data-focus-self
           data-player-seek
-          data-up="#pl-back"
+          data-up={skipVisible ? '#pl-skip' : nextVisible ? '#pl-next' : '#pl-back'}
           data-down="#pl-play"
           role="slider"
           aria-label="Seek"
@@ -1124,6 +1327,7 @@
           onpointermove={onBarMove}
           onpointerup={onBarUp}
           onclick={onBarClick}
+          bind:clientWidth={barWidth}
           class="group relative h-8 grow cursor-pointer outline-none"
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
@@ -1136,10 +1340,24 @@
               ></div>
             {/each}
           </div>
+          <!-- the dot also shows while a preview is up, so the card always points at something -->
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
-            style="left:{progressPct}%"
+            style="left:{progressPct}%{$seekPreviews && scrubbing ? ';opacity:1' : ''}"
           ></div>
+          {#if $seekPreviews && scrubbing && dur > 0}
+            <SeekPreview
+              frames={previewFrames}
+              loading={previewLoading}
+              time={scrubTime}
+              timeText={fmt(scrubTime)}
+              part={scrubPart?.text}
+              partTone={scrubPart?.tone}
+              skim={skimLevel}
+              pct={scrubTime / dur}
+              {barWidth}
+            />
+          {/if}
         </div>
         <span class="w-16 font-mono text-xs text-white/60">{fmt(dur)}</span>
       </div>
@@ -1266,51 +1484,66 @@
   </div>
 
   <!-- skip intro/recap — floating: a few seconds when the marker starts, then only with the controls up -->
+  <!-- Calm glass pill over the picture; selected = solid orange. -->
   {#if skipVisible}
     <button
       id="pl-skip"
+      inert={menu !== 'none'}
       data-focusable
       data-down="#pl-play"
       onclick={skipMarker}
-      class="absolute bottom-28 right-8 z-30 rounded-md bg-white/90 px-5 py-2.5 text-sm font-black text-black shadow-lg outline-none transition select:bg-brand select:ring-4 select:ring-white/40"
-      >{skipLabel} ⟩⟩</button
+      class="absolute bottom-28 right-8 z-30 flex h-11 items-center gap-2 rounded-full bg-black/60 pl-4 pr-5 text-[15px] font-bold text-white ring-1 ring-white/30 backdrop-blur-md outline-none transition-colors duration-150 select:bg-brand select:text-black select:ring-brand"
     >
-  {/if}
-
-  <!-- next episode — floating, appears at the credits / last 20s -->
-  {#if showNext && next}
-    <button
-      id="pl-next"
-      data-focusable
-      data-down="#pl-play"
-      onclick={playNext}
-      class="absolute bottom-28 right-8 z-30 flex items-center gap-3 rounded-lg bg-surface-1/95 p-3 pr-5 text-left shadow-2xl outline-none ring-1 ring-white/10 backdrop-blur transition select:ring-4 select:ring-brand"
-    >
-      {#if nextStyle === 'minimal'}
-        <div class="min-w-0 px-1">
-          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-          <div class="text-sm font-bold text-white">
-            {#if next.episodeNumber}Episode {next.episodeNumber}{:else}Play next{/if}
-          </div>
-        </div>
-      {:else}
-        {#if next.thumbnail}<img src={next.thumbnail} alt="" class="h-12 w-20 rounded object-cover" />{/if}
-          <div class="min-w-0">
-            <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-            <div class="line-clamp-1 text-sm font-bold text-white">
-              {#if $spoilerFree}
-                {#if next.episodeNumber}Episode {next.episodeNumber}{:else}Play next{/if}
-              {:else}
-                {#if next.episodeNumber}E{next.episodeNumber} · {/if}{next.title}
-              {/if}
-            </div>
-          </div>
-      {/if}
+      <Icon name="player-skip-forward" size={18} stroke={2.25} />
+      <span>{skipLabel}</span>
     </button>
   {/if}
 
+  <!-- next episode — floating, at the credits (after them with Skip Outro) / last 20s: a few seconds, then with the controls.
+       Same glass as Skip; selected = a thin orange outline (how cards select across the app). -->
+  {#if nextVisible && next}
+    {@const plainTitle = nextStyle === 'minimal' || $spoilerFree}
+    <button
+      id="pl-next"
+      inert={menu !== 'none'}
+      data-focusable
+      data-down="#pl-play"
+      onclick={playNext}
+      class="group absolute bottom-28 right-8 z-30 flex max-w-[360px] items-center gap-3 rounded-xl bg-black/65 p-2 pr-4 text-left ring-1 ring-white/20 backdrop-blur-md outline-none transition-colors duration-150 select:bg-black/80 select:ring-2 select:ring-brand"
+    >
+      {#if nextStyle !== 'minimal' && next.thumbnail}
+        <img src={next.thumbnail} alt="" class="h-14 w-[100px] shrink-0 rounded-lg object-cover" />
+      {/if}
+      <div class="min-w-0 {nextStyle === 'minimal' || !next.thumbnail ? 'py-1 pl-2' : ''}">
+        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-white/60 transition-colors group-select:text-brand">
+          <Icon name="player-track-next" size={14} stroke={2.25} />
+          <span>Next episode</span>
+        </div>
+        <div class="mt-0.5 line-clamp-1 text-sm font-bold text-white">
+          {#if plainTitle}
+            {#if next.episodeNumber}Episode {next.episodeNumber}{:else}Play next{/if}
+          {:else}
+            {#if next.episodeNumber}E{next.episodeNumber} · {/if}{next.title}
+          {/if}
+        </div>
+      </div>
+    </button>
+  {/if}
+
+  <!-- ☰ (or X): the side menu with Audio, Subtitles and Quality -->
+  {#if menu === 'options' && s}
+    <PlayerOptionsDrawer
+      eyebrow="Playback options"
+      title={s.meta.seriesTitle || s.meta.title || ''}
+      sections={optionSections}
+      actions={optionActions}
+      bind:view={optView}
+      onclose={closeMenu}
+    />
+  {/if}
+
   <!-- settings panel (audio / subtitles / quality) -->
-  {#if menu !== 'none' && s}
+  {#if menu !== 'none' && menu !== 'options' && s}
     <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-72 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
       <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">
         {menu === 'audio' ? 'Audio' : menu === 'subtitle' ? 'Subtitles' : 'Quality'}

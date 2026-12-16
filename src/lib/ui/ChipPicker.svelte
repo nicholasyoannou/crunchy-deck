@@ -1,6 +1,9 @@
 <script lang="ts">
-  import { goto } from '$app/navigation'
+  import { onDestroy } from 'svelte'
+  import { page } from '$app/stores'
+  import { goto, beforeNavigate } from '$app/navigation'
   import { fade } from 'svelte/transition'
+  import { pageKey, savePageState } from '$lib/nav/pageState'
 
   type Chip = { id: string; title: string; image?: string }
 
@@ -13,7 +16,8 @@
     loading,
     error = '',
     idPrefix,
-    href
+    href,
+    scroller = $bindable()
   }: {
     title: string
     chips: Chip[]
@@ -21,12 +25,37 @@
     error?: string
     idPrefix: string
     href: (chip: Chip) => string
+    scroller?: HTMLElement | undefined
   } = $props()
 
+  const stateKey = pageKey($page.url)
   let backdrop = $state('') // artwork of the focused chip; '' when chips have no images (e.g. Seasons)
+  let lastFocusedId: string | null = null
+
+  function persistState() {
+    if (!scroller?.isConnected || loading || !chips.length) return
+    savePageState<{ chips: Chip[] }>(stateKey, {
+      scrollTop: scroller.scrollTop,
+      focusedId: lastFocusedId,
+      data: { chips }
+    })
+  }
+
+  beforeNavigate(() => {
+    persistState()
+  })
+
+  function onFocusIn(e: FocusEvent) {
+    const t = e.target as HTMLElement | null
+    if (t?.id && t.id !== 'app-content') lastFocusedId = t.id
+  }
+
+  onDestroy(() => {
+    persistState()
+  })
 </script>
 
-<div class="relative h-screen overflow-y-auto">
+<div bind:this={scroller} onfocusin={onFocusIn} onscroll={persistState} class="relative h-screen overflow-y-auto">
   {#if backdrop}
     {#key backdrop}
       <img

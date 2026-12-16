@@ -7,6 +7,48 @@ export const TRAILER_COMMANDS = ['toggle', 'back', 'forward', 'show', 'captions'
 export type TrailerCommand = (typeof TRAILER_COMMANDS)[number]
 
 export const TRAILER_CLOSE_SIGNAL = '__cd_trailer_close__'
+export const TRAILER_EVENT_PREFIX = '__cd_trailer_evt__:'
+
+export type TrailerEvent =
+  | { type: 'ready'; t: number; dur: number; paused: boolean; ended: boolean }
+  | { type: 'play'; t: number; dur: number }
+  | { type: 'pause'; t: number; dur: number }
+  | { type: 'seek'; t: number; dur: number; paused: boolean }
+  | { type: 'ended'; t: number; dur: number }
+  | { type: 'blocked' }
+
+function nonNeg(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0
+}
+
+/** Parses a structured Watch Together event emitted by the injected trailer overlay. */
+export function parseTrailerEvent(msg: string): TrailerEvent | null {
+  if (!msg.startsWith(TRAILER_EVENT_PREFIX)) return null
+  let raw: unknown
+  try {
+    raw = JSON.parse(msg.slice(TRAILER_EVENT_PREFIX.length))
+  } catch {
+    return null
+  }
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  switch (r.type) {
+    case 'ready':
+      return { type: 'ready', t: nonNeg(r.t), dur: nonNeg(r.dur), paused: r.paused !== false, ended: r.ended === true }
+    case 'play':
+      return { type: 'play', t: nonNeg(r.t), dur: nonNeg(r.dur) }
+    case 'pause':
+      return { type: 'pause', t: nonNeg(r.t), dur: nonNeg(r.dur) }
+    case 'seek':
+      return { type: 'seek', t: nonNeg(r.t), dur: nonNeg(r.dur), paused: r.paused !== false }
+    case 'ended':
+      return { type: 'ended', t: nonNeg(r.t), dur: nonNeg(r.dur) }
+    case 'blocked':
+      return { type: 'blocked' }
+    default:
+      return null
+  }
+}
 
 export const TRAILER_CSS = `
 /* Hide every sibling of #player (YouTube's #player-controls header, center pause button, "More videos"
@@ -69,6 +111,9 @@ html, body, *, #cd-trailer, #cd-trailer * {
   background: rgba(20, 21, 25, 0.85); border: 1px solid rgba(255, 255, 255, 0.14); font-size: calc(12px * var(--s)); font-weight: 700; color: rgba(255, 255, 255, 0.9); }
 #cd-trailer .cd-seg-pill.cd-on { display: inline-flex; }
 #cd-trailer .cd-seg-dot { width: calc(8px * var(--s)); height: calc(8px * var(--s)); border-radius: 9999px; flex: 0 0 calc(8px * var(--s)); }
+#cd-trailer .cd-lock-pill { display: none; align-items: center; padding: calc(4px * var(--s)) calc(12px * var(--s)); border-radius: 9999px;
+  background: rgba(20, 21, 25, 0.88); border: 1px solid rgba(251, 191, 36, 0.35); font-size: calc(12px * var(--s)); font-weight: 700; color: #fcd34d; }
+#cd-trailer .cd-lock-pill.cd-on { display: inline-flex; }
 `
 
 /** The overlay script for one trailer; falls back to `title`/`channel` until YouTube's player reports the live video title & channel. */
@@ -99,6 +144,10 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
   const fallbackTitle = ${JSON.stringify(title)}
   const fallbackChannel = ${JSON.stringify(channel)}
   const closeSignal = ${JSON.stringify(TRAILER_CLOSE_SIGNAL)}
+  const eventPrefix = ${JSON.stringify(TRAILER_EVENT_PREFIX)}
+  const emitEvent = (ev) => {
+    try { console.log(eventPrefix + JSON.stringify(ev)) } catch {}
+  }
 
   const root = el('div')
   root.id = 'cd-trailer'
@@ -138,6 +187,7 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
   const segPill = el('span', 'cd-seg-pill', '', foot)
   const segDot = el('span', 'cd-seg-dot', '', segPill)
   const segText = el('span', '', '', segPill)
+  const lockPill = el('span', 'cd-lock-pill', 'Host-only controls', foot)
   document.documentElement.appendChild(root)
 
   const video = () => document.querySelector('video')
@@ -155,6 +205,29 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
   let adMuted = false
   let segments = []
   let renderedSegDur = 0
+  let locked = false
+  let lockNoticeTimer = 0
+  let pendingApply = null
+  let suppressAutoPlay = false
+  let readyEmitted = false
+  let readyWasPaused = false
+  let hasStartedPlaying = false
+  let wasEnded = false
+
+  const flashLocked = () => {
+    lockPill.classList.add('cd-on')
+    clearTimeout(lockNoticeTimer)
+    lockNoticeTimer = setTimeout(() => lockPill.classList.remove('cd-on'), 2200)
+    emitEvent({ type: 'blocked' })
+  }
+
+  window.__cdTrailerLock = (v) => {
+    locked = !!v
+    if (!locked) {
+      clearTimeout(lockNoticeTimer)
+      lockPill.classList.remove('cd-on')
+    }
+  }
 
   const getDuration = () => {
     const p = player(), v = video()
@@ -198,7 +271,7 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
   // A seek into YouTube's last moment ends the video at once, often on a black frame it never loaded; stop short of it.
   const lastSeekable = (dur) => Math.max(0, dur > 6 ? dur - 3 : dur - 0.5)
 
-  const commitSeek = (sec) => {
+  const commitSeek = (sec, fromUser = false) => {
     clearTimeout(scrubTimer)
     scrubTimer = 0
     const dur = getDuration()
@@ -210,7 +283,35 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
     const p = player(), v = video()
     if (p && typeof p.seekTo === 'function') p.seekTo(next, true)
     else if (v) v.currentTime = next
+    if (fromUser) {
+      const f = getPlaybackFlags()
+      emitEvent({ type: 'seek', t: next, dur, paused: f.paused || f.ended })
+    }
     render()
+  }
+
+  const flushPendingApply = () => {
+    if (!pendingApply) return
+    const p = player(), v = video()
+    if (!p && !v) return
+    const cmd = pendingApply
+    const dur = getDuration()
+    const canSeek = cmd.seekTo === undefined || dur > 0
+    const nextPending = {}
+    if (cmd.seekTo !== undefined) {
+      if (canSeek) commitSeek(cmd.seekTo, false)
+      else nextPending.seekTo = cmd.seekTo
+    }
+    if (cmd.play === true) {
+      suppressAutoPlay = false
+      if (p && typeof p.playVideo === 'function') p.playVideo()
+      else if (v) v.play().catch(() => {})
+    } else if (cmd.play === false) {
+      suppressAutoPlay = true
+      if (p && typeof p.pauseVideo === 'function') p.pauseVideo()
+      else if (v) v.pause()
+    }
+    pendingApply = nextPending.seekTo !== undefined ? nextPending : null
   }
 
   const renderSegmentsOnBar = (dur) => {
@@ -350,11 +451,33 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
       adMuted = false
     }
     updateMeta()
-    const { playing, paused, ended, buffering } = getPlaybackFlags()
+    flushPendingApply()
+    const { playing, paused, ended, buffering, st } = getPlaybackFlags()
+    if (suppressAutoPlay && playing) {
+      const pCur = player(), vCur = video()
+      if (pCur && typeof pCur.pauseVideo === 'function') pCur.pauseVideo()
+      else if (vCur) vCur.pause()
+    }
     const dur = getDuration()
     const liveTime = getTime()
     if (seekExpected !== null && (Date.now() > seekingUntil || Math.abs(liveTime - seekExpected) < 1.5)) {
       seekExpected = null
+    }
+    if (!readyEmitted && (st === 1 || st === 2 || (dur > 0 && st !== -1))) {
+      readyEmitted = true
+      readyWasPaused = paused || ended
+      if (playing) hasStartedPlaying = true
+      emitEvent({ type: 'ready', t: seekExpected !== null ? seekExpected : liveTime, dur, paused: readyWasPaused, ended })
+    } else if (readyEmitted && readyWasPaused && playing && !hasStartedPlaying && !suppressAutoPlay) {
+      hasStartedPlaying = true
+      readyWasPaused = false
+      emitEvent({ type: 'ready', t: seekExpected !== null ? seekExpected : liveTime, dur, paused: false, ended: false })
+    }
+    if (ended && !wasEnded) {
+      wasEnded = true
+      emitEvent({ type: 'ended', t: dur || liveTime, dur })
+    } else if (!ended) {
+      wasEnded = false
     }
     const cur = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : liveTime)
     const pct = dur > 0 ? Math.max(0, Math.min(100, (cur / dur) * 100)) : 0
@@ -394,11 +517,20 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
 
   window.__cdTrailer = (cmd) => {
     const p = player(), v = video()
+    if (locked && (cmd === 'toggle' || cmd === 'back' || cmd === 'forward')) {
+      flashLocked()
+      show()
+      render()
+      return
+    }
     if (cmd === 'toggle') {
+      suppressAutoPlay = false
       if (scrubTarget !== null) {
-        commitSeek(scrubTarget)
+        commitSeek(scrubTarget, true)
       }
       const { playing, ended } = getPlaybackFlags()
+      const dur = getDuration()
+      const willPlay = ended || !playing
       if (p && typeof p.playVideo === 'function' && typeof p.pauseVideo === 'function') {
         if (ended) { seekExpected = 0; seekingUntil = Date.now() + 1200; p.seekTo?.(0, true); p.playVideo() }
         else if (playing) p.pauseVideo()
@@ -407,6 +539,8 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
         if (v.ended) v.currentTime = 0
         v.paused || v.ended ? v.play().catch(() => {}) : v.pause()
       }
+      const at = ended ? 0 : (seekExpected !== null ? seekExpected : getTime())
+      emitEvent({ type: willPlay ? 'play' : 'pause', t: at, dur })
     }
     if (cmd === 'back' || cmd === 'forward') {
       const dur = getDuration()
@@ -416,7 +550,7 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
       root.classList.add('cd-scrubbing')
       clearTimeout(scrubTimer)
       scrubTimer = setTimeout(() => {
-        if (scrubTarget !== null) commitSeek(scrubTarget)
+        if (scrubTarget !== null) commitSeek(scrubTarget, true)
       }, 200)
     }
     if (cmd === 'captions') {
@@ -427,15 +561,37 @@ export function trailerUiScript(title: string, channel = '', uiScale = 1.5): str
     render()
   }
 
+  // Watch Together reads the trailer's position and drives it to follow the room (main.ts trailer:state / trailer:sync).
+  window.__cdTrailerState = () => {
+    const f = getPlaybackFlags()
+    const t = scrubTarget !== null ? scrubTarget : (seekExpected !== null ? seekExpected : getTime())
+    return { t, dur: getDuration(), paused: f.paused || f.ended, ended: f.ended, ready: readyEmitted }
+  }
+  window.__cdTrailerApply = (o) => {
+    if (!o || typeof o !== 'object') return
+    pendingApply = {
+      play: typeof o.play === 'boolean' ? o.play : pendingApply?.play,
+      seekTo: typeof o.seekTo === 'number' && Number.isFinite(o.seekTo) ? Math.max(0, o.seekTo) : pendingApply?.seekTo
+    }
+    flushPendingApply()
+    render()
+  }
+
   // Tap progress bar to seek immediately; tap anywhere else to play/pause.
   barHit.addEventListener('click', (e) => {
     e.stopPropagation()
+    if (locked) {
+      flashLocked()
+      show()
+      render()
+      return
+    }
     const dur = getDuration()
     if (dur <= 0) return
     const r = barEl.getBoundingClientRect()
     if (r.width <= 0) return
     const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
-    commitSeek(ratio * dur)
+    commitSeek(ratio * dur, true)
     show()
     render()
   })

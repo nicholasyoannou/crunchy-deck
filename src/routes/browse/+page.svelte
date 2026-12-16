@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, onDestroy, tick } from 'svelte'
   import { page } from '$app/stores'
-  import { goto } from '$app/navigation'
+  import { goto, beforeNavigate } from '$app/navigation'
   import type { CrItem } from '$lib/api/types'
   import { mapItems } from '$lib/api/map'
   import { authGuard } from '$lib/api/guard'
+  import { pageKey, readBackPageState, restorePageView, savePageState } from '$lib/nav/pageState'
   import PosterGrid from '$lib/ui/PosterGrid.svelte'
 
   const N = 24
@@ -19,6 +20,8 @@
   const seasonalTag = $page.url.searchParams.get('seasonal_tag') ?? undefined
   const heading = $page.url.searchParams.get('title') ?? 'Browse'
 
+  type BrowseSaved = { sort: string; items: CrItem[]; start: number; hasMore: boolean }
+  const stateKey = pageKey($page.url)
   let sort = $state('popularity')
   let items: CrItem[] = $state([])
   let phase: 'loading' | 'ready' | 'empty' | 'error' = $state('loading')
@@ -28,6 +31,27 @@
   let loadingMore = $state(false)
   let mounted = true
   let fetchReq = 0
+  let scroller: HTMLElement | undefined = $state()
+  let lastFocusedId: string | null = null
+  let cancelRestore: (() => void) | null = null
+
+  function persistState() {
+    if (phase !== 'ready' || !scroller?.isConnected) return
+    savePageState<BrowseSaved>(stateKey, {
+      scrollTop: scroller.scrollTop,
+      focusedId: lastFocusedId,
+      data: { sort, items, start, hasMore }
+    })
+  }
+
+  beforeNavigate(() => {
+    persistState()
+  })
+
+  function onFocusIn(e: FocusEvent) {
+    const t = e.target as HTMLElement | null
+    if (t?.id && t.id !== 'app-content') lastFocusedId = t.id
+  }
 
   function focusIfIdle() {
     requestAnimationFrame(() => {
@@ -76,6 +100,7 @@
   // Auto-load the next page as the user nears the bottom (controller scroll triggers this too,
   // since moving focus down scrolls the container).
   function onScroll(e: Event) {
+    persistState()
     if (phase !== 'ready' || !hasMore || loadingMore) return
     const el = e.currentTarget as HTMLElement
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 700) fetchPage(false)
@@ -87,6 +112,11 @@
     return () => {
       mounted = false
     }
+  })
+
+  onDestroy(() => {
+    cancelRestore?.()
+    persistState()
   })
 
   async function init() {
@@ -101,6 +131,19 @@
       goto('/login')
       return
     }
+    const saved = readBackPageState<BrowseSaved>(stateKey)
+    if (saved?.data?.items.length) {
+      sort = saved.data.sort
+      items = saved.data.items
+      start = saved.data.start
+      hasMore = saved.data.hasMore
+      lastFocusedId = saved.focusedId
+      phase = 'ready'
+      await tick()
+      if (!mounted) return
+      cancelRestore = restorePageView(() => scroller, saved, () => mounted, 'browse-0')
+      return
+    }
     // Sort chips are already rendered while posters load; focus immediately and never steal focus if moved.
     focusIfIdle()
     await fetchPage(true)
@@ -109,7 +152,7 @@
   }
 </script>
 
-<div class="h-screen overflow-y-auto px-10 py-8" onscroll={onScroll}>
+<div bind:this={scroller} onfocusin={onFocusIn} class="h-screen overflow-y-auto px-10 py-8" onscroll={onScroll}>
   <div class="mb-5 flex items-center gap-3">
     <h1 class="text-2xl font-black">{heading}</h1>
     <div class="ml-auto flex gap-2">

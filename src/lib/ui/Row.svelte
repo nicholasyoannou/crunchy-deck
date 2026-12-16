@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy, tick } from 'svelte'
+  import { beforeNavigate } from '$app/navigation'
   import type { CrItem, CrRowDescriptor } from '$lib/api/types'
   import { mapItems } from '$lib/api/map'
   import {
@@ -73,8 +74,12 @@
     return () => io.disconnect()
   })
 
+  beforeNavigate(() => {
+    if (track?.isConnected) setRowScrollLeft(key, track.scrollLeft)
+  })
+
   onDestroy(() => {
-    if (track) setRowScrollLeft(key, track.scrollLeft)
+    if (track?.isConnected) setRowScrollLeft(key, track.scrollLeft)
   })
 </script>
 
@@ -90,7 +95,7 @@
   <div
     bind:this={track}
     onscroll={() => {
-      if (track) setRowScrollLeft(key, track.scrollLeft)
+      if (track?.isConnected) setRowScrollLeft(key, track.scrollLeft)
     }}
     class="-mx-10 flex gap-4 overflow-x-auto px-10 pt-2 pb-8 [scroll-padding-inline:2.5rem]"
   >

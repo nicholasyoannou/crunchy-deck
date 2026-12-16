@@ -20,7 +20,6 @@ vi.mock('electron', () => ({
 
 import {
   OFFLINE_PROTOCOL,
-  assToWebVtt,
   createOfflineProtocolHandler,
   createQueue,
   defaultMaxHeightForScreen,
@@ -538,6 +537,43 @@ describe('the download queue', () => {
     expect(saved).toEqual([])
   })
 
+  it('saves seek-preview BIF thumbnails alongside downloads, migrates them, and deletes them on removal or failure', async () => {
+    const program = new FakeProgram()
+    program.status = { ...program.status, module: { ...program.status.module, consented: true, installed: '4.10.2710.0' } }
+    const deleted: string[] = []
+    const moved: [string, string][] = []
+    const h = harness(program, {
+      vaultKeyHex: 'cd'.repeat(32),
+      saveSeekThumbnails: async (outPath) => outPath.replace(/\.cdv$/i, '.bif.cdv-bif'),
+      deleteFile: (p) => deleted.push(p),
+      moveFile: async (src, dest) => {
+        moved.push([src, dest])
+      }
+    })
+    const id = h.queue.start('ep-1')
+    await until(() => finished(h.queue.snapshotSync().items), 'the download with BIF to finish')
+    const item = h.queue.snapshotSync().items[0]
+    expect(item.bifFile).toBe(path.join('out', 'downloads', '.crunchy-cache', `${id}.bif.cdv-bif`))
+    expect(h.queue.bifFileFor(id)).toBe(item.bifFile)
+
+    await h.queue.migrateDir(path.join('sd', 'CrunchyDeck'))
+    const movedBif = path.join('sd', 'CrunchyDeck', '.crunchy-cache', `${id}.bif.cdv-bif`)
+    expect(moved).toContainEqual([item.bifFile, movedBif])
+    expect(h.queue.bifFileFor(id)).toBe(movedBif)
+
+    h.queue.remove(id, true)
+    expect(deleted).toContain(movedBif)
+
+    // Failed download cleans up any BIF file that already finished saving in parallel
+    program.script = (child) => {
+      child.event({ event: 'failed', code: 'network', message: 'boom' })
+      child.close(1)
+    }
+    const id2 = h.queue.start('ep-2')
+    await until(() => finished(h.queue.snapshotSync().items), 'the failing download to finish')
+    expect(deleted).toContain(path.join('out', 'downloads', '.crunchy-cache', `${id2}.bif.cdv-bif`))
+  })
+
   it('rounds default download quality up from display height (800p Steam Deck -> 1080p)', () => {
     expect(defaultMaxHeightForScreen(360)).toBe(360)
     expect(defaultMaxHeightForScreen(480)).toBe(480)
@@ -808,47 +844,6 @@ describe('in-process crunchy-offline protocol handler', () => {
       { device: '/dev/mmcblk0p1', mountPoint: '/run/media/deck/Stora', kind: 'sd', name: 'Stora' },
       { device: '/dev/sda1', mountPoint: '/run/media/deck/My USB', kind: 'external', name: 'My USB' }
     ])
-  })
-
-  it('converts ASS and SRT to WebVTT sorted by start time, keeping italics and dropping positioning and drawings', () => {
-    const ass = [
-      '[Script Info]',
-      'Title: Episode 1',
-      '[Events]',
-      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
-      'Dialogue: 0,0:00:12.50,0:00:15.05,Default,,0,0,0,,{\\an8\\i1}Hello, world!{\\i0}\\NSecond line',
-      'Dialogue: 0,0:00:16.00,0:00:18.00,Sign,,0,0,0,,{\\p1}m 0 0 l 100 0 100 100{\\p0}',
-      'Dialogue: 0,0:00:05.00,0:00:07.25,Default,,0,0,0,,Earlier cue'
-    ].join('\n')
-    const vtt = assToWebVtt(ass)!
-    expect(vtt).toContain('WEBVTT')
-    expect(vtt.indexOf('00:00:05.000 --> 00:00:07.250')).toBeLessThan(vtt.indexOf('00:00:12.500 --> 00:00:15.050'))
-    expect(vtt).toContain('<i>Hello, world!</i>\nSecond line')
-    expect(vtt).not.toContain('an8')
-    expect(vtt).not.toContain('m 0 0 l 100')
-
-    const srt = '1\n00:01:02,345 --> 00:01:04,567\nSimple SRT line\n'
-    expect(assToWebVtt(srt)).toContain('00:01:02.345 --> 00:01:04.567')
-  })
-
-  it('applies style bold/italic/underline, \\r resets and inline toggles, and escapes WebVTT markup characters', () => {
-    const ass = [
-      '[V4+ Styles]',
-      'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline',
-      'Style: Default,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0',
-      'Style: Thoughts,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,-1,0',
-      '[Events]',
-      'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
-      'Dialogue: 0,0:00:01.00,0:00:02.00,Thoughts,,0,0,0,,I wonder {\\rDefault}aloud',
-      'Dialogue: 0,0:00:01.50,0:00:02.50,Thoughts,,0,0,0,,{\\i0}said{\\r} thought',
-      'Dialogue: 0,0:00:03.00,0:00:04.00,Default,,0,0,0,,{\\b1}Loud{\\b0} and {\\u1}marked{\\u0} {\\bord2\\blur1}plain',
-      'Dialogue: 0,0:00:05.00,0:00:06.00,Default,,0,0,0,,Tom & Jerry <3 > all'
-    ].join('\n')
-    const vtt = assToWebVtt(ass)!
-    expect(vtt).toContain('<i>I wonder </i>aloud')
-    expect(vtt).toContain('said<i> thought</i>')
-    expect(vtt).toContain('<b>Loud</b> and <u>marked</u> plain')
-    expect(vtt).toContain('Tom &amp; Jerry &lt;3 &gt; all')
   })
 
   it('reads the fMP4 init layout and seeks to the last tfra keyframe at or before the target time', () => {

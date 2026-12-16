@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('cr', {
   steam: launchedViaSteam,
   log: (m: string) => ipcRenderer.send('cr:log', m),
   quit: () => ipcRenderer.send('app:quit'),
+  resetApp: () => ipcRenderer.invoke('app:reset'),
   openKeyboard: () => ipcRenderer.send('app:openKeyboard'),
   onWindowFocus: (cb: (focused: boolean) => void) => {
     const listener = (_e: unknown, focused: boolean) => cb(!!focused)
@@ -107,6 +108,7 @@ contextBridge.exposeInMainWorld('cr', {
     release: (contentId: string, videoToken: string) => ipcRenderer.invoke('api:streamRelease', { contentId, videoToken }),
     setPlayhead: (contentId: string, playhead: number) => ipcRenderer.invoke('api:playhead', { contentId, playhead }),
     markers: (id: string) => ipcRenderer.invoke('api:skipMarkers', { id }),
+    thumbnails: (id: string) => ipcRenderer.invoke('api:thumbnails', { id }),
     nextEpisode: (id: string, locale = appLocale) => ipcRenderer.invoke('api:nextEpisode', { id, locale })
   },
   update: {
@@ -130,6 +132,7 @@ contextBridge.exposeInMainWorld('cr', {
     clearAll: () => ipcRenderer.invoke('downloads:clearAll'),
     setPlayhead: (id: string, playhead: number) => ipcRenderer.invoke('downloads:setPlayhead', { id, playhead }),
     mediaUrl: (id: string) => ipcRenderer.invoke('downloads:mediaUrl', { id }),
+    thumbnails: (id: string) => ipcRenderer.invoke('downloads:thumbnails', { id }),
     setup: () => ipcRenderer.invoke('downloads:setup'),
     acceptModule: () => ipcRenderer.invoke('downloads:acceptModule'),
     declineModule: () => ipcRenderer.invoke('downloads:declineModule'),
@@ -156,9 +159,18 @@ contextBridge.exposeInMainWorld('cr', {
       ipcRenderer.invoke('trackers:syncEpisode', { seriesId, episodeNumber, meta })
   },
   trailer: {
-    open: (videoId: string, title: string, channel?: string) => ipcRenderer.invoke('trailer:open', { videoId, title, channel }),
+    open: (videoId: string, title: string, channel?: string, opts?: { autoplay?: boolean }) =>
+      ipcRenderer.invoke('trailer:open', { videoId, title, channel, autoplay: opts?.autoplay }),
     command: (cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions') => ipcRenderer.send('trailer:command', cmd),
     close: () => ipcRenderer.send('trailer:close'),
+    state: () => ipcRenderer.invoke('trailer:state'),
+    sync: (o: { play?: boolean; seekTo?: number }) => ipcRenderer.send('trailer:sync', o),
+    setLocked: (locked: boolean) => ipcRenderer.send('trailer:lock', locked),
+    onEvent: (cb: (ev: any) => void) => {
+      const h = (_e: unknown, ev: any) => cb(ev)
+      ipcRenderer.on('trailer:event', h)
+      return () => ipcRenderer.removeListener('trailer:event', h)
+    },
     season: (seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string) =>
       ipcRenderer.invoke('trailer:season', { seriesTitle, seasonTitle, seasonNumber, seriesId }),
     onClosed: (cb: () => void) => {

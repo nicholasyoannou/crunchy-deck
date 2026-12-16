@@ -10,6 +10,7 @@ interface CrBridge {
     ready(): Promise<boolean> // settles once the Widevine component check is done (even if it failed)
   }
   quit(): void // quit the app (app.quit() in main)
+  resetApp(): Promise<CrResult<{ relaunching: boolean }>> // wipe local data/session and restart (or quit on gamescope)
   openKeyboard?(): void
   onWindowFocus?(cb: (focused: boolean) => void): () => void
   openExternal(url: string): Promise<CrResult<void>>
@@ -155,6 +156,8 @@ interface CrBridge {
       id: string
     ): Promise<CrResult<{ intro: SkipBlock | null; credits: SkipBlock | null; recap: SkipBlock | null; preview: SkipBlock | null }>>
     nextEpisode(id: string, locale?: string): Promise<CrResult<NextEpisode | null>>
+    /** The episode's seek-preview frames (a BIF file), for an episode this player resolved; null when it has none. */
+    thumbnails(id: string): Promise<CrResult<Uint8Array | null>>
   }
   update: {
     onAvailable(cb: (d: { version: string }) => void): void
@@ -180,6 +183,8 @@ interface CrBridge {
     clearAll(): Promise<CrResult<number>>
     setPlayhead(id: string, playhead: number): Promise<CrResult<void>>
     mediaUrl(id: string): Promise<CrResult<string>>
+    /** Saved BIF seek-preview thumbnails for a downloaded episode; null when none were saved. */
+    thumbnails(id: string): Promise<CrResult<Uint8Array | null>>
     setup(): Promise<CrResult<void>>
     acceptModule(): Promise<CrResult<void>>
     declineModule(): Promise<CrResult<void>>
@@ -205,10 +210,28 @@ interface CrBridge {
   }
   trailer?: {
     /** Fullscreen, over the whole window, with our own controls drawn on it. */
-    open(videoId: string, title: string, channel?: string): Promise<boolean>
+    open(videoId: string, title: string, channel?: string, opts?: { autoplay?: boolean }): Promise<boolean>
     command(cmd: 'toggle' | 'back' | 'forward' | 'show' | 'captions'): void
     close(): void
     onClosed(cb: () => void): () => void
+    /** Watch Together: where the open trailer is (null when none is open or before overlay init). */
+    state(): Promise<{ t: number; dur: number; paused: boolean; ended: boolean; ready: boolean } | null>
+    /** Watch Together: follow the room's play/pause/seek. */
+    sync(o: { play?: boolean; seekTo?: number }): void
+    /** Watch Together: lock local play/pause/seek in host-only rooms for guests. */
+    setLocked(locked: boolean): void
+    /** Watch Together: local user play/pause/seek/ready/ended/blocked events from the trailer view. */
+    onEvent(
+      cb: (
+        ev:
+          | { type: 'ready'; t: number; dur: number; paused: boolean; ended: boolean }
+          | { type: 'play'; t: number; dur: number }
+          | { type: 'pause'; t: number; dur: number }
+          | { type: 'seek'; t: number; dur: number; paused: boolean }
+          | { type: 'ended'; t: number; dur: number }
+          | { type: 'blocked' }
+      ) => void
+    ): () => void
     /** One season's trailer from official international YouTube channels or the season's AniList entry; null when none matches. */
     season(seriesTitle: string, seasonTitle: string, seasonNumber: number, seriesId?: string): Promise<CrResult<SeriesTrailer | null>>
   }
