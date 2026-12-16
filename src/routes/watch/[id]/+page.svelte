@@ -14,6 +14,7 @@
   import { downloads } from '$lib/downloads/store'
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
+  import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
     areAllPeersOnLan,
@@ -798,9 +799,11 @@
     skip((e as CustomEvent).detail as number)
   }
   function onCloseMenu() {
-    if (menu !== 'none') closeMenu()
+    if (menu === 'options' && optView !== 'main') optView = 'main' // B in the side menu: back out of a setting first
+    else if (menu !== 'none') closeMenu()
   }
-  // ☰ (or X): Audio & Subtitles side by side, so changing either needs no trip along the control row.
+  // ☰ (or X): the side menu with Audio, Subtitles and Quality, so changing one needs no trip along the control row.
+  let optView = $state('main')
   function onPlayerOptions() {
     if (menu === 'options') return closeMenu()
     if (!s || status !== 'playing') return
@@ -808,8 +811,52 @@
       const a = document.activeElement?.id
       menuOpener = a?.startsWith('pl-') && a !== 'pl-skip' && a !== 'pl-next' ? a : 'pl-play'
     }
+    optView = 'main'
     menu = 'options'
   }
+  const optionSections = $derived.by((): PlayerOptionSection[] => {
+    if (!s) return []
+    const audio = s.versions.find((v) => v.guid === audioGuid)
+    return [
+      {
+        key: 'audio',
+        label: 'Audio',
+        icon: 'volume',
+        value: audio ? langLabel(AUDIO_LANGUAGES, audio.audio_locale, audio.audio_locale) : '',
+        options: s.versions.map((v, i) => ({
+          key: `aud-${i}`,
+          label: `${langLabel(AUDIO_LANGUAGES, v.audio_locale, v.audio_locale)}${v.original ? ' (Original)' : ''}`,
+          selected: v.guid === audioGuid,
+          pick: () => chooseAudio(v)
+        }))
+      },
+      {
+        key: 'subtitles',
+        label: 'Subtitles',
+        icon: 'badge-cc',
+        value: curSub === 'off' ? 'Off' : langLabel(SUBTITLE_LANGUAGES, curSub, curSub),
+        options: [
+          { key: 'off', label: 'Off', selected: curSub === 'off', pick: () => chooseSub('off') },
+          ...subLocales.map((loc, i) => ({
+            key: `sub-${i}`,
+            label: langLabel(SUBTITLE_LANGUAGES, loc, loc),
+            selected: curSub === loc,
+            pick: () => chooseSub(loc)
+          }))
+        ]
+      },
+      {
+        key: 'quality',
+        label: 'Quality',
+        icon: 'badge-hd',
+        value: curQuality === 'auto' ? 'Auto' : `${curQuality}p`,
+        options: [
+          { key: 'auto', label: 'Auto', selected: curQuality === 'auto', pick: () => chooseQuality('auto') },
+          ...qualities.map((h) => ({ key: `q-${h}`, label: `${h}p`, selected: curQuality === h, pick: () => chooseQuality(h) }))
+        ]
+      }
+    ]
+  })
   function onEpisodeStep(e: Event) {
     const dir = (e as CustomEvent).detail as number
     if (dir > 0) void playNext()
@@ -1291,6 +1338,7 @@
   {#if skipVisible}
     <button
       id="pl-skip"
+      inert={menu !== 'none'}
       data-focusable
       data-down="#pl-play"
       onclick={skipMarker}
@@ -1303,6 +1351,7 @@
   {#if showNext && next}
     <button
       id="pl-next"
+      inert={menu !== 'none'}
       data-focusable
       data-down="#pl-play"
       onclick={playNext}
@@ -1331,73 +1380,65 @@
     </button>
   {/if}
 
-  <!-- audio / subtitle lists: each has its own menu, and ☰ or X shows both side by side -->
-  {#snippet audioItems()}
-    {#each s?.versions ?? [] as v, i}
-      <button
-        id={`pl-aud-${i}`}
-        data-focusable
-        onclick={() => chooseAudio(v)}
-        class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {v.guid ===
-        audioGuid
-          ? 'font-bold text-brand'
-          : 'text-white/85'}"
-      >
-        <span>{langLabel(AUDIO_LANGUAGES, v.audio_locale, v.audio_locale)}{v.original ? ' (Original)' : ''}</span>
-        {#if v.guid === audioGuid}<span class="shrink-0">✓</span>{/if}
-      </button>
-    {/each}
-  {/snippet}
-  {#snippet subtitleItems()}
-    <button
-      id="pl-sub-off"
-      data-focusable
-      data-focus-self
-      onclick={() => chooseSub('off')}
-      class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
-      'off'
-        ? 'font-bold text-brand'
-        : 'text-white/85'}"
-    >
-      <span>Off</span>{#if curSub === 'off'}<span class="shrink-0">✓</span>{/if}
-    </button>
-    {#each subLocales as loc, i}
-      <button
-        id={`pl-sub-${i}`}
-        data-focusable
-        onclick={() => chooseSub(loc)}
-        class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
-        loc
-          ? 'font-bold text-brand'
-          : 'text-white/85'}"
-      >
-        <span>{langLabel(SUBTITLE_LANGUAGES, loc, loc)}</span>{#if curSub === loc}<span class="shrink-0">✓</span>{/if}
-      </button>
-    {/each}
-  {/snippet}
-
-  <!-- settings panel (audio / subtitles / quality, or Audio & Subtitles together from ☰ or X) -->
+  <!-- ☰ (or X): the side menu with Audio, Subtitles and Quality -->
   {#if menu === 'options' && s}
-    <div id="pl-menu" class="absolute bottom-28 right-8 z-20 grid w-[32rem] grid-cols-2 divide-x divide-white/10 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
-      <div class="min-w-0">
-        <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">Audio</div>
-        <div class="max-h-72 overflow-y-auto py-1">{@render audioItems()}</div>
-      </div>
-      <div class="min-w-0">
-        <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">Subtitles</div>
-        <div class="max-h-72 overflow-y-auto py-1">{@render subtitleItems()}</div>
-      </div>
-    </div>
-  {:else if menu !== 'none' && s}
+    <PlayerOptionsDrawer
+      eyebrow="Playback options"
+      title={s.meta.seriesTitle || s.meta.title || ''}
+      sections={optionSections}
+      bind:view={optView}
+      onclose={closeMenu}
+    />
+  {/if}
+
+  <!-- settings panel (audio / subtitles / quality) -->
+  {#if menu !== 'none' && menu !== 'options' && s}
     <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-72 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
       <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">
         {menu === 'audio' ? 'Audio' : menu === 'subtitle' ? 'Subtitles' : 'Quality'}
       </div>
       <div class="max-h-72 overflow-y-auto py-1">
         {#if menu === 'audio'}
-          {@render audioItems()}
+          {#each s.versions as v, i}
+            <button
+              id={`pl-aud-${i}`}
+              data-focusable
+              onclick={() => chooseAudio(v)}
+              class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {v.guid ===
+              audioGuid
+                ? 'font-bold text-brand'
+                : 'text-white/85'}"
+            >
+              <span>{langLabel(AUDIO_LANGUAGES, v.audio_locale, v.audio_locale)}{v.original ? ' (Original)' : ''}</span>
+              {#if v.guid === audioGuid}<span class="shrink-0">✓</span>{/if}
+            </button>
+          {/each}
         {:else if menu === 'subtitle'}
-          {@render subtitleItems()}
+          <button
+            id="pl-sub-off"
+            data-focusable
+            data-focus-self
+            onclick={() => chooseSub('off')}
+            class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+            'off'
+              ? 'font-bold text-brand'
+              : 'text-white/85'}"
+          >
+            <span>Off</span>{#if curSub === 'off'}<span class="shrink-0">✓</span>{/if}
+          </button>
+          {#each subLocales as loc, i}
+            <button
+              id={`pl-sub-${i}`}
+              data-focusable
+              onclick={() => chooseSub(loc)}
+              class="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+              loc
+                ? 'font-bold text-brand'
+                : 'text-white/85'}"
+            >
+              <span>{langLabel(SUBTITLE_LANGUAGES, loc, loc)}</span>{#if curSub === loc}<span class="shrink-0">✓</span>{/if}
+            </button>
+          {/each}
         {:else}
           <button
             id="pl-q-auto"

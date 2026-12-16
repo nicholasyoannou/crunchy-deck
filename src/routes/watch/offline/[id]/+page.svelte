@@ -9,6 +9,7 @@
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
+  import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
     attachPlayer,
@@ -94,6 +95,49 @@
   const audioDisplay = $derived(
     item?.audioLocale ? langLabel(AUDIO_LANGUAGES, item.audioLocale, item.audioLocale) : 'Default audio'
   )
+
+  // ☰ (or X): the side menu. A download keeps the audio and quality it was saved with, so those rows only show them.
+  let optView = $state('main')
+  const optionSections = $derived.by((): PlayerOptionSection[] => {
+    if (!item) return []
+    const burned = item.subtitleLocale ? `${langLabel(SUBTITLE_LANGUAGES, item.subtitleLocale, item.subtitleLocale)} (Burned in)` : ''
+    const quality = item.height ? `${item.height}p` : 'Saved quality'
+    return [
+      {
+        key: 'audio',
+        label: 'Audio',
+        icon: 'volume',
+        value: audioDisplay,
+        options: [{ key: 'aud-0', label: audioDisplay, selected: true, pick: closeMenu }],
+        note: 'Offline episodes include the audio language saved when downloaded.'
+      },
+      {
+        key: 'subtitles',
+        label: 'Subtitles',
+        icon: 'badge-cc',
+        value: subTracks.length ? (curSub === 'off' ? 'Off' : langLabel(SUBTITLE_LANGUAGES, curSub, curSub)) : burned || 'None saved',
+        options: subTracks.length
+          ? [
+              { key: 'off', label: 'Off', selected: curSub === 'off', pick: () => chooseSub('off') },
+              ...subTracks.map((tr, i) => ({
+                key: `sub-${i}`,
+                label: langLabel(SUBTITLE_LANGUAGES, tr.locale, tr.locale),
+                selected: curSub === tr.locale,
+                pick: () => chooseSub(tr.locale)
+              }))
+            ]
+          : [{ key: 'none', label: burned || 'No subtitle tracks saved', selected: !!burned, pick: closeMenu }]
+      },
+      {
+        key: 'quality',
+        label: 'Quality',
+        icon: 'badge-hd',
+        value: quality,
+        options: [{ key: 'saved', label: quality, selected: true, pick: closeMenu }],
+        note: 'Offline episodes play in the quality they were downloaded in.'
+      }
+    ]
+  })
 
   function fmt(t: number): string {
     if (!t || !isFinite(t)) return '0:00'
@@ -275,10 +319,10 @@
   }
 
   function onCloseMenu() {
-    if (menu !== 'none') closeMenu()
+    if (menu === 'options' && optView !== 'main') optView = 'main' // B in the side menu: back out of a setting first
+    else if (menu !== 'none') closeMenu()
   }
 
-  // ☰ (or X): Audio & Subtitles side by side, so changing either needs no trip along the control row.
   function onPlayerOptions() {
     if (menu === 'options') return closeMenu()
     if (!item || status !== 'playing') return
@@ -286,6 +330,7 @@
       const a = document.activeElement?.id
       menuOpener = a?.startsWith('pl-') && a !== 'pl-next' ? a : 'pl-play'
     }
+    optView = 'main'
     menu = 'options'
     showOverlay()
   }
@@ -750,6 +795,7 @@
     {@const hideNextTitle = shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
     <button
       id="pl-next"
+      inert={menu !== 'none'}
       data-focusable
       data-down="#pl-play"
       onclick={playNext}
@@ -778,94 +824,88 @@
     </button>
   {/if}
 
-  <!-- audio / subtitle lists: each has its own menu, and ☰ or X shows both side by side -->
-  {#snippet audioItems()}
-    <button
-      id="pl-aud-0"
-      data-focusable
-      data-focus-self
-      onclick={closeMenu}
-      class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-brand outline-none transition select:bg-white/15"
-    >
-      <span>{audioDisplay}</span>
-      <span>✓</span>
-    </button>
-    <p class="px-4 py-2 text-xs text-white/45">
-      Offline episodes include the audio language saved when downloaded.
-    </p>
-  {/snippet}
-  {#snippet subtitleItems()}
-    {#if subTracks.length > 0}
-      <button
-        id="pl-sub-off"
-        data-focusable
-        data-focus-self
-        onclick={() => chooseSub('off')}
-        class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
-        'off'
-          ? 'font-bold text-brand'
-          : 'text-white/85'}"
-      >
-        <span>Off</span>{#if curSub === 'off'}<span>✓</span>{/if}
-      </button>
-      {#each subTracks as tr, i (tr.locale)}
-        <button
-          id={`pl-sub-${i}`}
-          data-focusable
-          data-focus-self
-          onclick={() => chooseSub(tr.locale)}
-          class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
-          tr.locale
-            ? 'font-bold text-brand'
-            : 'text-white/85'}"
-        >
-          <span>{langLabel(SUBTITLE_LANGUAGES, tr.locale, tr.locale)}</span>
-          {#if curSub === tr.locale}<span>✓</span>{/if}
-        </button>
-      {/each}
-    {:else if item?.subtitleLocale}
-      <button
-        id="pl-sub-burned"
-        data-focusable
-        data-focus-self
-        onclick={closeMenu}
-        class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-brand outline-none transition select:bg-white/15"
-      >
-        <span>{langLabel(SUBTITLE_LANGUAGES, item.subtitleLocale, item.subtitleLocale)} (Burned in)</span>
-        <span>✓</span>
-      </button>
-    {:else}
-      <button
-        id="pl-sub-none"
-        data-focusable
-        data-focus-self
-        onclick={closeMenu}
-        class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm text-white/60 outline-none transition select:bg-white/15"
-      >
-        <span>No subtitle tracks saved</span>
-      </button>
-    {/if}
-  {/snippet}
-
-  <!-- Audio / Subtitles popup menu (matches the online player); ☰ or X shows both together -->
+  <!-- ☰ (or X): the side menu with Audio, Subtitles and Quality -->
   {#if menu === 'options' && item}
-    <div id="pl-menu" class="absolute bottom-28 right-8 z-20 grid w-[32rem] grid-cols-2 divide-x divide-white/10 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
-      <div class="min-w-0">
-        <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">Audio</div>
-        <div class="max-h-72 overflow-y-auto py-1">{@render audioItems()}</div>
-      </div>
-      <div class="min-w-0">
-        <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">Subtitles</div>
-        <div class="max-h-72 overflow-y-auto py-1">{@render subtitleItems()}</div>
-      </div>
-    </div>
-  {:else if menu !== 'none' && item}
+    <PlayerOptionsDrawer
+      eyebrow="Playback options"
+      title={item.seriesTitle || item.title || ''}
+      sections={optionSections}
+      bind:view={optView}
+      onclose={closeMenu}
+    />
+  {/if}
+
+  <!-- Audio / Subtitles popup menu (matches the online player) -->
+  {#if menu !== 'none' && menu !== 'options' && item}
     <div id="pl-menu" class="absolute bottom-28 right-8 z-20 w-72 overflow-hidden rounded-card bg-surface-1/95 shadow-2xl ring-1 ring-white/10 backdrop-blur">
       <div class="border-b border-white/10 px-4 py-3 text-sm font-black uppercase tracking-wide text-white/80">
         {menu === 'audio' ? 'Audio' : 'Subtitles'}
       </div>
       <div class="max-h-72 overflow-y-auto py-1">
-        {#if menu === 'audio'}{@render audioItems()}{:else}{@render subtitleItems()}{/if}
+        {#if menu === 'audio'}
+          <button
+            id="pl-aud-0"
+            data-focusable
+            data-focus-self
+            onclick={closeMenu}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-brand outline-none transition select:bg-white/15"
+          >
+            <span>{audioDisplay}</span>
+            <span>✓</span>
+          </button>
+          <p class="px-4 py-2 text-xs text-white/45">
+            Offline episodes include the audio language saved when downloaded.
+          </p>
+        {:else if subTracks.length > 0}
+          <button
+            id="pl-sub-off"
+            data-focusable
+            data-focus-self
+            onclick={() => chooseSub('off')}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+            'off'
+              ? 'font-bold text-brand'
+              : 'text-white/85'}"
+          >
+            <span>Off</span>{#if curSub === 'off'}<span>✓</span>{/if}
+          </button>
+          {#each subTracks as tr, i (tr.locale)}
+            <button
+              id={`pl-sub-${i}`}
+              data-focusable
+              data-focus-self
+              onclick={() => chooseSub(tr.locale)}
+              class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm outline-none transition select:bg-white/15 {curSub ===
+              tr.locale
+                ? 'font-bold text-brand'
+                : 'text-white/85'}"
+            >
+              <span>{langLabel(SUBTITLE_LANGUAGES, tr.locale, tr.locale)}</span>
+              {#if curSub === tr.locale}<span>✓</span>{/if}
+            </button>
+          {/each}
+        {:else if item.subtitleLocale}
+          <button
+            id="pl-sub-burned"
+            data-focusable
+            data-focus-self
+            onclick={closeMenu}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm font-bold text-brand outline-none transition select:bg-white/15"
+          >
+            <span>{langLabel(SUBTITLE_LANGUAGES, item.subtitleLocale, item.subtitleLocale)} (Burned in)</span>
+            <span>✓</span>
+          </button>
+        {:else}
+          <button
+            id="pl-sub-none"
+            data-focusable
+            data-focus-self
+            onclick={closeMenu}
+            class="flex w-full items-center justify-between px-4 py-2.5 text-left text-sm text-white/60 outline-none transition select:bg-white/15"
+          >
+            <span>No subtitle tracks saved</span>
+          </button>
+        {/if}
       </div>
     </div>
   {/if}
