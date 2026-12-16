@@ -16,9 +16,6 @@
   import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
   import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import Icon from '$lib/ui/Icon.svelte'
-  import ButtonGlyph from '$lib/ui/ButtonGlyph.svelte'
-  import { fly } from 'svelte/transition'
-  import { cubicOut } from 'svelte/easing'
   import {
     watchTogether,
     attachPlayer,
@@ -921,15 +918,14 @@
   <!-- next saved episode — floating, appears in the last 20s -->
   {#if nextVisible && nextItem}
     {@const plainTitle = nextStyle === 'minimal' || shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
-    <!-- same look as the online player's Next card (glass; selected = thin orange outline + A glyph) -->
+    <!-- same look as the online player's Next card (glass; selected = thin orange outline) -->
     <button
       id="pl-next"
       inert={menu !== 'none'}
       data-focusable
       data-down="#pl-play"
       onclick={playNext}
-      transition:fly={{ x: 24, duration: 180, easing: cubicOut }}
-      class="group absolute bottom-28 right-8 z-30 flex max-w-[360px] items-center gap-3 rounded-xl bg-black/65 p-2 pr-4 text-left ring-1 ring-white/20 backdrop-blur-md outline-none transition duration-150 select:bg-black/80 select:ring-2 select:ring-brand"
+      class="group absolute bottom-28 right-8 z-30 flex max-w-[360px] items-center gap-3 rounded-xl bg-black/65 p-2 pr-4 text-left ring-1 ring-white/20 backdrop-blur-md outline-none transition-colors duration-150 select:bg-black/80 select:ring-2 select:ring-brand"
     >
       {#if nextStyle !== 'minimal' && nextItem.thumbnail}
         <img src={nextItem.thumbnail} alt="" class="h-14 w-[100px] shrink-0 rounded-lg object-cover" />
@@ -947,7 +943,6 @@
           {/if}
         </div>
       </div>
-      <span class="hidden shrink-0 group-select:inline-flex"><ButtonGlyph button="a" size="xs" /></span>
     </button>
   {/if}
 

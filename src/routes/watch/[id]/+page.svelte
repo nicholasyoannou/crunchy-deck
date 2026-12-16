@@ -20,9 +20,6 @@
   import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
   import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import Icon from '$lib/ui/Icon.svelte'
-  import ButtonGlyph from '$lib/ui/ButtonGlyph.svelte'
-  import { fly } from 'svelte/transition'
-  import { cubicOut } from 'svelte/easing'
   import {
     watchTogether,
     areAllPeersOnLan,
@@ -1487,7 +1484,7 @@
   </div>
 
   <!-- skip intro/recap — floating: a few seconds when the marker starts, then only with the controls up -->
-  <!-- Calm glass pill over the picture; selected = solid orange with the A glyph ("press A"). -->
+  <!-- Calm glass pill over the picture; selected = solid orange. -->
   {#if skipVisible}
     <button
       id="pl-skip"
@@ -1495,17 +1492,15 @@
       data-focusable
       data-down="#pl-play"
       onclick={skipMarker}
-      transition:fly={{ x: 24, duration: 180, easing: cubicOut }}
-      class="group absolute bottom-28 right-8 z-30 flex h-11 items-center gap-2 rounded-full bg-black/60 pl-4 pr-5 text-[15px] font-bold text-white ring-1 ring-white/30 backdrop-blur-md outline-none transition-colors duration-150 select:bg-brand select:pr-2.5 select:text-black select:ring-brand"
+      class="absolute bottom-28 right-8 z-30 flex h-11 items-center gap-2 rounded-full bg-black/60 pl-4 pr-5 text-[15px] font-bold text-white ring-1 ring-white/30 backdrop-blur-md outline-none transition-colors duration-150 select:bg-brand select:text-black select:ring-brand"
     >
       <Icon name="player-skip-forward" size={18} stroke={2.25} />
       <span>{skipLabel}</span>
-      <span class="hidden group-select:inline-flex"><ButtonGlyph button="a" size="xs" /></span>
     </button>
   {/if}
 
   <!-- next episode — floating, at the credits (after them with Skip Outro) / last 20s: a few seconds, then with the controls.
-       Same glass as Skip; selected = a thin orange outline (how cards select across the app) and the A glyph. -->
+       Same glass as Skip; selected = a thin orange outline (how cards select across the app). -->
   {#if nextVisible && next}
     {@const plainTitle = nextStyle === 'minimal' || $spoilerFree}
     <button
@@ -1514,8 +1509,7 @@
       data-focusable
       data-down="#pl-play"
       onclick={playNext}
-      transition:fly={{ x: 24, duration: 180, easing: cubicOut }}
-      class="group absolute bottom-28 right-8 z-30 flex max-w-[360px] items-center gap-3 rounded-xl bg-black/65 p-2 pr-4 text-left ring-1 ring-white/20 backdrop-blur-md outline-none transition duration-150 select:bg-black/80 select:ring-2 select:ring-brand"
+      class="group absolute bottom-28 right-8 z-30 flex max-w-[360px] items-center gap-3 rounded-xl bg-black/65 p-2 pr-4 text-left ring-1 ring-white/20 backdrop-blur-md outline-none transition-colors duration-150 select:bg-black/80 select:ring-2 select:ring-brand"
     >
       {#if nextStyle !== 'minimal' && next.thumbnail}
         <img src={next.thumbnail} alt="" class="h-14 w-[100px] shrink-0 rounded-lg object-cover" />
@@ -1533,7 +1527,6 @@
           {/if}
         </div>
       </div>
-      <span class="hidden shrink-0 group-select:inline-flex"><ButtonGlyph button="a" size="xs" /></span>
     </button>
   {/if}
 
