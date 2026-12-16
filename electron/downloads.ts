@@ -1039,163 +1039,6 @@ function findFfmpeg(tool: string): string | null {
   return existsSync(p) ? p : null
 }
 
-function parseAssTimestampMs(raw: string): number | null {
-  const m = /^(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})$/.exec(raw.trim())
-  if (!m) return null
-  const h = Number(m[1])
-  const min = Number(m[2])
-  const sec = Number(m[3])
-  const fracRaw = m[4]
-  const ms = fracRaw.length === 1 ? Number(fracRaw) * 100 : fracRaw.length === 2 ? Number(fracRaw) * 10 : Number(fracRaw)
-  return ((h * 60 + min) * 60 + sec) * 1000 + ms
-}
-
-function formatVttTimestamp(ms: number): string {
-  const clamped = Math.max(0, Math.round(ms))
-  const hours = Math.floor(clamped / 3_600_000)
-  const mins = Math.floor((clamped % 3_600_000) / 60_000)
-  const secs = Math.floor((clamped % 60_000) / 1000)
-  const millis = clamped % 1000
-  return `${String(hours).padStart(2, '0')}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(millis).padStart(3, '0')}`
-}
-
-type AssFormat = { b: boolean; i: boolean; u: boolean }
-
-const PLAIN_ASS_FORMAT: AssFormat = { b: false, i: false, u: false }
-
-function escapeVttText(s: string): string {
-  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-/** One ASS dialogue line as WebVTT cue text. Like FFmpeg's WebVTT encoder it keeps bold, italic and
- *  underline (from the line's style and from `\b` `\i` `\u` `\r` overrides), escapes `& < >`, and
- *  drops every other override (positioning, colours, fades). */
-function assDialogueToVtt(text: string, base: AssFormat, styles: Map<string, AssFormat>): string {
-  let fmt = base
-  let out = ''
-  for (const part of text.split(/(\{[^}]*\})/)) {
-    if (part.startsWith('{') && part.endsWith('}')) {
-      for (const tag of part.slice(1, -1).split('\\').slice(1)) {
-        const toggle = /^([biu])(\d+)$/.exec(tag)
-        if (toggle) fmt = { ...fmt, [toggle[1]]: toggle[2] !== '0' }
-        else if (tag.startsWith('r')) fmt = styles.get(tag.slice(1).trim()) ?? base
-      }
-      continue
-    }
-    const t = escapeVttText(part.replace(/\\N|\\n/g, '\n').replace(/\\h/g, ' '))
-    // Keep line breaks outside the tags so no line ends up holding only a tag.
-    const [, lead, core, trail] = /^(\n*)([\s\S]*?)(\n*)$/.exec(t)!
-    if (!core) {
-      out += t
-      continue
-    }
-    const open = (fmt.b ? '<b>' : '') + (fmt.i ? '<i>' : '') + (fmt.u ? '<u>' : '')
-    const close = (fmt.u ? '</u>' : '') + (fmt.i ? '</i>' : '') + (fmt.b ? '</b>' : '')
-    out += lead + open + core + close + trail
-  }
-  return out
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l.replace(/<\/?[biu]>/g, '').trim() !== '')
-    .join('\n')
-}
-
-/** Converts ASS/SSA or SRT subtitle text into WebVTT, keeping bold/italic/underline as FFmpeg did. */
-export function assToWebVtt(raw: string): string | null {
-  const text = raw.replace(/^\uFEFF/, '')
-  if (!text.trim()) return null
-  if (/^\s*WEBVTT(?:\s|$)/i.test(text)) return text
-
-  // SRT fallback (HH:MM:SS,mmm --> HH:MM:SS,mmm)
-  if (!/^\s*\[Events\]/im.test(text) && /\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3}/.test(text)) {
-    const normalized = text.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
-    return `WEBVTT\n\n${normalized.trim()}\n`
-  }
-
-  const lines = text.split(/\r?\n/)
-  let section = ''
-  let startIdx = 1
-  let endIdx = 2
-  let styleIdx = 3
-  let textIdx = 9
-  let styleCols = { name: 0, bold: 7, italic: 8, underline: 9 }
-  const styles = new Map<string, AssFormat>()
-  const cues: { startMs: number; endMs: number; body: string; order: number }[] = []
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim()
-    if (!line || line.startsWith(';')) continue
-    if (line.startsWith('[')) {
-      section = line.toLowerCase()
-      continue
-    }
-    const inStyles = section === '[v4+ styles]' || section === '[v4 styles]'
-    if (!inStyles && section !== '[events]') continue
-    if (/^format\s*:/i.test(line)) {
-      const cols = line
-        .slice(line.indexOf(':') + 1)
-        .split(',')
-        .map((c) => c.trim().toLowerCase())
-      const col = (name: string, fallback: number) => (cols.indexOf(name) >= 0 ? cols.indexOf(name) : fallback)
-      if (inStyles) {
-        styleCols = {
-          name: col('name', 0),
-          bold: col('bold', 7),
-          italic: col('italic', 8),
-          underline: col('underline', 9)
-        }
-      } else {
-        startIdx = col('start', startIdx)
-        endIdx = col('end', endIdx)
-        styleIdx = col('style', styleIdx)
-        textIdx = col('text', textIdx)
-      }
-      continue
-    }
-    if (inStyles) {
-      if (!/^style\s*:/i.test(line)) continue
-      const f = line.slice(line.indexOf(':') + 1).split(',').map((v) => v.trim())
-      const on = (v: string | undefined) => v === '-1' || v === '1'
-      styles.set(f[styleCols.name] ?? '', { b: on(f[styleCols.bold]), i: on(f[styleCols.italic]), u: on(f[styleCols.underline]) })
-      continue
-    }
-    if (!/^dialogue\s*:/i.test(line)) continue
-    const body = line.slice(line.indexOf(':') + 1).trimStart()
-    // Split only the first `textIdx` commas so commas inside the dialogue line stay intact.
-    const fields: string[] = []
-    let pos = 0
-    for (let i = 0; i < textIdx; i++) {
-      const comma = body.indexOf(',', pos)
-      if (comma < 0) break
-      fields.push(body.slice(pos, comma).trim())
-      pos = comma + 1
-    }
-    if (fields.length < textIdx) continue
-    const rawDialogue = body.slice(pos)
-    // Skip ASS vector drawing commands (e.g. typesetting masks `{\p1}...`).
-    if (/\{[^}]*\\p[1-9][^}]*\}/i.test(rawDialogue)) continue
-
-    const startMs = parseAssTimestampMs(fields[startIdx] ?? '')
-    const endMs = parseAssTimestampMs(fields[endIdx] ?? '')
-    if (startMs === null || endMs === null || endMs <= startMs) continue
-
-    const base = styles.get(fields[styleIdx] ?? '') ?? PLAIN_ASS_FORMAT
-    const cleaned = assDialogueToVtt(rawDialogue, base, styles)
-    if (!cleaned) continue
-    cues.push({ startMs, endMs, body: cleaned, order: cues.length })
-  }
-
-  if (cues.length === 0) return null
-  cues.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.order - b.order)
-  const out = ['WEBVTT', '']
-  for (const c of cues) {
-    out.push(`${formatVttTimestamp(c.startMs)} --> ${formatVttTimestamp(c.endMs)}`)
-    out.push(c.body)
-    out.push('')
-  }
-  return out.join('\n')
-}
-
 /** Inspects the top-level MP4 boxes in an initial buffer slice to detect whether a vault episode
  *  is already an MSE-ready fragmented MP4 (`ftyp` + `moov` containing `mvex`) and locate the byte
  *  offset where media fragments (`moof`) begin and the primary video track's `mdhd` timescale. */
@@ -1329,15 +1172,28 @@ export function findFmp4SeekPoint(
   return null
 }
 
-/** Fetches soft subtitle tracks from the stream and seals them as encrypted WebVTT beside `outPath`. */
+/** Fetches soft subtitle tracks from the stream, converts them to WebVTT with FFmpeg, and seals
+ *  them as encrypted WebVTT beside `outPath`. */
 async function fetchAndSaveSubtitles(
   outPath: string,
   subs: Record<string, { url: string; language?: string; format?: string }>,
+  ffmpegBin: string | null,
   masterKey: Buffer,
   nativeVault: NativeVaultClient | null
 ): Promise<SavedSubtitle[]> {
   const base = outPath.replace(/\.(mp4|cdv)$/i, '')
   const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
+  const seal = async (vttBuf: Buffer, sealedPath: string): Promise<void> => {
+    if (nativeVault) {
+      try {
+        await nativeVault.sealBuffer(vttBuf, sealedPath, wrapKeyHex)
+        return
+      } catch {
+        /* fall back to JS vault sealer */
+      }
+    }
+    sealBufferToVault(vttBuf, sealedPath, masterKey)
+  }
   const entries = Object.entries(subs).filter(([loc, v]) => !!loc && !!v?.url)
   const results = await Promise.all(
     entries.map(async ([rawLocale, info]): Promise<SavedSubtitle | null> => {
@@ -1349,19 +1205,33 @@ async function fetchAndSaveSubtitles(
         const res = await fetch(info.url, { headers: cdnHeaders(), signal: AbortSignal.timeout(15_000) })
         if (!res.ok) return null
         const text = await res.text()
-        const vtt = assToWebVtt(text)
-        if (!vtt) return null
-        const vttBuf = Buffer.from(vtt, 'utf8')
-        if (nativeVault) {
-          try {
-            await nativeVault.sealBuffer(vttBuf, sealedPath, wrapKeyHex)
-            return { locale, file: sealedPath }
-          } catch {
-            /* fall back to JS vault sealer */
-          }
+        if (!text.trim()) return null
+        if (/^\s*WEBVTT/i.test(text)) {
+          await seal(Buffer.from(text, 'utf8'), sealedPath)
+          return { locale, file: sealedPath }
         }
-        sealBufferToVault(vttBuf, sealedPath, masterKey)
-        return { locale, file: sealedPath }
+        if (!ffmpegBin) return null
+        const ext = (info.format || 'ass').replace(/[^a-z0-9]/gi, '') || 'ass'
+        const tmpIn = `${base}.${safeLoc}.${ext}.tmp`
+        const tmpVtt = `${base}.${safeLoc}.vtt.tmp`
+        try {
+          writeFileSync(tmpIn, text, 'utf8')
+          const ok = await new Promise<boolean>((resolve) => {
+            const child = spawn(ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-y', '-i', tmpIn, '-f', 'webvtt', tmpVtt], {
+              windowsHide: true,
+              env: cleanChildEnv(),
+              stdio: 'ignore'
+            })
+            child.on('error', () => resolve(false))
+            child.on('close', (code) => resolve(code === 0))
+          })
+          if (!ok || !existsSync(tmpVtt)) return null
+          await seal(readFileSync(tmpVtt), sealedPath)
+          return { locale, file: sealedPath }
+        } finally {
+          rmSync(tmpIn, { force: true })
+          rmSync(tmpVtt, { force: true })
+        }
       } catch {
         return null
       }
@@ -2022,7 +1892,7 @@ export function initDownloads() {
       resolve: (episodeId) => resolveStream(episodeId, { fetchSoftSubtitles: true }),
       release: releaseStream,
       getPrefs: () => getProfilePrefs().catch(() => null),
-      saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, masterKey, nativeVault),
+      saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, resolveFfmpegExecutable(), masterKey, nativeVault),
       saveThumbnail: (outPath, url) => fetchAndSaveThumbnail(outPath, url, masterKey),
       saveSeries,
       vaultKeyHex: deriveDeviceWrapKey(masterKey).toString('hex'),
