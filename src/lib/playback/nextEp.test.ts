@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
-import { endOfEpisodePrompt, getCreditsAction, setCreditsAction } from './nextEp'
+import { get } from 'svelte/store'
+import { autoNext, endOfEpisodePrompt, getAutoNext, getCreditsAction, setAutoNext, setCreditsAction } from './nextEp'
 
 const credits = { start: 1300, end: 1390 } // a 1420s episode with a post-credits scene
 const preview = { start: 1400, end: 1420 } // next-episode preview at the end
@@ -7,6 +8,16 @@ const preview = { start: 1400, end: 1420 } // next-episode preview at the end
 describe('what the player offers at the end of an episode', () => {
   beforeEach(() => {
     localStorage.clear()
+  })
+
+  it('defaults auto-next episode to on and lets the user turn it off', () => {
+    expect(getAutoNext()).toBe(true)
+    setAutoNext(false)
+    expect(getAutoNext()).toBe(false)
+    expect(get(autoNext)).toBe(false)
+    setAutoNext(true)
+    expect(getAutoNext()).toBe(true)
+    expect(get(autoNext)).toBe(true)
   })
 
   it('defaults At the credits to Skip outro instead of Next episode', () => {

@@ -6,7 +6,16 @@
   import { clearHome, prefetchHome } from '$lib/api/homeStore'
   import { getSkipSeconds, setSkipSeconds, SKIP_OPTIONS } from '$lib/playback/skip'
   import { getDefaultQuality, setDefaultQuality, QUALITY_OPTIONS, type Quality } from '$lib/playback/quality'
-  import { getNextEpStyle, setNextEpStyle, getCreditsAction, setCreditsAction, type NextEpStyle, type CreditsAction } from '$lib/playback/nextEp'
+  import {
+    autoNext,
+    setAutoNext,
+    getNextEpStyle,
+    setNextEpStyle,
+    getCreditsAction,
+    setCreditsAction,
+    type NextEpStyle,
+    type CreditsAction
+  } from '$lib/playback/nextEp'
   import { spoilerFree, setSpoilerFree } from '$lib/playback/spoilerFree'
   import { seekPreviews, setSeekPreviews } from '$lib/playback/seekPreviews'
   import {
@@ -1162,6 +1171,23 @@
         </div>
 
         <div class="mt-4 divide-y divide-white/5 overflow-hidden rounded-card bg-surface-1">
+          <button
+            id="set-auto-next"
+            data-focusable
+            data-focus-self
+            onclick={() => setAutoNext(!$autoNext)}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+          >
+            <span class="min-w-0">
+              <span class="block text-white/85">Auto-play next episode</span>
+              <span class="block text-xs font-medium text-white/40">
+                Play the next episode automatically when the current one ends
+              </span>
+            </span>
+            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$autoNext ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$autoNext ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            </span>
+          </button>
           <button
             id="set-spoiler-free"
             data-focusable

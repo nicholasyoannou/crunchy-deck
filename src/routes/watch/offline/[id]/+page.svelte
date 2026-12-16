@@ -5,7 +5,7 @@
   import { goto } from '$app/navigation'
   import { downloads, refreshDownloads, episodeFromDownload } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
-  import { getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { autoNext, getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
@@ -626,7 +626,8 @@
     onended={() => {
       paused = true
       savePlayhead()
-      if (nextItem) {
+      const isWtGuest = $watchTogether.active && $watchTogether.role === 'guest'
+      if ($autoNext && nextItem && !isWtGuest) {
         playNext()
       } else {
         showOverlay()

@@ -1,3 +1,5 @@
+import { writable } from 'svelte/store'
+
 // Style of the in-player "Next episode" prompt, persisted in localStorage.
 //  - 'full'    : thumbnail + "E{n} · {title}" (the default).
 //  - 'minimal' : just "Next episode" + the episode number — no title, no thumbnail.
@@ -18,6 +20,29 @@ export function setNextEpStyle(s: NextEpStyle): void {
   } catch {
     /* ignore */
   }
+}
+
+// Settings › Playback › Auto-play next episode: automatically advance when an episode reaches the end. On by default.
+const AUTO_NEXT_KEY = 'cr.autoNext'
+
+export function getAutoNext(): boolean {
+  try {
+    return typeof localStorage === 'undefined' || localStorage.getItem(AUTO_NEXT_KEY) !== '0'
+  } catch {
+    return true
+  }
+}
+
+export const autoNext = writable(getAutoNext())
+
+export function setAutoNext(on: boolean): void {
+  try {
+    if (on) localStorage.removeItem(AUTO_NEXT_KEY)
+    else localStorage.setItem(AUTO_NEXT_KEY, '0')
+  } catch {
+    /* ignore */
+  }
+  autoNext.set(on)
 }
 
 // What the player offers once the credits roll (Settings › Playback › At the credits):

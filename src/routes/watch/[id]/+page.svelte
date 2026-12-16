@@ -8,7 +8,7 @@
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
   import { parseRestrictedError } from '$lib/data/contentRatings'
   import { resolveQualityHeight } from '$lib/playback/quality'
-  import { getNextEpStyle, getCreditsAction, endOfEpisodePrompt, type NextEpStyle, type CreditsAction } from '$lib/playback/nextEp'
+  import { autoNext, getNextEpStyle, getCreditsAction, endOfEpisodePrompt, type NextEpStyle, type CreditsAction } from '$lib/playback/nextEp'
   import { spoilerFree } from '$lib/playback/spoilerFree'
   import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { downloads } from '$lib/downloads/store'
@@ -761,7 +761,16 @@
   const nextVisible = $derived(showNext && !!next && (nextFresh || overlay))
   function skipMarker() {
     if (!video || !skipBlock) return
-    seekVideoTo(skipBlock.end)
+    const isWtGuest = $watchTogether.active && $watchTogether.role === 'guest'
+    if (dur > 0 && skipBlock.end >= dur - 0.5) {
+      if ($autoNext && next && !isWtGuest) {
+        void playNext()
+        return
+      }
+      seekVideoTo(Math.max(0, dur - 0.1))
+    } else {
+      seekVideoTo(skipBlock.end)
+    }
     showOverlay()
     focusEl('pl-play')
   }
@@ -1108,6 +1117,17 @@
       paused = true
       syncProgress()
       notifyLocalPause()
+    }}
+    onended={() => {
+      paused = true
+      syncProgress()
+      notifyLocalPause()
+      const isWtGuest = $watchTogether.active && $watchTogether.role === 'guest'
+      if ($autoNext && next && !isWtGuest) {
+        void playNext()
+      } else {
+        showOverlay()
+      }
     }}
     onwaiting={() => {
       buffering = true
