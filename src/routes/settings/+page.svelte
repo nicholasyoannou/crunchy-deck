@@ -8,6 +8,7 @@
   import { getDefaultQuality, setDefaultQuality, QUALITY_OPTIONS, type Quality } from '$lib/playback/quality'
   import { getNextEpStyle, setNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
   import { spoilerFree, setSpoilerFree } from '$lib/playback/spoilerFree'
+  import { seekPreviews, setSeekPreviews } from '$lib/playback/seekPreviews'
   import {
     getSkipBackBtn,
     getSkipForwardBtn,
@@ -54,7 +55,7 @@
     { id: 'account', label: 'Account', icon: 'user', points: ['Plan, billing and region', 'Switch or add profiles', 'Log out'] },
     { id: 'languages', label: 'Languages', icon: 'language', points: ['Display language', 'Audio language', 'Subtitle language'] },
     { id: 'content', label: 'Content restrictions', icon: 'shield-lock', points: ['Maximum maturity rating (ALL to 18+)', 'Mature content filter', 'Password-protected changes'] },
-    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'Spoiler-free mode'] },
+    { id: 'playback', label: 'Playback', icon: 'player-play', points: ['Skip interval, or your own', 'Default video quality', 'Next-up card style', 'Spoiler-free mode', 'Seek previews'] },
     { id: 'downloads', label: 'Downloads', icon: 'download', points: ['Download quality', 'Storage location', 'Offline cache'] },
     { id: 'controls', label: 'Controls', icon: 'device-gamepad-2', points: ['Skip back / forward buttons', 'Previous / next episode buttons'] },
     { id: 'tracking', label: 'Tracking', icon: 'list-check', points: ['AniList & MyAnimeList', 'Per-profile or whole-account scope', 'Link from your phone with a QR code'] },
@@ -1122,6 +1123,23 @@
             </span>
             <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$spoilerFree ? 'bg-brand' : 'bg-surface-3'}">
               <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$spoilerFree ? 'left-[1.375rem]' : 'left-0.5'}"></span>
+            </span>
+          </button>
+          <button
+            id="set-seek-previews"
+            data-focusable
+            data-focus-self
+            onclick={() => setSeekPreviews(!$seekPreviews)}
+            class="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left text-sm font-bold outline-none transition select:bg-surface-2 select:shadow-[inset_0_0_0_1.5px_#F47521] first:rounded-t-card last:rounded-b-card"
+          >
+            <span class="min-w-0">
+              <span class="block text-white/85">Seek previews</span>
+              <span class="block text-xs font-medium text-white/40">
+                Show a picture of the scene while you skim through an episode
+              </span>
+            </span>
+            <span class="relative h-6 w-11 shrink-0 rounded-full transition-colors {$seekPreviews ? 'bg-brand' : 'bg-surface-3'}">
+              <span class="absolute top-0.5 h-5 w-5 rounded-full bg-white transition-all {$seekPreviews ? 'left-[1.375rem]' : 'left-0.5'}"></span>
             </span>
           </button>
         </div>

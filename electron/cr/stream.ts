@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import path from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
-import { crFetch, CR, normalizeLicenseUrl } from './client.js'
+import { cdnHeaders, crFetch, CR, normalizeLicenseUrl } from './client.js'
 import { accessToken, accountId } from './auth.js'
 import { getSyncQueue } from './syncQueue.js'
 import { invalidateSeriesCaches } from './series.js'
@@ -233,32 +233,29 @@ export async function resolveStream(episodeId: string, opts: { fetchSoftSubtitle
   // TV Samsung play often omits soft subtitle maps (returning hardSubs only). For offline downloads,
   // try the zero-token CMS streams endpoint as a best-effort soft-sub fallback (web/android play
   // endpoints reject the TV client's OAuth token with 40016 Outdated Token).
+  const streamsLink = typeof o.streams_link === 'string' ? o.streams_link : ''
   if (opts.fetchSoftSubtitles && Object.keys(rawSubs).length === 0) {
     try {
-      const index: any = await crFetch(`${CR.API}/index/v2`, { bearer: token })
-      const cms = index?.cms ?? index?.cms_web
-      if (cms?.bucket && cms?.policy && cms?.signature && cms?.key_pair_id) {
-        const streamsLink = typeof o.streams_link === 'string' ? o.streams_link : ''
-        const m = streamsLink.match(/\/videos\/([^/?]+)/)
-        const ids = [...new Set([m?.[1], episodeId.slice(0, 9), episodeId].filter((x): x is string => !!x))]
-        const query = `Signature=${encodeURIComponent(cms.signature)}&Policy=${encodeURIComponent(cms.policy)}&Key-Pair-Id=${encodeURIComponent(cms.key_pair_id)}`
-        for (const sid of ids) {
-          try {
-            const cmsRes: any = await crFetch(`${CR.API}/cms/v2${cms.bucket}/videos/${sid}/streams?${query}`)
-            const rec = cmsRes?.data?.[0] ?? cmsRes
-            collectSubs(rec?.subtitles)
-            collectSubs(rec?.captions)
-            if (Object.keys(rawSubs).length > 0) break
-          } catch {
-            /* try next candidate id */
-          }
-        }
-      }
+      await cmsStreamsRecord(token, streamsLink, episodeId, (rec) => {
+        collectSubs(rec?.subtitles)
+        collectSubs(rec?.captions)
+        return Object.keys(rawSubs).length > 0
+      })
     } catch {
       /* best effort; downloads fall back to hardSubs if soft subtitles are unavailable */
     }
   }
-  console.log('[play] tracks', episodeId, '| softSubs', Object.keys(rawSubs).length, '| hardSubs', Object.keys(play.hardSubs ?? {}).length)
+  rememberThumbnails(episodeId, pickBifUrl(play.bifs), streamsLink)
+  console.log(
+    '[play] tracks',
+    episodeId,
+    '| softSubs',
+    Object.keys(rawSubs).length,
+    '| hardSubs',
+    Object.keys(play.hardSubs ?? {}).length,
+    '| bif',
+    pickBifUrl(play.bifs) ? 'yes' : 'no'
+  )
 
   return {
     accessToken: token,
@@ -273,6 +270,67 @@ export async function resolveStream(episodeId: string, opts: { fetchSoftSubtitle
     versions: (play.versions ?? []) as AudioVersion[], // alternate audio dubs (each a separate guid)
     meta
   }
+}
+
+// The signed CMS streams record for an episode. TV Samsung play leaves some fields out, and the web/android play
+// endpoints reject the TV client's OAuth token (40016 Outdated Token); this zero-token endpoint fills the gaps.
+// `found` is given each candidate record and says whether it has what the caller needs.
+async function cmsStreamsRecord(token: string, streamsLink: string, episodeId: string, found: (rec: any) => boolean): Promise<any> {
+  const index: any = await crFetch(`${CR.API}/index/v2`, { bearer: token })
+  const cms = index?.cms ?? index?.cms_web
+  if (!(cms?.bucket && cms?.policy && cms?.signature && cms?.key_pair_id)) return null
+  const m = streamsLink.match(/\/videos\/([^/?]+)/)
+  const ids = [...new Set([m?.[1], episodeId.slice(0, 9), episodeId].filter((x): x is string => !!x))]
+  const query = `Signature=${encodeURIComponent(cms.signature)}&Policy=${encodeURIComponent(cms.policy)}&Key-Pair-Id=${encodeURIComponent(cms.key_pair_id)}`
+  for (const sid of ids) {
+    try {
+      const cmsRes: any = await crFetch(`${CR.API}/cms/v2${cms.bucket}/videos/${sid}/streams?${query}`)
+      const rec = cmsRes?.data?.[0] ?? cmsRes
+      if (found(rec)) return rec
+    } catch {
+      /* try next candidate id */
+    }
+  }
+  return null
+}
+
+// ---- Seek-preview thumbnails ----
+// Crunchyroll renders each episode's frames into a BIF (Roku's trick-play file: an index plus one JPEG every few
+// seconds), named by the play response's `bifs` (a URL or a list of them; the CR apps use the first). Remembered per
+// episode at resolve so the renderer only ever hands back an episode id, never a URL to fetch.
+const thumbSources = new Map<string, { bif: string | null; streamsLink: string }>()
+const MAX_BIF_BYTES = 40 * 1024 * 1024
+
+export function pickBifUrl(raw: unknown): string | null {
+  const list: unknown[] = Array.isArray(raw) ? raw : [raw]
+  return list.find((u): u is string => typeof u === 'string' && /^https:\/\/[^\s]+$/i.test(u)) ?? null
+}
+
+function rememberThumbnails(episodeId: string, bif: string | null, streamsLink: string) {
+  thumbSources.delete(episodeId)
+  thumbSources.set(episodeId, { bif, streamsLink })
+  if (thumbSources.size > 40) thumbSources.delete(thumbSources.keys().next().value!)
+}
+
+/** The episode's BIF bytes (null when it has none or it's oversized/not a BIF). Only for episodes resolved here. */
+export async function loadThumbnails(episodeId: string): Promise<Uint8Array | null> {
+  const src = thumbSources.get(episodeId)
+  if (!src) return null
+  let url = src.bif
+  if (!url) {
+    const token = await accessToken()
+    const rec = await cmsStreamsRecord(token, src.streamsLink, episodeId, (r) => !!pickBifUrl(r?.bifs)).catch(() => null)
+    url = pickBifUrl(rec?.bifs)
+  }
+  console.log('[bif]', episodeId, url ? (src.bif ? 'from play' : 'from cms') : 'none')
+  if (!url) return null
+  // CDN file on a signed URL: no account bearer token goes with it.
+  const res = await fetch(url, { headers: cdnHeaders(), signal: AbortSignal.timeout(20_000) })
+  if (!res.ok) throw new Error(`Thumbnails unavailable (${res.status})`)
+  if (Number(res.headers.get('content-length') || 0) > MAX_BIF_BYTES) return null
+  const bytes = new Uint8Array(await res.arrayBuffer())
+  const isBif = bytes[0] === 0x89 && bytes[1] === 0x42 && bytes[2] === 0x49 && bytes[3] === 0x46 // \x89BIF
+  return bytes.byteLength <= MAX_BIF_BYTES && isBif ? bytes : null
 }
 
 // Free the stream slot when playback ends (CR caps concurrent streams).

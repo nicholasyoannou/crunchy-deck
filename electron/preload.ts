@@ -107,6 +107,7 @@ contextBridge.exposeInMainWorld('cr', {
     release: (contentId: string, videoToken: string) => ipcRenderer.invoke('api:streamRelease', { contentId, videoToken }),
     setPlayhead: (contentId: string, playhead: number) => ipcRenderer.invoke('api:playhead', { contentId, playhead }),
     markers: (id: string) => ipcRenderer.invoke('api:skipMarkers', { id }),
+    thumbnails: (id: string) => ipcRenderer.invoke('api:thumbnails', { id }),
     nextEpisode: (id: string, locale = appLocale) => ipcRenderer.invoke('api:nextEpisode', { id, locale })
   },
   update: {

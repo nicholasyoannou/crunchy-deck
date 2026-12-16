@@ -155,6 +155,8 @@ interface CrBridge {
       id: string
     ): Promise<CrResult<{ intro: SkipBlock | null; credits: SkipBlock | null; recap: SkipBlock | null; preview: SkipBlock | null }>>
     nextEpisode(id: string, locale?: string): Promise<CrResult<NextEpisode | null>>
+    /** The episode's seek-preview frames (a BIF file), for an episode this player resolved; null when it has none. */
+    thumbnails(id: string): Promise<CrResult<Uint8Array | null>>
   }
   update: {
     onAvailable(cb: (d: { version: string }) => void): void

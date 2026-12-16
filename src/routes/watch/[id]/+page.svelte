@@ -15,6 +15,9 @@
   import { isCrunchyrollCdnUrl } from '$lib/playback/crunchyrollRequests'
   import { skimMultiplier, isSkimHeld } from '$lib/input/skim'
   import { sessionAudio, sessionSubtitle } from '$lib/playback/sessionLanguage'
+  import { seekPreviews } from '$lib/playback/seekPreviews'
+  import { parseBif } from '$lib/playback/bif'
+  import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
   import PlayerOptionsDrawer, { type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import {
     watchTogether,
@@ -82,6 +85,7 @@
   // responsive seeking: scrubbing updates the bar instantly; the real seek is committed (debounced)
   let scrubbing = $state(false)
   let scrubTime = $state(0)
+  let skimLevel = $state(1) // how fast a held skip trigger is skimming (1×, 2×, 4×, 8×), shown on the seek preview
   let seekTimer: ReturnType<typeof setTimeout> | null = null
 
   // chrome
@@ -158,7 +162,8 @@
     if (!dur) return
     if (!scrubbing) scrubTime = seeking ? seekTarget : cur
     scrubbing = true
-    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimMultiplier()))
+    skimLevel = skimMultiplier()
+    scrubTime = Math.max(0, Math.min(dur, scrubTime + delta * skimLevel))
     showOverlay()
     if (seekTimer) clearTimeout(seekTimer)
     // Give LAN live share a slightly wider coalesce window so rapid skips trigger one clean stream restart.
@@ -166,6 +171,7 @@
     seekTimer = setTimeout(commitSeek, isSkimHeld() ? 1500 : lanLiveShare ? 380 : 280)
   }
   function onSkimEnd() {
+    skimLevel = 1
     if (!scrubbing || !seekTimer) return
     clearTimeout(seekTimer)
     seekTimer = setTimeout(commitSeek, lanLiveShare ? 380 : 280)
@@ -212,6 +218,7 @@
     // record the target + mark an in-flight seek so the thumb stays put while the region buffers
     seekVideoTo(scrubTime)
     scrubbing = false
+    skimLevel = 1
   }
   // pointer (touch/mouse) scrubbing on the bar
   let bar: HTMLElement
@@ -789,8 +796,50 @@
     }
   })
 
+  // ---- seek previews (Settings › Playback) -------------------------------
+  // Crunchyroll's thumbnails for this episode, fetched once it is playing (not competing with its first segments).
+  let previewFrames = $state.raw<BifFrames | null>(null)
+  let previewLoading = $state(false)
+  let previewFor = ''
+  let barWidth = $state(0)
+  $effect(() => {
+    const id = status === 'playing' && $seekPreviews ? (s?.contentId ?? '') : ''
+    if (!id || id === previewFor) return
+    previewFor = id
+    untrack(() => previewFrames)?.close()
+    previewFrames = null
+    previewLoading = true
+    const timer = setTimeout(async () => {
+      const res = await window.cr.player.thumbnails(id).catch(() => null)
+      if (destroyed || previewFor !== id) return
+      const bytes = res?.ok ? res.data : null
+      const index = bytes ? parseBif(bytes) : null
+      previewFrames = bytes && index ? new BifFrames(bytes, index) : null
+      previewLoading = false
+      window.cr?.log(`[preview] ${id}: ${index ? `${index.frames.length} thumbnails` : 'none'}`)
+    }, 1500)
+    return () => {
+      clearTimeout(timer)
+      if (previewLoading && previewFor === id) {
+        previewFor = '' // left before it loaded: try again when this episode plays next
+        previewLoading = false
+      }
+    }
+  })
+  // The part of the episode the skim is in, named on the preview in the colours the seek bar marks it with.
+  const scrubPart = $derived.by((): { text: string; tone: 'amber' | 'sky' } | null => {
+    const t = scrubTime
+    const within = (b: SkipBlock | null | undefined) => !!b && t >= b.start && t < b.end
+    if (within(markers?.recap)) return { text: 'Recap', tone: 'amber' }
+    if (within(markers?.intro)) return { text: 'Intro', tone: 'amber' }
+    if (within(markers?.credits)) return { text: 'Credits', tone: 'sky' }
+    if (within(markers?.preview)) return { text: 'Preview', tone: 'sky' }
+    return null
+  })
+
   onDestroy(() => {
     destroyed = true
+    previewFrames?.close()
     if (overlayTimer) clearTimeout(overlayTimer)
     if (skipFreshTimer) clearTimeout(skipFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
@@ -1204,6 +1253,7 @@
           onpointermove={onBarMove}
           onpointerup={onBarUp}
           onclick={onBarClick}
+          bind:clientWidth={barWidth}
           class="group relative h-8 grow cursor-pointer outline-none"
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
@@ -1216,10 +1266,24 @@
               ></div>
             {/each}
           </div>
+          <!-- the dot also shows while a preview is up, so the card always points at something -->
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
-            style="left:{progressPct}%"
+            style="left:{progressPct}%{$seekPreviews && scrubbing ? ';opacity:1' : ''}"
           ></div>
+          {#if $seekPreviews && scrubbing && dur > 0}
+            <SeekPreview
+              frames={previewFrames}
+              loading={previewLoading}
+              time={scrubTime}
+              timeText={fmt(scrubTime)}
+              part={scrubPart?.text}
+              partTone={scrubPart?.tone}
+              skim={skimLevel}
+              pct={scrubTime / dur}
+              {barWidth}
+            />
+          {/if}
         </div>
         <span class="w-16 font-mono text-xs text-white/60">{fmt(dur)}</span>
       </div>
