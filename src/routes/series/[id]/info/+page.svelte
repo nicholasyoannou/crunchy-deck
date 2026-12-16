@@ -7,6 +7,7 @@
   import { langLabel, AUDIO_LANGUAGES, SUBTITLE_LANGUAGES } from '$lib/data/languages'
   import { spoilerFree } from '$lib/playback/spoilerFree'
   import { openTrailerOverlay } from '$lib/ui/trailerOverlay'
+  import { formatAvailabilityNote } from '$lib/data/availabilityNotes'
   import { openThemePlayer } from '$lib/ui/themePlayer'
 
   // Series › Series info: everything about the show on one page, with its trailers (one per season) and its
@@ -159,7 +160,7 @@
               {#if subtitles.length}<div class="flex gap-3"><dt class="w-20 shrink-0 font-bold text-white/45">Subtitles</dt><dd class="text-white/75">{subtitles.join(', ')}</dd></div>{/if}
             </dl>
           {/if}
-          {#if info.availabilityNotes}<p class="mt-3 max-w-3xl text-xs text-white/45">{info.availabilityNotes}</p>{/if}
+          {#if info.availabilityNotes}<p class="mt-3 max-w-3xl text-xs text-white/45">{formatAvailabilityNote(info.availabilityNotes)}</p>{/if}
         {:else}
           <div class="shimmer h-10 w-[28rem] max-w-full rounded"></div>
           <div class="shimmer mt-4 h-4 w-[36rem] max-w-full rounded"></div>
