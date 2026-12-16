@@ -15,6 +15,10 @@
   import { parseBif } from '$lib/playback/bif'
   import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
   import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
+  import Icon from '$lib/ui/Icon.svelte'
+  import ButtonGlyph from '$lib/ui/ButtonGlyph.svelte'
+  import { fly } from 'svelte/transition'
+  import { cubicOut } from 'svelte/easing'
   import {
     watchTogether,
     attachPlayer,
@@ -916,35 +920,34 @@
 
   <!-- next saved episode — floating, appears in the last 20s -->
   {#if nextVisible && nextItem}
-    {@const hideNextTitle = shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
+    {@const plainTitle = nextStyle === 'minimal' || shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
+    <!-- same look as the online player's Next card (glass; selected = thin orange outline + A glyph) -->
     <button
       id="pl-next"
       inert={menu !== 'none'}
       data-focusable
       data-down="#pl-play"
       onclick={playNext}
-      class="absolute bottom-28 right-8 z-30 flex items-center gap-3 rounded-lg bg-surface-1/95 p-3 pr-5 text-left shadow-2xl outline-none ring-1 ring-white/10 backdrop-blur transition select:ring-4 select:ring-brand"
+      transition:fly={{ x: 24, duration: 180, easing: cubicOut }}
+      class="group absolute bottom-28 right-8 z-30 flex max-w-[360px] items-center gap-3 rounded-xl bg-black/65 p-2 pr-4 text-left ring-1 ring-white/20 backdrop-blur-md outline-none transition duration-150 select:bg-black/80 select:ring-2 select:ring-brand"
     >
-      {#if nextStyle === 'minimal'}
-        <div class="min-w-0 px-1">
-          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-          <div class="text-sm font-bold text-white">
-            {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
-          </div>
-        </div>
-      {:else}
-        {#if nextItem.thumbnail}<img src={nextItem.thumbnail} alt="" class="h-12 w-20 rounded object-cover" />{/if}
-        <div class="min-w-0">
-          <div class="text-xs font-semibold uppercase tracking-wide text-white/50">Next episode ⟩⟩</div>
-          <div class="line-clamp-1 text-sm font-bold text-white">
-            {#if hideNextTitle}
-              {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
-            {:else}
-              {#if nextItem.episodeNumber}E{nextItem.episodeNumber} · {/if}{nextItem.title}
-            {/if}
-          </div>
-        </div>
+      {#if nextStyle !== 'minimal' && nextItem.thumbnail}
+        <img src={nextItem.thumbnail} alt="" class="h-14 w-[100px] shrink-0 rounded-lg object-cover" />
       {/if}
+      <div class="min-w-0 {nextStyle === 'minimal' || !nextItem.thumbnail ? 'py-1 pl-2' : ''}">
+        <div class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-white/60 transition-colors group-select:text-brand">
+          <Icon name="player-track-next" size={14} stroke={2.25} />
+          <span>Next episode</span>
+        </div>
+        <div class="mt-0.5 line-clamp-1 text-sm font-bold text-white">
+          {#if plainTitle}
+            {#if nextItem.episodeNumber}Episode {nextItem.episodeNumber}{:else}Play next{/if}
+          {:else}
+            {#if nextItem.episodeNumber}E{nextItem.episodeNumber} · {/if}{nextItem.title}
+          {/if}
+        </div>
+      </div>
+      <span class="hidden shrink-0 group-select:inline-flex"><ButtonGlyph button="a" size="xs" /></span>
     </button>
   {/if}
 
