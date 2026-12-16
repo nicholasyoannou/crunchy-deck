@@ -23,7 +23,7 @@
   let selected = $state(0)
   let episodes: CrEpisode[] = $state([])
   let epsLoading = $state(true)
-  let upNext: CrUpNext = $state(null)
+  let upNext = $state<CrUpNext>(null)
   let inWatchlist: boolean | null = $state(null)
   let wlBusy = false
   let error = $state('')
@@ -54,7 +54,10 @@
     const res = checkContentRestriction(info.maturityRating, $prefs.extendedMaturityRating, $prefs.matureContent, $prefs.country)
     return res.restricted ? res : null
   })
-  const playable = $derived(epsLoading || episodes.length > 0 || !!(upNext && !upNext.fullyWatched))
+  const playable = $derived.by(() => {
+    const u = upNext
+    return epsLoading || episodes.length > 0 || !!(u && !u.fullyWatched)
+  })
 
   // ?downloaded (Downloads › a series): only what is saved on the device, so the page works offline.
   const downloadedView = $page.url.searchParams.has('downloaded')
