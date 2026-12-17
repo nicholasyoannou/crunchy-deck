@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { readOfflineFmp4Index } from './fmp4Index'
+import { findKeyframeFragmentIndex, readOfflineFmp4Index, readOfflineFmp4IndexWithMeta } from './fmp4Index'
 
 function box(type: string, ...parts: Buffer[]): Buffer {
   const payload = Buffer.concat(parts)
@@ -129,5 +129,89 @@ describe('readOfflineFmp4Index', () => {
     const plain = Buffer.concat([ftyp, moov, Buffer.alloc(128)])
     const idx = await readOfflineFmp4Index(plain.length, async (s, e) => plain.subarray(s, e + 1))
     expect(idx).toBeNull()
+  })
+
+  it('walks back to the nearest preceding IDR keyframe fragment in multi-second GOP files', async () => {
+    const ftyp = box('ftyp', Buffer.from('isom\x00\x00\x02\x00isomiso2avc1mp41', 'latin1'))
+    const tkhd = Buffer.alloc(80)
+    tkhd.writeUInt32BE(1, 8)
+    const mdhd = Buffer.alloc(20)
+    mdhd.writeUInt32BE(24000, 8)
+    const hdlr = Buffer.alloc(20)
+    hdlr.write('vide', 4, 4, 'latin1')
+    const avcC = box('avcC', Buffer.from([1, 0x64, 0x00, 0x28, 0xff]))
+    const avc1 = box('avc1', Buffer.alloc(78), avcC)
+    const stsdCount = Buffer.alloc(4)
+    stsdCount.writeUInt32BE(1, 0)
+    const stsd = fullBox('stsd', 0, 0, stsdCount, avc1)
+    const trakV = box(
+      'trak',
+      fullBox('tkhd', 0, 3, tkhd),
+      box('mdia', fullBox('mdhd', 0, 0, mdhd), fullBox('hdlr', 0, 0, hdlr), box('minf', box('stbl', stsd)))
+    )
+    const trexV = Buffer.alloc(20)
+    trexV.writeUInt32BE(1, 0) // trackId
+    trexV.writeUInt32BE(1000, 8) // default_sample_duration
+    trexV.writeUInt32BE(0x01010000, 16) // default_sample_flags: non-sync (bit 16 = 1), like FFmpeg movenc
+    const mvex = box('mvex', fullBox('trex', 0, 0, trexV))
+    const moov = box('moov', trakV, mvex)
+    const initEnd = ftyp.length + moov.length
+
+    const makeFrag = (isKeyframe: boolean) => {
+      const tfhdBody = Buffer.alloc(4)
+      tfhdBody.writeUInt32BE(1, 0)
+      let trun: Buffer
+      if (isKeyframe) {
+        const trunBody = Buffer.alloc(8)
+        trunBody.writeUInt32BE(24, 0) // sample_count
+        trunBody.writeUInt32BE(0x02000000, 4) // first_sample_flags: sync (bit 16 = 0)
+        trun = fullBox('trun', 0, 0x000004, trunBody)
+      } else {
+        const trunBody = Buffer.alloc(4)
+        trunBody.writeUInt32BE(24, 0)
+        trun = fullBox('trun', 0, 0, trunBody)
+      }
+      const moof = box('moof', box('traf', fullBox('tfhd', 0, 0x020000, tfhdBody), trun))
+      return Buffer.concat([moof, box('mdat', Buffer.alloc(64))])
+    }
+
+    // 6 fragments: IDR at 0 and 4, P-frames at 1, 2, 3, 5
+    const keyFlags = [true, false, false, false, true, false]
+    const frags = keyFlags.map(makeFrag)
+    const offsets: number[] = []
+    let pos = initEnd
+    for (const f of frags) {
+      offsets.push(pos)
+      pos += f.length
+    }
+
+    const tfraHead = Buffer.alloc(12)
+    tfraHead.writeUInt32BE(1, 0)
+    tfraHead.writeUInt32BE(0, 4)
+    tfraHead.writeUInt32BE(frags.length, 8)
+    const entries = offsets.map((off, i) => {
+      const b = Buffer.alloc(19)
+      b.writeBigUInt64BE(BigInt(i * 24000), 0)
+      b.writeBigUInt64BE(BigInt(off), 8)
+      b[16] = 1
+      b[17] = 1
+      b[18] = 1
+      return b
+    })
+    const tfra = fullBox('tfra', 1, 0, tfraHead, ...entries)
+    const mfroBody = Buffer.alloc(4)
+    mfroBody.writeUInt32BE(8 + tfra.length + 16, 0)
+    const mfra = box('mfra', tfra, fullBox('mfro', 0, 0, mfroBody))
+    const file = Buffer.concat([ftyp, moov, ...frags, mfra])
+
+    const reader = async (s: number, e: number) => file.subarray(s, e + 1)
+    const meta = await readOfflineFmp4IndexWithMeta(file.length, reader)
+    expect(meta).not.toBeNull()
+
+    const syncCache = new Map<number, boolean>()
+    expect(await findKeyframeFragmentIndex(meta!, 0, reader, syncCache)).toBe(0)
+    expect(await findKeyframeFragmentIndex(meta!, 3, reader, syncCache)).toBe(0)
+    expect(await findKeyframeFragmentIndex(meta!, 4, reader, syncCache)).toBe(4)
+    expect(await findKeyframeFragmentIndex(meta!, 5, reader, syncCache)).toBe(4)
   })
 })

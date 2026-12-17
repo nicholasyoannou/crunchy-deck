@@ -185,6 +185,8 @@ interface CrBridge {
     mediaUrl(id: string): Promise<CrResult<string>>
     /** Fast moov/mfra seek index for fragmented MP4 cached downloads (null for non-fragmented MP4). */
     mediaIndex?(id: string): Promise<CrResult<OfflineFmp4Index | null>>
+    /** Resolves the nearest preceding IDR keyframe fragment index for frame-accurate MSE resume/seek. */
+    mediaKeyframe?(id: string, index: number): Promise<CrResult<number>>
     /** Bounded byte range read (<= 4 MiB) for the active offline playback session. */
     mediaRange?(id: string, start: number, end: number): Promise<CrResult<Uint8Array>>
     /** Saved BIF seek-preview thumbnails for a downloaded episode; null when none were saved. */

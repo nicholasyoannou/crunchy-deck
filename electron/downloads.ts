@@ -27,7 +27,7 @@ import {
   vaultPlaintextSize
 } from './cr/offlineVault.js'
 import { NativeVaultClient } from './cr/nativeVaultClient.js'
-import { readOfflineFmp4Index, type OfflineFmp4Index } from './cr/fmp4Index.js'
+import { findKeyframeFragmentIndex, readOfflineFmp4IndexWithMeta, type OfflineFmp4IndexMeta } from './cr/fmp4Index.js'
 import { loadThumbnails, releaseStream, resolveStream, setPlayhead as syncRemotePlayhead } from './cr/stream.js'
 import { loadSeries } from './cr/series.js'
 import {
@@ -2502,7 +2502,10 @@ export function initDownloads() {
     wrap(async () => queue.setPlayhead(id, playhead))
   )
   const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
-  const indexCache = new Map<string, { diskSize: number; mtimeMs: number; index: OfflineFmp4Index | null }>()
+  const indexCache = new Map<
+    string,
+    { diskSize: number; mtimeMs: number; meta: OfflineFmp4IndexMeta | null; useNative: boolean; syncCache: Map<number, boolean> }
+  >()
 
   const statVault = async (file: string): Promise<{ size: number; useNative: boolean }> => {
     if (nativeVault) {
@@ -2546,26 +2549,49 @@ export function initDownloads() {
       return `${OFFLINE_PROTOCOL}://vault/${playToken}/media/${encodeURIComponent(id)}`
     })
   )
+  const loadIndexEntry = async (id: string, file: string) => {
+    const st = statSync(file)
+    const hit = indexCache.get(file)
+    if (hit && hit.diskSize === st.size && hit.mtimeMs === st.mtimeMs) return hit
+    const t0 = Date.now()
+    const { size, useNative } = await statVault(file)
+    const meta = await readOfflineFmp4IndexWithMeta(size, (s, e) => readVaultSlice(file, s, e, useNative))
+    const entry = { diskSize: st.size, mtimeMs: st.mtimeMs, meta, useNative, syncCache: new Map<number, boolean>() }
+    indexCache.set(file, entry)
+    if (indexCache.size > 16) {
+      const oldest = indexCache.keys().next().value
+      if (oldest !== undefined) indexCache.delete(oldest)
+    }
+    if (meta) {
+      console.log(
+        `[offline-mse] indexed ${id}: ${meta.index.fragments.length} frags, ${meta.index.duration.toFixed(1)}s in ${Date.now() - t0}ms`
+      )
+    }
+    return entry
+  }
+
   ipcMain.handle('downloads:mediaIndex', (_e, { id }: { id: string }) =>
     wrap(async () => {
       if (!activePlayback || activePlayback.id !== id) throw new Error('Playback session not active')
       const file = queue.fileFor(id)
       if (!file || !existsSync(file) || !isVaultFile(file)) return null
-      const st = statSync(file)
-      const hit = indexCache.get(file)
-      if (hit && hit.diskSize === st.size && hit.mtimeMs === st.mtimeMs) return hit.index
-      const t0 = Date.now()
-      const { size, useNative } = await statVault(file)
-      const idx = await readOfflineFmp4Index(size, (s, e) => readVaultSlice(file, s, e, useNative))
-      indexCache.set(file, { diskSize: st.size, mtimeMs: st.mtimeMs, index: idx })
-      if (indexCache.size > 16) {
-        const oldest = indexCache.keys().next().value
-        if (oldest !== undefined) indexCache.delete(oldest)
-      }
-      if (idx) {
-        console.log(`[offline-mse] indexed ${id}: ${idx.fragments.length} frags, ${idx.duration.toFixed(1)}s in ${Date.now() - t0}ms`)
-      }
-      return idx
+      const entry = await loadIndexEntry(id, file)
+      return entry.meta ? entry.meta.index : null
+    })
+  )
+  ipcMain.handle('downloads:mediaKeyframe', (_e, { id, index }: { id: string; index: number }) =>
+    wrap(async () => {
+      if (!activePlayback || activePlayback.id !== id) throw new Error('Playback session not active')
+      const file = queue.fileFor(id)
+      if (!file || !existsSync(file) || !isVaultFile(file)) throw new Error('Downloaded file not found')
+      const entry = await loadIndexEntry(id, file)
+      if (!entry.meta) return Math.max(0, Math.floor(Number(index) || 0))
+      return findKeyframeFragmentIndex(
+        entry.meta,
+        index,
+        (s, e) => readVaultSlice(file, s, e, entry.useNative),
+        entry.syncCache
+      )
     })
   )
   ipcMain.handle('downloads:mediaRange', (_e, { id, start, end }: { id: string; start: number; end: number }) =>

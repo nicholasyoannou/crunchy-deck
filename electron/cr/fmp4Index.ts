@@ -126,6 +126,7 @@ interface ParsedMoov {
   videoTrackId: number
   videoTimescale: number
   defaultSampleDuration: number
+  defaultSampleFlags: number
 }
 
 export function parseMoovInit(buf: Buffer): ParsedMoov | null {
@@ -140,6 +141,7 @@ export function parseMoovInit(buf: Buffer): ParsedMoov | null {
   if (!mvex) return null
 
   const trexDefaultDur = new Map<number, number>()
+  const trexDefaultFlags = new Map<number, number>()
   for (const b of iterBoxes(buf, mvex.start + mvex.headerSize, mvex.end)) {
     if (b.type === 'trex') {
       const p = b.start + b.headerSize
@@ -147,6 +149,9 @@ export function parseMoovInit(buf: Buffer): ParsedMoov | null {
         const trackId = buf.readUInt32BE(p + 4)
         const defDur = buf.readUInt32BE(p + 12)
         trexDefaultDur.set(trackId, defDur)
+        if (p + 24 <= b.end) {
+          trexDefaultFlags.set(trackId, buf.readUInt32BE(p + 20))
+        }
       }
     }
   }
@@ -213,7 +218,8 @@ export function parseMoovInit(buf: Buffer): ParsedMoov | null {
     mime: `video/mp4; codecs="${codecs.join(', ')}"`,
     videoTrackId,
     videoTimescale,
-    defaultSampleDuration: trexDefaultDur.get(videoTrackId) ?? 0
+    defaultSampleDuration: trexDefaultDur.get(videoTrackId) ?? 0,
+    defaultSampleFlags: trexDefaultFlags.get(videoTrackId) ?? 0
   }
 }
 
@@ -323,10 +329,116 @@ export function parseMoofDurationTicks(
   return total
 }
 
-export async function readOfflineFmp4Index(
+/**
+ * Inspects a `moof` box slice to determine whether the first video sample of `videoTrackId`
+ * is a random-access sync sample (IDR keyframe, ISO/IEC 14496-12 `sample_is_non_sync_sample == 0`).
+ * Returns `null` if the `moof` header or video `traf` is incomplete/unparseable.
+ */
+export function isMoofVideoKeyframe(
+  moofSlice: Buffer,
+  videoTrackId: number,
+  trexDefaultSampleFlags: number
+): boolean | null {
+  const moof = findBox(moofSlice, 0, moofSlice.length, 'moof')
+  if (!moof) return null
+
+  for (const traf of iterBoxes(moofSlice, moof.start + moof.headerSize, moof.end)) {
+    if (traf.type !== 'traf') continue
+    const tStart = traf.start + traf.headerSize
+    const tfhd = findBox(moofSlice, tStart, traf.end, 'tfhd')
+    if (!tfhd) continue
+
+    const fP = tfhd.start + tfhd.headerSize
+    if (fP + 8 > tfhd.end) continue
+    const tfFlags = (moofSlice[fP + 1] << 16) | (moofSlice[fP + 2] << 8) | moofSlice[fP + 3]
+    const trackId = moofSlice.readUInt32BE(fP + 4)
+    if (trackId !== videoTrackId) continue
+
+    let cur = fP + 8
+    if (tfFlags & 0x000001) cur += 8 // base-data-offset
+    if (tfFlags & 0x000002) cur += 4 // sample-description-index
+    if (tfFlags & 0x000008) cur += 4 // default-sample-duration
+    if (tfFlags & 0x000010) cur += 4 // default-sample-size
+    let defaultFlags = trexDefaultSampleFlags
+    if (tfFlags & 0x000020) {
+      if (cur + 4 <= tfhd.end) defaultFlags = moofSlice.readUInt32BE(cur)
+      cur += 4
+    }
+
+    const trun = findBox(moofSlice, tStart, traf.end, 'trun')
+    if (!trun) return null
+    const rP = trun.start + trun.headerSize
+    if (rP + 8 > trun.end) return null
+    const trFlags = (moofSlice[rP + 1] << 16) | (moofSlice[rP + 2] << 8) | moofSlice[rP + 3]
+    const sampleCount = moofSlice.readUInt32BE(rP + 4)
+    if (sampleCount === 0) return false
+
+    let pos = rP + 8
+    if (trFlags & 0x000001) pos += 4 // data-offset
+    let firstFlags = defaultFlags
+    if (trFlags & 0x000004) {
+      // first-sample-flags-present
+      if (pos + 4 > trun.end) return null
+      firstFlags = moofSlice.readUInt32BE(pos)
+    } else if (trFlags & 0x000400) {
+      // per-sample sample-flags-present: skip optional duration & size of sample 0
+      if (trFlags & 0x000100) pos += 4
+      if (trFlags & 0x000200) pos += 4
+      if (pos + 4 > trun.end) return null
+      firstFlags = moofSlice.readUInt32BE(pos)
+    }
+
+    // ISO 14496-12 §8.8.3.1: bit 16 (0x00010000) is `sample_is_non_sync_sample`.
+    return (firstFlags & 0x00010000) === 0
+  }
+  return null
+}
+
+export interface OfflineFmp4IndexMeta {
+  index: OfflineFmp4Index
+  videoTrackId: number
+  trexDefaultSampleFlags: number
+}
+
+const MAX_KEYFRAME_LOOKBACK = 20
+const KEYFRAME_MOOF_READ = 8 * 1024
+
+/**
+ * Walks backwards from `targetIdx` reading only the tiny `moof` header of each fragment until
+ * it finds the nearest preceding IDR keyframe fragment, so MSE resume/seek never starts mid-GOP.
+ */
+export async function findKeyframeFragmentIndex(
+  meta: OfflineFmp4IndexMeta,
+  targetIdx: number,
+  readRange: (start: number, end: number) => Promise<Buffer>,
+  syncCache?: Map<number, boolean>
+): Promise<number> {
+  const frags = meta.index.fragments
+  if (frags.length === 0) return 0
+  const clamped = Math.max(0, Math.min(frags.length - 1, Math.floor(targetIdx)))
+  if (clamped === 0) return 0
+
+  const floor = Math.max(0, clamped - MAX_KEYFRAME_LOOKBACK)
+  for (let i = clamped; i >= floor; i--) {
+    let isKf = syncCache?.get(i)
+    if (isKf === undefined) {
+      const f = frags[i]
+      const sliceEnd = Math.min(f.e, f.s + KEYFRAME_MOOF_READ - 1)
+      const hdr = await readRange(f.s, sliceEnd)
+      const parsed = isMoofVideoKeyframe(hdr, meta.videoTrackId, meta.trexDefaultSampleFlags)
+      if (parsed === null) continue
+      isKf = parsed
+      syncCache?.set(i, isKf)
+    }
+    if (isKf) return i
+  }
+  return clamped
+}
+
+export async function readOfflineFmp4IndexWithMeta(
   plaintextSize: number,
   readRange: (start: number, end: number) => Promise<Buffer>
-): Promise<OfflineFmp4Index | null> {
+): Promise<OfflineFmp4IndexMeta | null> {
   if (plaintextSize < 64) return null
 
   const initBuf = await readRange(0, Math.min(plaintextSize - 1, MAX_INIT_READ - 1))
@@ -360,6 +472,10 @@ export async function readOfflineFmp4Index(
     })
   }
   if (fragments.length === 0) return null
+  // Include any leading audio-only moof placed between moov.end and the first video moof.
+  if (fragments[0].s > moov.initEnd) {
+    fragments[0].s = moov.initEnd
+  }
 
   const last = fragments[fragments.length - 1]
   const lastMoofSlice = await readRange(last.s, Math.min(last.e, last.s + MAX_LAST_MOOF_READ - 1))
@@ -375,9 +491,21 @@ export async function readOfflineFmp4Index(
   if (!Number.isFinite(duration) || duration <= 0) return null
 
   return {
-    mime: moov.mime,
-    initEnd: moov.initEnd,
-    duration,
-    fragments
+    index: {
+      mime: moov.mime,
+      initEnd: moov.initEnd,
+      duration,
+      fragments
+    },
+    videoTrackId: moov.videoTrackId,
+    trexDefaultSampleFlags: moov.defaultSampleFlags
   }
+}
+
+export async function readOfflineFmp4Index(
+  plaintextSize: number,
+  readRange: (start: number, end: number) => Promise<Buffer>
+): Promise<OfflineFmp4Index | null> {
+  const res = await readOfflineFmp4IndexWithMeta(plaintextSize, readRange)
+  return res ? res.index : null
 }
