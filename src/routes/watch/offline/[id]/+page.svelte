@@ -5,7 +5,7 @@
   import { goto, afterNavigate } from '$app/navigation'
   import { downloads, refreshDownloads, episodeFromDownload } from '$lib/downloads/store'
   import { prefs } from '$lib/api/prefsStore'
-  import { autoNext, getNextEpStyle, type NextEpStyle } from '$lib/playback/nextEp'
+  import { autoNext, getNextEpStyle, getCreditsAction, endOfEpisodePrompt, type NextEpStyle, type CreditsAction } from '$lib/playback/nextEp'
   import { spoilerFree, shouldHideEpisodeDetails } from '$lib/playback/spoilerFree'
   import { setSeriesReturn } from '$lib/playback/seriesReturn'
   import { AUDIO_LANGUAGES, SUBTITLE_LANGUAGES, langLabel } from '$lib/data/languages'
@@ -58,9 +58,14 @@
   let overlayTimer: ReturnType<typeof setTimeout> | null = null
   let syncTimer: ReturnType<typeof setInterval> | null = null
   let resumed = false
+  let mseResumeHandled = false
   let ready = $state(false)
   let loadedId = ''
   let nextStyle = $state<NextEpStyle>('full')
+  let creditsAction = $state<CreditsAction>('skip')
+  let skipShownFor: SkipBlock | null = null
+  let skipFresh = $state(false)
+  let skipFreshTimer: ReturnType<typeof setTimeout> | null = null
   let nextShown = false
   let nextFresh = $state(false) // the Next episode card's first few seconds, as with Skip Intro online
   let nextFreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -87,9 +92,80 @@
   const curSeriesIdx = $derived(item ? seriesItems.findIndex((x) => x.id === item!.id) : -1)
   const nextItem = $derived(curSeriesIdx >= 0 && curSeriesIdx + 1 < seriesItems.length ? seriesItems[curSeriesIdx + 1] : null)
   const prevItem = $derived(curSeriesIdx > 0 ? seriesItems[curSeriesIdx - 1] : null)
-  const showNext = $derived(!!nextItem && dur > 0 && cur >= dur - 20)
+
+  // ---- skip intro/recap/outro/preview + next episode (matches online player) ----
+  const markers = $derived(item?.markers ?? null)
+  const endPrompt = $derived(endOfEpisodePrompt(cur, dur, markers?.credits, creditsAction, !!nextItem, markers?.preview))
+  const skipBlock = $derived(
+    markers?.intro && cur >= markers.intro.start && cur < markers.intro.end - 0.3
+      ? markers.intro
+      : markers?.recap && cur >= markers.recap.start && cur < markers.recap.end - 0.3
+        ? markers.recap
+        : endPrompt === 'skip-outro'
+          ? (markers?.credits ?? null)
+          : endPrompt === 'skip-preview'
+            ? (markers?.preview ?? null)
+            : null
+  )
+  const skipLabel = $derived(
+    skipBlock && skipBlock === markers?.credits
+      ? 'Skip Outro'
+      : skipBlock && skipBlock === markers?.preview
+        ? 'Skip Preview'
+        : skipBlock?.type === 'recap'
+          ? 'Skip Recap'
+          : 'Skip Intro'
+  )
+  const skipVisible = $derived(!!skipBlock && (skipFresh || overlay))
+  const barSegments = $derived(
+    dur > 0
+      ? (
+          [
+            ['recap', markers?.recap, 'bg-amber-400/85'],
+            ['intro', markers?.intro, 'bg-amber-400/90'],
+            ['outro', markers?.credits, 'bg-sky-400/85'],
+            ['preview', markers?.preview, 'bg-sky-400/70']
+          ] as const
+        ).flatMap(([key, b, color]) =>
+          b && b.start < dur
+            ? [{ key, color, left: (b.start / dur) * 100, width: ((Math.min(b.end, dur) - b.start) / dur) * 100 }]
+            : []
+        )
+      : []
+  )
+  const scrubPart = $derived.by((): { text: string; tone: 'amber' | 'sky' } | null => {
+    const t = scrubTime
+    const within = (b: SkipBlock | null | undefined) => !!b && t >= b.start && t < b.end
+    if (within(markers?.recap)) return { text: 'Recap', tone: 'amber' }
+    if (within(markers?.intro)) return { text: 'Intro', tone: 'amber' }
+    if (within(markers?.credits)) return { text: 'Credits', tone: 'sky' }
+    if (within(markers?.preview)) return { text: 'Preview', tone: 'sky' }
+    return null
+  })
+  const showNext = $derived(endPrompt === 'next')
   // A few seconds when it appears, then only with the controls up (the online player's Skip and Next behave the same).
-  const nextVisible = $derived(showNext && (nextFresh || overlay))
+  const nextVisible = $derived(showNext && !!nextItem && (nextFresh || overlay))
+
+  function skipMarker() {
+    if (!video || !skipBlock) return
+    const isWtGuest = $watchTogether.active && $watchTogether.role === 'guest'
+    if (dur > 0 && skipBlock.end >= dur - 0.5) {
+      if ($autoNext && nextItem && !isWtGuest) {
+        playNext()
+        return
+      }
+      const target = Math.max(0, dur - 0.1)
+      seekTarget = target
+      seeking = true
+      video.currentTime = target
+    } else {
+      seekTarget = skipBlock.end
+      seeking = true
+      video.currentTime = skipBlock.end
+    }
+    showOverlay()
+    focusEl('pl-play')
+  }
 
   function playEpisode(target: DownloadItem | null) {
     if (!target) return
@@ -426,7 +502,7 @@
     if (!item || status !== 'playing') return
     if (menu === 'none') {
       const a = document.activeElement?.id
-      menuOpener = a?.startsWith('pl-') && a !== 'pl-next' ? a : 'pl-play'
+      menuOpener = a?.startsWith('pl-') && a !== 'pl-skip' && a !== 'pl-next' ? a : 'pl-play'
     }
     optView = 'main'
     menu = 'options'
@@ -454,22 +530,39 @@
     }
   })
 
+  function restoreFocusFrom(id: string) {
+    const a = document.activeElement as HTMLElement | null
+    if (!a || a === document.body || a.id === id) focusEl('pl-play')
+  }
+
+  $effect(() => {
+    if (!!skipBlock && skipBlock !== skipShownFor && menu === 'none') {
+      skipShownFor = skipBlock
+      skipFresh = true
+      if (skipFreshTimer) clearTimeout(skipFreshTimer)
+      skipFreshTimer = setTimeout(() => (skipFresh = false), 6000)
+      requestAnimationFrame(() => focusEl('pl-skip'))
+    }
+    if (!skipBlock && skipShownFor) {
+      skipShownFor = null
+      skipFresh = false
+    }
+    if (!skipVisible) restoreFocusFrom('pl-skip')
+  })
+
   $effect(() => {
     if (showNext && !nextShown && menu === 'none') {
       nextShown = true
       nextFresh = true
       if (nextFreshTimer) clearTimeout(nextFreshTimer)
       nextFreshTimer = setTimeout(() => (nextFresh = false), 6000)
-      focusEl('pl-next')
+      requestAnimationFrame(() => focusEl('pl-next'))
     }
     if (!showNext && nextShown) {
       nextShown = false
       nextFresh = false
     }
-    if (!nextVisible) {
-      const a = document.activeElement as HTMLElement | null
-      if (!a || a === document.body || a.id === 'pl-next') focusEl('pl-play')
-    }
+    if (!nextVisible) restoreFocusFrom('pl-next')
   })
 
   async function loadEpisode(id: string) {
@@ -486,27 +579,52 @@
     mediaUrl = ''
     playUrl = ''
     useMse = false
-    cur = 0
-    dur = 0
     paused = false
     scrubbing = false
-    seeking = false
     resumed = false
+    mseResumeHandled = false
+    skipShownFor = null
+    skipFresh = false
     nextShown = false
+    nextFresh = false
     menu = 'none'
     activeCueLines = []
     if (!window.cr?.downloads) {
+      cur = 0
+      dur = 0
+      seeking = false
       status = 'error'
       errorMsg = 'Offline playback is unavailable.'
       return
     }
+    // Pre-seed duration and resume playhead synchronously from the cached snapshot so the
+    // progress bar and timestamp start directly at the saved spot without flashing 0:00 -> X.
     let found = $downloads.items.find((i) => i.id === id) ?? null
+    const seedDur = found?.durationMs ? found.durationMs / 1000 : 0
+    const seedResume =
+      found?.playhead && found.playhead > 5 && (!seedDur || found.playhead < seedDur - 15) ? found.playhead : 0
+    dur = seedDur
+    cur = seedResume
+    seekTarget = seedResume
+    seeking = seedResume > 0
     if (!found) {
       const snap = await refreshDownloads()
       if (destroyed || seq !== loadSeq) return
       found = snap?.items.find((i) => i.id === id) ?? null
+      if (found) {
+        const refreshedDur = found.durationMs ? found.durationMs / 1000 : 0
+        const refreshedResume =
+          found.playhead && found.playhead > 5 && (!refreshedDur || found.playhead < refreshedDur - 15) ? found.playhead : 0
+        dur = refreshedDur
+        cur = refreshedResume
+        seekTarget = refreshedResume
+        seeking = refreshedResume > 0
+      }
     }
     if (!found || found.state !== 'done') {
+      cur = 0
+      dur = 0
+      seeking = false
       status = 'error'
       errorMsg = 'This downloaded episode could not be found.'
       return
@@ -547,7 +665,14 @@
         const resumeAt = found.playhead && found.playhead > 5 && found.playhead < idx.duration - 15 ? found.playhead : 0
         if (resumeAt > 0) {
           resumed = true
+          mseResumeHandled = true
           cur = resumeAt
+          seekTarget = resumeAt
+          seeking = true
+        } else {
+          cur = 0
+          seekTarget = 0
+          seeking = false
         }
         status = 'playing'
         await tick()
@@ -570,6 +695,7 @@
             if (destroyed || seq !== loadSeq) return
             window.cr?.log(`[offline-mse] fallback to native video after error: ${err.message}`)
             useMse = false
+            mseResumeHandled = false
             mediaUrl = playUrl
           }
         })
@@ -582,6 +708,7 @@
 
     if (!mseAttached) {
       useMse = false
+      mseResumeHandled = false
       mediaUrl = playUrl
       status = 'playing'
     }
@@ -654,6 +781,7 @@
 
   onMount(() => {
     nextStyle = getNextEpStyle()
+    creditsAction = getCreditsAction()
     window.addEventListener('cr:seek', onSeekEvent)
     window.addEventListener('cr:closemenu', onCloseMenu)
     window.addEventListener('cr:episode-step', onEpisodeStep)
@@ -714,6 +842,7 @@
     window.removeEventListener('cr:skim-end', onSkimEnd)
     window.removeEventListener('cr:player-options', onPlayerOptions)
     if (overlayTimer) clearTimeout(overlayTimer)
+    if (skipFreshTimer) clearTimeout(skipFreshTimer)
     if (nextFreshTimer) clearTimeout(nextFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
@@ -738,12 +867,14 @@
     bind:this={video}
     src={useMse ? undefined : (mediaUrl || undefined)}
     crossorigin="anonymous"
-    autoplay
+    autoplay={useMse ? undefined : true}
     class="h-full w-full"
     onloadedmetadata={() => {
       dur = video.duration || dur
-      if (!resumed && item?.playhead && item.playhead > 5 && (!dur || item.playhead < dur - 15)) {
+      if (!mseResumeHandled && !resumed && item?.playhead && item.playhead > 5 && (!dur || item.playhead < dur - 15)) {
         resumed = true
+        seekTarget = item.playhead
+        seeking = true
         video.currentTime = item.playhead
         cur = item.playhead
       }
@@ -759,13 +890,18 @@
     }}
     onseeking={() => (seeking = true)}
     onseeked={() => {
+      if (seeking && !playbackStarted && Math.abs(video.currentTime - seekTarget) > 1.5) return
       seeking = false
       cur = video.currentTime
-      savePlayhead()
+      if (playbackStarted) savePlayhead()
       notifyLocalSeek(video.currentTime)
     }}
     onplaying={() => {
       playbackStarted = true
+      if (seeking && Math.abs(video.currentTime - seekTarget) < 2) {
+        seeking = false
+        cur = video.currentTime
+      }
       if (!firstPlayLogged && item) {
         firstPlayLogged = true
         window.cr?.log(`[offline-mse] playing ${item.id} in ${Math.round(performance.now() - loadT0)}ms (t=${video.currentTime.toFixed(2)}s)`)
@@ -869,7 +1005,7 @@
 
   <div
     class="pointer-events-none absolute inset-0 z-10 flex flex-col justify-between transition-opacity duration-300"
-    style="opacity:{overlay || menu !== 'none' ? 1 : 0}"
+    style="opacity:{status === 'playing' && (overlay || menu !== 'none') ? 1 : 0}"
     inert={menu !== 'none'}
   >
     <div class="flex items-start gap-4 bg-gradient-to-b from-black/80 to-transparent p-6 pb-12">
@@ -906,7 +1042,7 @@
           data-focusable
           data-focus-self
           data-player-seek
-          data-up={nextVisible ? '#pl-next' : '#pl-back'}
+          data-up={skipVisible ? '#pl-skip' : nextVisible ? '#pl-next' : '#pl-back'}
           data-down="#pl-play"
           role="slider"
           aria-label="Seek"
@@ -923,6 +1059,12 @@
         >
           <div class="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/20 transition-all group-select:h-2.5">
             <div class="absolute inset-y-0 left-0 bg-brand" style="width:{progressPct}%"></div>
+            {#each barSegments as seg (seg.key)}
+              <div
+                class="absolute inset-y-0 ring-1 ring-black/40 {seg.color}"
+                style="left:{seg.left}%;width:{seg.width}%"
+              ></div>
+            {/each}
           </div>
           <div
             class="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand opacity-0 shadow transition-opacity group-select:opacity-100"
@@ -934,6 +1076,8 @@
               loading={previewLoading}
               time={scrubTime}
               timeText={fmt(scrubTime)}
+              part={scrubPart?.text}
+              partTone={scrubPart?.tone}
               skim={skimLevel}
               pct={scrubTime / dur}
               {barWidth}
@@ -1021,7 +1165,22 @@
     </div>
   </div>
 
-  <!-- next saved episode — floating, appears in the last 20s -->
+  <!-- skip intro / recap / outro / preview — matches the online player -->
+  {#if skipVisible}
+    <button
+      id="pl-skip"
+      inert={menu !== 'none'}
+      data-focusable
+      data-down="#pl-play"
+      onclick={skipMarker}
+      class="absolute bottom-28 right-8 z-30 flex h-11 items-center gap-2 rounded-full bg-black/60 pl-4 pr-5 text-[15px] font-bold text-white ring-1 ring-white/30 backdrop-blur-md outline-none transition-colors duration-150 select:bg-brand select:text-black select:ring-brand"
+    >
+      <Icon name="player-skip-forward" size={18} stroke={2.25} />
+      <span>{skipLabel}</span>
+    </button>
+  {/if}
+
+  <!-- next saved episode — floating, at the credits / last 20s -->
   {#if nextVisible && nextItem}
     {@const plainTitle = nextStyle === 'minimal' || shouldHideEpisodeDetails(episodeFromDownload(nextItem), $spoilerFree)}
     <!-- same look as the online player's Next card (glass; selected = thin orange outline) -->

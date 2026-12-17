@@ -29,6 +29,7 @@ import {
 import { NativeVaultClient } from './cr/nativeVaultClient.js'
 import { findKeyframeFragmentIndex, readOfflineFmp4IndexWithMeta, type OfflineFmp4IndexMeta } from './cr/fmp4Index.js'
 import { loadThumbnails, releaseStream, resolveStream, setPlayhead as syncRemotePlayhead } from './cr/stream.js'
+import { skipMarkers, type SkipMarkers } from './cr/markers.js'
 import { loadSeries } from './cr/series.js'
 import {
   findManagedFfmpeg,
@@ -85,6 +86,7 @@ export interface DownloadItem {
   thumbnail: string | null
   thumbnailFile?: string | null
   bifFile?: string | null
+  markers?: SkipMarkers | null
   durationMs: number | null
   audioLocale: string | null
   subtitleLocale: string | null
@@ -229,6 +231,7 @@ export interface QueueDeps {
   ): Promise<SavedSubtitle[]>
   saveThumbnail?(outPath: string, url: string): Promise<string | null>
   saveSeekThumbnails?(outPath: string, episodeId: string): Promise<string | null>
+  loadMarkers?(episodeId: string, fallbackEpisodeId?: string): Promise<SkipMarkers | null>
   saveSeries?(seriesId: string): void
   /** 64-hex (32-byte) device wrap key passed directly to the sidecar so output is written as a
    *  sealed CDV2 container inside `.crunchy-cache/<id>.cdv` with zero clear MP4 persisted. */
@@ -539,6 +542,9 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
       const savedBifPromise = deps.saveSeekThumbnails
         ? deps.saveSeekThumbnails(outPath, stream.contentId).catch(() => null)
         : Promise.resolve(null)
+      const savedMarkersPromise = deps.loadMarkers
+        ? deps.loadMarkers(stream.contentId, item.episodeId).catch(() => null)
+        : Promise.resolve(null)
       const job = (deps.job ?? buildJob)(stream, maxHeight, outPath, selected.subtitleLocale, deps.vaultKeyHex ?? '')
       const failure = await download(
         job,
@@ -554,7 +560,12 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
           void releaseOnce()
         }
       )
-      const [savedSubs, savedThumb, savedBif] = await Promise.all([savedSubsPromise, savedThumbPromise, savedBifPromise])
+      const [savedSubs, savedThumb, savedBif, savedMarkers] = await Promise.all([
+        savedSubsPromise,
+        savedThumbPromise,
+        savedBifPromise,
+        savedMarkersPromise
+      ])
       if (cancelRequested) {
         item.state = 'cancelled'
         if (outPath) {
@@ -579,6 +590,7 @@ export function createQueue(deps: QueueDeps, settings: () => DownloadSettings): 
         item.subtitles = savedSubs
         if (savedThumb) item.thumbnailFile = savedThumb
         if (savedBif) item.bifFile = savedBif
+        if (savedMarkers) item.markers = savedMarkers
         persist()
       }
     } catch (e) {
@@ -1947,6 +1959,16 @@ export function initDownloads() {
       saveSubtitles: (outPath, subs) => fetchAndSaveSubtitles(outPath, subs, resolveFfmpegExecutable(), masterKey, nativeVault),
       saveThumbnail: (outPath, url) => fetchAndSaveThumbnail(outPath, url, masterKey),
       saveSeekThumbnails: (outPath, episodeId) => fetchAndSaveSeekThumbnails(outPath, episodeId, masterKey),
+      loadMarkers: async (contentId, fallbackId) => {
+        const hasAny = (m: SkipMarkers) => !!(m.intro || m.credits || m.recap || m.preview)
+        const primary = await skipMarkers(contentId)
+        if (hasAny(primary)) return primary
+        if (fallbackId && fallbackId !== contentId) {
+          const fallback = await skipMarkers(fallbackId)
+          if (hasAny(fallback)) return fallback
+        }
+        return null
+      },
       saveSeries,
       vaultKeyHex: deriveDeviceWrapKey(masterKey).toString('hex'),
       spawn: ((cmd: string, args?: readonly string[], opts?: any) => {
