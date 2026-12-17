@@ -671,6 +671,34 @@ describe('the download queue', () => {
     expect(deleted).toHaveLength(6)
     expect(savedHistory[savedHistory.length - 1]).toEqual([])
   })
+
+  it('saves skip markers (intro/credits/recap/preview) alongside completed downloads and persists them', async () => {
+    const program = new FakeProgram()
+    program.status = { ...program.status, module: { ...program.status.module, consented: true, installed: '4.10.2710.0' } }
+    const savedHistory: DownloadItem[][] = []
+    const markers = {
+      intro: { start: 85, end: 175, type: 'intro' },
+      credits: { start: 1310, end: 1400, type: 'credits' },
+      recap: { start: 0, end: 45, type: 'recap' },
+      preview: { start: 1400, end: 1420, type: 'preview' }
+    }
+    const calls: Array<[string, string | undefined]> = []
+    const h = harness(program, {
+      loadMarkers: async (contentId, fallbackId) => {
+        calls.push([contentId, fallbackId])
+        return markers
+      },
+      saveLibrary: (list) => savedHistory.push(list.map((i) => ({ ...i })))
+    })
+
+    h.queue.start('ep-markers')
+    await until(() => finished(h.queue.snapshotSync().items), 'download with markers to finish')
+    const item = h.queue.snapshotSync().items[0]
+    expect(item.state).toBe('done')
+    expect(item.markers).toEqual(markers)
+    expect(calls).toEqual([['ep-markers', 'ep-markers']])
+    expect(savedHistory[savedHistory.length - 1]?.[0]?.markers).toEqual(markers)
+  })
 })
 
 describe('in-process crunchy-offline protocol handler', () => {

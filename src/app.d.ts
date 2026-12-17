@@ -355,6 +355,12 @@ declare global {
     sequenceNumber?: number | null
     isMovie?: boolean
     thumbnail?: string | null
+    markers?: {
+      intro: SkipBlock | null
+      credits: SkipBlock | null
+      recap: SkipBlock | null
+      preview: SkipBlock | null
+    } | null
     durationMs?: number | null
     audioLocale?: string | null
     subtitleLocale?: string | null
