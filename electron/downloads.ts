@@ -27,6 +27,7 @@ import {
   vaultPlaintextSize
 } from './cr/offlineVault.js'
 import { NativeVaultClient } from './cr/nativeVaultClient.js'
+import { readOfflineFmp4Index, type OfflineFmp4Index } from './cr/fmp4Index.js'
 import { loadThumbnails, releaseStream, resolveStream, setPlayhead as syncRemotePlayhead } from './cr/stream.js'
 import { loadSeries } from './cr/series.js'
 import {
@@ -1595,11 +1596,8 @@ export function createOfflineProtocolHandler(
         let body: ReadableStream | null = null
         if (!isHead) {
           try {
-            const opened = await nativeVault.createReadStream(file, wrapKeyHex, reqRange)
-            opened.stream.on('error', () => {
-              /* client aborted seek */
-            })
-            body = Readable.toWeb(opened.stream) as unknown as ReadableStream
+            const opened = await nativeVault.createWebReadStream(file, wrapKeyHex, reqRange, size)
+            body = opened.stream
           } catch {
             return new Response('forbidden', { status: 403 })
           }
@@ -2503,12 +2501,86 @@ export function initDownloads() {
   ipcMain.handle('downloads:setPlayhead', (_e, { id, playhead }: { id: string; playhead: number }) =>
     wrap(async () => queue.setPlayhead(id, playhead))
   )
+  const wrapKeyHex = deriveDeviceWrapKey(masterKey).toString('hex')
+  const indexCache = new Map<string, { diskSize: number; mtimeMs: number; index: OfflineFmp4Index | null }>()
+
+  const statVault = async (file: string): Promise<{ size: number; useNative: boolean }> => {
+    if (nativeVault) {
+      try {
+        return { size: await nativeVault.stat(file, wrapKeyHex), useNative: true }
+      } catch {
+        /* fall back to legacy Node vault */
+      }
+    }
+    return { size: vaultPlaintextSize(file, masterKey), useNative: false }
+  }
+
+  const readVaultSlice = async (file: string, start: number, end: number, preferNative = true): Promise<Buffer> => {
+    if (nativeVault && preferNative) {
+      try {
+        const { data } = await nativeVault.readRange(file, wrapKeyHex, start, end)
+        return data
+      } catch {
+        /* fall back to legacy Node vault */
+      }
+    }
+    const { stream } = createVaultReadStream(file, masterKey, { start, end })
+    const chunks: Buffer[] = []
+    for await (const c of stream) {
+      chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c))
+    }
+    return Buffer.concat(chunks)
+  }
+
+  // Pre-warm vault-agent in the background when cached episodes exist so first playback never
+  // pays cold process spawn + host archive verification latency.
+  if (nativeVault && queue.snapshotSync().items.some((i) => i.state === 'done')) {
+    nativeVault.warm()
+  }
+
   ipcMain.handle('downloads:mediaUrl', (_e, { id }: { id: string }) =>
     wrap(async () => {
       if (!queue.fileFor(id)) throw new Error('Downloaded file not found')
       const playToken = crypto.randomBytes(24).toString('hex')
       activePlayback = { token: playToken, id }
       return `${OFFLINE_PROTOCOL}://vault/${playToken}/media/${encodeURIComponent(id)}`
+    })
+  )
+  ipcMain.handle('downloads:mediaIndex', (_e, { id }: { id: string }) =>
+    wrap(async () => {
+      if (!activePlayback || activePlayback.id !== id) throw new Error('Playback session not active')
+      const file = queue.fileFor(id)
+      if (!file || !existsSync(file) || !isVaultFile(file)) return null
+      const st = statSync(file)
+      const hit = indexCache.get(file)
+      if (hit && hit.diskSize === st.size && hit.mtimeMs === st.mtimeMs) return hit.index
+      const t0 = Date.now()
+      const { size, useNative } = await statVault(file)
+      const idx = await readOfflineFmp4Index(size, (s, e) => readVaultSlice(file, s, e, useNative))
+      indexCache.set(file, { diskSize: st.size, mtimeMs: st.mtimeMs, index: idx })
+      if (indexCache.size > 16) {
+        const oldest = indexCache.keys().next().value
+        if (oldest !== undefined) indexCache.delete(oldest)
+      }
+      if (idx) {
+        console.log(`[offline-mse] indexed ${id}: ${idx.fragments.length} frags, ${idx.duration.toFixed(1)}s in ${Date.now() - t0}ms`)
+      }
+      return idx
+    })
+  )
+  ipcMain.handle('downloads:mediaRange', (_e, { id, start, end }: { id: string; start: number; end: number }) =>
+    wrap(async () => {
+      if (!activePlayback || activePlayback.id !== id) throw new Error('Playback session not active')
+      const file = queue.fileFor(id)
+      if (!file || !existsSync(file) || !isVaultFile(file)) throw new Error('Downloaded file not found')
+      const s = Math.floor(Number(start))
+      const e = Math.floor(Number(end))
+      const MAX_CHUNK = 4 * 1024 * 1024
+      if (!Number.isSafeInteger(s) || !Number.isSafeInteger(e) || s < 0 || e < s || e - s + 1 > MAX_CHUNK) {
+        throw new Error('Invalid media range')
+      }
+      const data = await readVaultSlice(file, s, e)
+      return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
     })
   )
   ipcMain.handle('downloads:thumbnails', (_e, { id }: { id: string }) =>
