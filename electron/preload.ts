@@ -132,6 +132,8 @@ contextBridge.exposeInMainWorld('cr', {
     clearAll: () => ipcRenderer.invoke('downloads:clearAll'),
     setPlayhead: (id: string, playhead: number) => ipcRenderer.invoke('downloads:setPlayhead', { id, playhead }),
     mediaUrl: (id: string) => ipcRenderer.invoke('downloads:mediaUrl', { id }),
+    mediaIndex: (id: string) => ipcRenderer.invoke('downloads:mediaIndex', { id }),
+    mediaRange: (id: string, start: number, end: number) => ipcRenderer.invoke('downloads:mediaRange', { id, start, end }),
     thumbnails: (id: string) => ipcRenderer.invoke('downloads:thumbnails', { id }),
     setup: () => ipcRenderer.invoke('downloads:setup'),
     acceptModule: () => ipcRenderer.invoke('downloads:acceptModule'),

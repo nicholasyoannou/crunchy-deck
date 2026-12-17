@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy, untrack } from 'svelte'
+  import { onMount, onDestroy, tick, untrack } from 'svelte'
   import { get } from 'svelte/store'
   import { page } from '$app/stores'
   import { goto, afterNavigate } from '$app/navigation'
@@ -13,6 +13,7 @@
   import { sessionSubtitle } from '$lib/playback/sessionLanguage'
   import { seekPreviews } from '$lib/playback/seekPreviews'
   import { parseBif } from '$lib/playback/bif'
+  import { OfflineMsePlayer } from '$lib/playback/offlineMse'
   import SeekPreview, { BifFrames } from '$lib/ui/SeekPreview.svelte'
   import PlayerOptionsDrawer, { type PlayerOptionAction, type PlayerOptionSection } from '$lib/ui/PlayerOptionsDrawer.svelte'
   import Icon from '$lib/ui/Icon.svelte'
@@ -32,7 +33,11 @@
   let status = $state<'loading' | 'playing' | 'error'>('loading')
   let errorMsg = $state('')
   let mediaUrl = $state('')
+  let playUrl = $state('')
+  let useMse = $state(false)
   let item = $state<DownloadItem | null>(null)
+  const offlineMse = new OfflineMsePlayer()
+  let loadSeq = 0
 
   let paused = $state(false)
   let cur = $state(0)
@@ -125,7 +130,7 @@
   let activeCueLines = $state<string[]>([])
 
   const subTracks = $derived(item?.subtitles ?? [])
-  const subBaseUrl = $derived(mediaUrl ? mediaUrl.replace('/media/', '/sub/') : '')
+  const subBaseUrl = $derived(playUrl ? playUrl.replace('/media/', '/sub/') : '')
   const audioDisplay = $derived(
     item?.audioLocale ? langLabel(AUDIO_LANGUAGES, item.audioLocale, item.audioLocale) : 'Default audio'
   )
@@ -443,9 +448,13 @@
   })
 
   async function loadEpisode(id: string) {
+    const seq = ++loadSeq
+    offlineMse.detach()
     status = 'loading'
     errorMsg = ''
     mediaUrl = ''
+    playUrl = ''
+    useMse = false
     cur = 0
     dur = 0
     paused = false
@@ -463,6 +472,7 @@
     let found = $downloads.items.find((i) => i.id === id) ?? null
     if (!found) {
       const snap = await refreshDownloads()
+      if (destroyed || seq !== loadSeq) return
       found = snap?.items.find((i) => i.id === id) ?? null
     }
     if (!found || found.state !== 'done') {
@@ -471,13 +481,15 @@
       return
     }
     item = found
+    const t0 = performance.now()
     const res = await window.cr.downloads.mediaUrl(found.id)
+    if (destroyed || seq !== loadSeq) return
     if (!res.ok) {
       status = 'error'
       errorMsg = res.error
       return
     }
-    mediaUrl = res.data
+    playUrl = res.data
     const subs = found.subtitles ?? []
     if (subs.length > 0) {
       const p = get(prefs)
@@ -490,7 +502,51 @@
     } else {
       curSub = 'off'
     }
-    status = 'playing'
+
+    // Fast path: fragmented MP4 downloads (`empty_moov` + `mfra`) play via MSE in <100ms
+    // instead of letting Chromium's FFmpegDemuxer scan all ~1,000 moof boxes across 500+ MiB.
+    let mseAttached = false
+    if (window.cr.downloads.mediaIndex && window.cr.downloads.mediaRange) {
+      const idxRes = await window.cr.downloads.mediaIndex(found.id).catch(() => null)
+      if (destroyed || seq !== loadSeq) return
+      const idx = idxRes?.ok ? idxRes.data : null
+      if (idx && OfflineMsePlayer.isSupported(idx.mime)) {
+        useMse = true
+        dur = idx.duration
+        const resumeAt = found.playhead && found.playhead > 5 && found.playhead < idx.duration - 15 ? found.playhead : 0
+        if (resumeAt > 0) {
+          resumed = true
+          cur = resumeAt
+        }
+        status = 'playing'
+        await tick()
+        if (destroyed || seq !== loadSeq) return
+        const readRange = async (start: number, end: number) => {
+          const r = await window.cr.downloads.mediaRange!(found.id, start, end)
+          if (!r.ok) throw new Error(r.error)
+          return r.data
+        }
+        mseAttached = await offlineMse.attach(video, idx, readRange, {
+          resumeAt,
+          onError: (err) => {
+            if (destroyed || seq !== loadSeq) return
+            window.cr?.log(`[offline-mse] fallback to native video after error: ${err.message}`)
+            useMse = false
+            mediaUrl = playUrl
+          }
+        })
+        if (destroyed || seq !== loadSeq) return
+        if (mseAttached) {
+          window.cr?.log(`[offline-mse] ready ${found.id} in ${Math.round(performance.now() - t0)}ms (${idx.fragments.length} frags)`)
+        }
+      }
+    }
+
+    if (!mseAttached) {
+      useMse = false
+      mediaUrl = playUrl
+      status = 'playing'
+    }
     showOverlay()
     focusEl('pl-play')
   }
@@ -607,6 +663,7 @@
 
   onDestroy(() => {
     destroyed = true
+    offlineMse.detach()
     previewFrames?.close()
     window.removeEventListener('cr:seek', onSeekEvent)
     window.removeEventListener('cr:closemenu', onCloseMenu)
@@ -639,12 +696,12 @@
   <!-- svelte-ignore a11y_media_has_caption -->
   <video
     bind:this={video}
-    src={mediaUrl || undefined}
+    src={useMse ? undefined : (mediaUrl || undefined)}
     crossorigin="anonymous"
     autoplay
     class="h-full w-full"
     onloadedmetadata={() => {
-      dur = video.duration || 0
+      dur = video.duration || dur
       if (!resumed && item?.playhead && item.playhead > 5 && (!dur || item.playhead < dur - 15)) {
         resumed = true
         video.currentTime = item.playhead
@@ -687,6 +744,7 @@
       }
     }}
     onerror={() => {
+      if (!useMse && !mediaUrl) return
       status = 'error'
       errorMsg = 'The saved video file could not be played.'
     }}

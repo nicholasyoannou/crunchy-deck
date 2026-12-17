@@ -183,6 +183,10 @@ interface CrBridge {
     clearAll(): Promise<CrResult<number>>
     setPlayhead(id: string, playhead: number): Promise<CrResult<void>>
     mediaUrl(id: string): Promise<CrResult<string>>
+    /** Fast moov/mfra seek index for fragmented MP4 cached downloads (null for non-fragmented MP4). */
+    mediaIndex?(id: string): Promise<CrResult<OfflineFmp4Index | null>>
+    /** Bounded byte range read (<= 4 MiB) for the active offline playback session. */
+    mediaRange?(id: string, start: number, end: number): Promise<CrResult<Uint8Array>>
     /** Saved BIF seek-preview thumbnails for a downloaded episode; null when none were saved. */
     thumbnails(id: string): Promise<CrResult<Uint8Array | null>>
     setup(): Promise<CrResult<void>>
@@ -304,6 +308,17 @@ declare global {
   namespace App {}
   interface Window {
     cr: CrBridge
+  }
+  type OfflineFmp4Fragment = {
+    t: number
+    s: number
+    e: number
+  }
+  type OfflineFmp4Index = {
+    mime: string
+    initEnd: number
+    duration: number
+    fragments: OfflineFmp4Fragment[]
   }
   type DownloadState = 'queued' | 'preparing' | 'downloading' | 'done' | 'failed' | 'cancelled'
   type DownloadStage = 'manifest' | 'keys' | 'download' | 'mux'
