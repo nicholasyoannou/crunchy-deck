@@ -49,6 +49,10 @@
   let seeking = $state(false)
   let seekTarget = $state(0)
   let destroyed = false
+  let tearingDown = false
+  let playbackStarted = $state(false)
+  let loadT0 = 0
+  let firstPlayLogged = false
 
   let overlay = $state(true)
   let overlayTimer: ReturnType<typeof setTimeout> | null = null
@@ -114,6 +118,7 @@
     const id = item?.seriesId
     if (!id) return false
     savePlayhead()
+    tearingDown = true
     const url = `/series/${encodeURIComponent(id)}`
     if (openedFrom === url) history.back()
     else void goto(url, { replaceState: true })
@@ -343,12 +348,31 @@
 
   let trackerSyncedId = ''
   function savePlayhead() {
-    if (!item || !video || !isFinite(video.currentTime)) return
+    if (!item || !video || tearingDown) return
+    const raw = scrubbing
+      ? scrubTime
+      : seeking
+        ? seekTarget
+        : video.readyState > 0 && isFinite(video.currentTime)
+          ? video.currentTime
+          : cur
+    if (!isFinite(raw) || raw < 0) return
+    // Don't clobber an existing saved playhead with 0 if the user exits before playback actually starts.
+    if (raw < 1 && !playbackStarted && (item.playhead ?? 0) > 5) return
     // Save full duration on completion so local UI marks the episode watched and Crunchyroll's
     // queued playhead sync marks it fully watched on reconnect (onloadedmetadata still restarts
     // from 0:00 when playhead >= dur - 15).
-    const t = dur > 15 && video.currentTime >= dur - 10 ? dur : video.currentTime
-    if (t >= 0) void window.cr?.downloads?.setPlayhead(item.id, t)
+    const t = dur > 15 && raw >= dur - 10 ? dur : raw
+    const floored = Math.floor(t)
+    const savedId = item.id
+    item.playhead = floored
+    // Optimistically reflect the saved playhead in the shared store so immediately re-opening
+    // the episode resumes from the right spot without waiting for the async IPC broadcast.
+    downloads.update((s) => ({
+      ...s,
+      items: s.items.map((x) => (x.id === savedId ? { ...x, playhead: floored } : x))
+    }))
+    if (t >= 0) void window.cr?.downloads?.setPlayhead(savedId, t)
     const hasTrackableEp =
       item.episodeNumber != null ||
       item.sequenceNumber != null ||
@@ -359,7 +383,7 @@
       item.seriesId &&
       hasTrackableEp &&
       dur > 60 &&
-      (video.currentTime / dur >= 0.85 || video.currentTime >= dur - 90)
+      (raw / dur >= 0.85 || raw >= dur - 90)
     ) {
       trackerSyncedId = item.id
       const seasonNum = item.seasonNumber
@@ -384,6 +408,7 @@
 
   function back() {
     savePlayhead()
+    tearingDown = true
     history.back()
   }
 
@@ -449,7 +474,13 @@
 
   async function loadEpisode(id: string) {
     const seq = ++loadSeq
+    tearingDown = true
+    item = null
     offlineMse.detach()
+    tearingDown = false
+    playbackStarted = false
+    firstPlayLogged = false
+    loadT0 = performance.now()
     status = 'loading'
     errorMsg = ''
     mediaUrl = ''
@@ -526,8 +557,15 @@
           if (!r.ok) throw new Error(r.error)
           return r.data
         }
+        const resolveKeyframe = window.cr.downloads.mediaKeyframe
+          ? async (fragIdx: number) => {
+              const r = await window.cr.downloads.mediaKeyframe!(found.id, fragIdx)
+              return r.ok ? r.data : fragIdx
+            }
+          : undefined
         mseAttached = await offlineMse.attach(video, idx, readRange, {
           resumeAt,
+          resolveKeyframe,
           onError: (err) => {
             if (destroyed || seq !== loadSeq) return
             window.cr?.log(`[offline-mse] fallback to native video after error: ${err.message}`)
@@ -537,7 +575,7 @@
         })
         if (destroyed || seq !== loadSeq) return
         if (mseAttached) {
-          window.cr?.log(`[offline-mse] ready ${found.id} in ${Math.round(performance.now() - t0)}ms (${idx.fragments.length} frags)`)
+          window.cr?.log(`[offline-mse] ready ${found.id} in ${Math.round(performance.now() - t0)}ms (${idx.fragments.length} frags, resume=${Math.round(resumeAt)}s)`)
         }
       }
     }
@@ -631,12 +669,13 @@
 
   // ---- seek previews (Settings › Playback) -------------------------------
   // Saved BIF thumbnails from the vault (null for older downloads saved without one).
+  // Deferred until playback has started so synchronous BIF decryption never delays frame 1.
   let previewFrames = $state.raw<BifFrames | null>(null)
   let previewLoading = $state(false)
   let previewFor = ''
   let barWidth = $state(0)
   $effect(() => {
-    const id = status === 'playing' && $seekPreviews ? (item?.id ?? '') : ''
+    const id = status === 'playing' && playbackStarted && $seekPreviews ? (item?.id ?? '') : ''
     if (!id || id === previewFor) return
     previewFor = id
     untrack(() => previewFrames)?.close()
@@ -662,6 +701,8 @@
   })
 
   onDestroy(() => {
+    savePlayhead()
+    tearingDown = true
     destroyed = true
     offlineMse.detach()
     previewFrames?.close()
@@ -676,7 +717,6 @@
     if (nextFreshTimer) clearTimeout(nextFreshTimer)
     if (seekTimer) clearTimeout(seekTimer)
     if (syncTimer) clearInterval(syncTimer)
-    savePlayhead()
   })
 
   const shownTime = $derived(scrubbing ? scrubTime : seeking ? seekTarget : cur)
@@ -721,7 +761,15 @@
     onseeked={() => {
       seeking = false
       cur = video.currentTime
+      savePlayhead()
       notifyLocalSeek(video.currentTime)
+    }}
+    onplaying={() => {
+      playbackStarted = true
+      if (!firstPlayLogged && item) {
+        firstPlayLogged = true
+        window.cr?.log(`[offline-mse] playing ${item.id} in ${Math.round(performance.now() - loadT0)}ms (t=${video.currentTime.toFixed(2)}s)`)
+      }
     }}
     onplay={() => {
       paused = false
